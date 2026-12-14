@@ -138,6 +138,7 @@ test('usage snapshots do not double count local and remote totals, model mapping
     records: [
       { ...record, id: 'c1', total: 100, input: 75, output: 25, cached: 5 },
       { ...record, id: 'db', agentID: 'local', total: 110, input: 0, output: 0, cached: 0 },
+      { ...record, id: 'old', provider: 'retired', session: 'old', total: 20, input: 15, output: 5, cached: 0 },
     ],
   });
   usage.map({ provider: 'codex', raw: 'alias', target: 'gpt-6-sol' });

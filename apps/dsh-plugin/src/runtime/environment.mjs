@@ -6,7 +6,6 @@ import { isAbsolute, join } from 'node:path';
 import QRCode from 'qrcode';
 import { Local, history, artifact } from './local.mjs';
 import { Authorization, MCP, http, connectSocket, launch } from './net.mjs';
-import { Qoder } from './qoder.mjs';
 import { Storage } from './storage.mjs';
 import { Usage } from './usage.mjs';
 
@@ -27,7 +26,6 @@ export class Environment {
     this.home = home;
     this.system = system;
     this.onEvent = onEvent;
-    this.invoke = invoke;
     this.closed = false;
     this.abort = new AbortController();
     this.sockets = new Set();
@@ -36,7 +34,6 @@ export class Environment {
     this.ai = new MCP(store, invoke, version);
     this.internal = new MCP(store, invoke, version, true);
     this.auth = new Authorization();
-    this.qoder = new Qoder(store.vault, system, this.abort.signal);
     this.usage = new Usage(home, store);
     this.flags = {};
     this.phone = {};
@@ -140,9 +137,6 @@ export class Environment {
       case 'claudeSessions':
       case 'claudeManage':
       case 'claudeHistory':
-      case 'qoderSessions':
-      case 'qoderHistory':
-      case 'qoderManage':
         return history(home, kind, p);
       case 'createLocalWorkspace':
         if (!isAbsolute(p.path) || p.path.includes('\0')) throw Error('无效的项目路径');
@@ -170,22 +164,6 @@ export class Environment {
         return this.internal.config(p.source);
       case 'dispatchBind':
         return this.internal.bind(p.source, p.conversation);
-      case 'qoderRequest':
-        return this.qoder.request(p);
-      case 'qoderLoginOpen':
-        void this.qoder
-          .authorize(true)
-          .then((ok) => {
-            if (ok && !this.closed) return this.invoke('qoderLoginComplete', {});
-          })
-          .catch((e) => {
-            if (e.name !== 'AbortError') this.emit('login', { provider: 'qoder-web', error: e.message });
-          });
-        return;
-      case 'qoderLoginClose':
-        return this.qoder.cancel();
-      case 'qoderLogout':
-        return this.qoder.logout();
       default:
         throw Error('不支持的操作');
     }
@@ -196,7 +174,6 @@ export class Environment {
     clearInterval(this.wake);
     this.abort.abort();
     this.auth.cancel?.();
-    this.qoder.close();
     this.ai.close();
     this.internal.close();
     for (const ws of this.sockets) ws.terminate();

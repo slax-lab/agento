@@ -37,6 +37,6 @@ Expo 页面位于 `apps/mobile/src/app`。安装 Expo 依赖和执行 EAS 命令
 下列调研和版本记录保留了当时的协议行为，具体能力以当前设备和服务端实际返回为准。
 
 - [DSH 发布指南](dsh-release.zh-CN.md) · [历次发布](releases/) · [品牌素材来源](brand-assets.md)
-- [Codex](codex-capabilities.md) · [Kimi Code](kimi-capabilities.md) · [Qoder](qoder-capabilities.md) · [远程协作](remote-agents.md) · [协议调研](protocol-findings.md)
+- [Codex](codex-capabilities.md) · [Kimi Code](kimi-capabilities.md) · [远程协作](remote-agents.md) · [协议调研](protocol-findings.md)
 - [手机端界面](mobile-refinement.md) · [转发边界](mobile-forwarding-contract.md) · [中转部署](relay.md)
 - [用量协议](native-usage-protocols.md) · [用量统计](token-statistics.md)

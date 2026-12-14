@@ -5,7 +5,7 @@ import { dispatchInstructions, noCapabilities, textAttachments, type AgentCapabi
 import type { ProcessTransport } from './stdio';
 import { SDKSubagents } from './sdk-subagents';
 import { claudeChanges } from './diff';
-type ClaudeIO = { label?: string; alias?: string; sessionArgs?: (fresh: boolean, id: string) => string[]; available(): Promise<boolean>; process(cwd: string, args: string[]): Promise<ProcessTransport>; sessions(): Promise<Session[]>; history(id: string): Promise<any[]>; manage?(id: string, action: 'archive' | 'delete'): Promise<void>; uuid(): string };
+type ClaudeIO = { available(): Promise<boolean>; process(cwd: string, args: string[]): Promise<ProcessTransport>; sessions(): Promise<Session[]>; history(id: string): Promise<any[]>; manage?(id: string, action: 'archive' | 'delete'): Promise<void>; uuid(): string };
 export const claudePermissions = [
   { id: 'default', name: '默认权限', detail: '按 Agent 的规则逐项审批' },
   { id: 'acceptEdits', name: '允许文件编辑', detail: '自动接受文件修改，命令仍需审批' },
@@ -19,11 +19,11 @@ export class ClaudeClient implements ChatAgent {
   private managing = new Set<string>();
   private lastUsage = new Map<string, { usage: any; model: string; total?: number }>();
   constructor(private io: ClaudeIO) {}
-  private get name() { return this.io.label || 'Claude Code'; }
+  private readonly name = 'Claude Code';
   get authorized() { return true; }
   restore() { return this.io.available(); }
   readonly listsOffline = true;
-  async devices() { return { devices: [{ device_id: 'localhost', alias: '本机 · ' + (this.io.alias || 'Claude Code'), status: await this.io.available() ? 'online' : 'offline' }] }; }
+  async devices() { return { devices: [{ device_id: 'localhost', alias: '本机 · ' + this.name, status: await this.io.available() ? 'online' : 'offline' }] }; }
   private state(id: string) { const s = this.states.get(id); if (!s) throw new Error(this.name + ' 会话不存在，请刷新'); return s; }
   private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { children: new SDKSubagents(), session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: claudePermissions, images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
   async sessions(_device: string, cursor?: string) { const rows = await this.io.sessions(); for (const row of rows) this.add(row); const at = Number(cursor) || 0; return { items: rows.slice(at, at + 50), has_more: rows.length > at + 50, next_page_token: rows.length > at + 50 ? String(at + 50) : undefined }; }
@@ -52,7 +52,7 @@ export class ClaudeClient implements ChatAgent {
     s.start = (async () => {
       if (!s.turns.length && !s.fresh) for (const row of await this.io.history(s.session.id)) this.appendMessage(s, row);
       if (!await this.io.available()) throw new Error('本机 Agent 未启用');
-      const process = await this.io.process(s.session.cwd || '/', [...(this.io.sessionArgs ? this.io.sessionArgs(s.fresh, s.session.id) : [s.fresh ? '--session-id' : '--resume', s.session.id]), ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
+      const process = await this.io.process(s.session.cwd || '/', [s.fresh ? '--session-id' : '--resume', s.session.id, ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
       process.onMessage = m => this.message(s, m);
       process.onClose = message => { s.process = undefined; s.running = false; for (const p of s.controls.values()) { clearTimeout(p.timer); p.reject(new Error(message)); }; s.controls.clear(); for (const f of s.status) f(message); };
       const result = await this.control(s, { subtype: 'initialize', hooks: null });
@@ -113,7 +113,6 @@ export class ClaudeClient implements ChatAgent {
     if (m.type === 'assistant' && m.error === 'authentication_failed') { this.emit(s, { type: 'turns.failed', msg: this.name + ' CLI 未登录，请在设置里登录后重试' }); void this.control(s, { subtype: 'interrupt' }).catch(() => {}); return; }
     if (m.type === 'system' && typeof m.permissionMode === 'string' && m.permissionMode !== 'plan' && (m.subtype === 'init' || m.subtype === 'status')) { if (m.permissionMode !== s.permission) { s.permission = m.permissionMode; this.emit(s, { type: 'model', permission: m.permissionMode }); } }
     if (m.type === 'system' && m.subtype === 'init') {
-      // Qoder lists slash commands as names and skills as names or objects.
       const named = (v: any) => typeof v === 'string' ? { name: v, description: '' } : { name: String(v?.name ?? ''), description: String(v?.description ?? '') };
       const skills = [...(m.slash_commands || []), ...(Array.isArray(m.skills) ? m.skills : [])].map(named).filter((k: any) => k.name);
       s.caps.skills = skills.filter((k: any, i: number) => skills.findIndex((o: any) => o.name === k.name) === i);

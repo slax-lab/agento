@@ -91,13 +91,11 @@ test('brief host disconnect keeps the last screen read-only, drops approvals and
     f.frame({ type: 'unauthorized' }); assert.equal(f.revoked(), true); assert.equal(f.state().conversation.turns.length, 0);
   } finally { f.client.stop(); }
 });
-test('Qoder local and online providers have distinct names and filter identities', () => {
-  assert.equal(agentBrand('qoder'), 'qoder'); assert.equal(agentBrand('qoder-web'), 'qoder-web');
-  assert.equal(agentName('qoder'), 'Qoder 本机'); assert.equal(agentName('qoder-web'), 'Qoder 在线');
-  assert.equal(deviceName('本机 · Qoder'), '本机'); assert.equal(deviceName('Qoder 在线 · Cloud'), 'Cloud');
-  const data = snapshot(); data.sessions[0].provider = 'qoder'; data.sessions[1].provider = 'qoder-web';
-  const filter = { scope: 'qoder-web', running: false, unread: false, search: '' };
-  assert.deepEqual(sessionSections(data, filter, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
+test('local agents retain their brand and device names omit duplicate labels', () => {
+  assert.equal(agentBrand('codex-local'), 'codex');
+  assert.equal(agentName('kimi-local'), 'Kimi Code');
+  assert.equal(deviceName('本机 · Claude Code'), '本机');
+  assert.equal(deviceName('Kimi Code · Mac.local'), 'Mac');
 });
 test('the list groups by project per device and filters running, unread and scope without duplicating rows', () => {
   const data = snapshot(); data.sessions[1] = { ...data.sessions[1], isRunning: true, unread: true };

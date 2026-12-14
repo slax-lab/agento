@@ -1,9 +1,8 @@
+import { localAgentIDs } from '@agento/core/local-launch';
 import { runTool } from './studio.mjs';
 import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
 // here; a renderer cannot forward arbitrary runtime commands.
-// Qoder is reached through its web service only; the local Qoder CLI is not offered.
-const LOCAL_ONLY = new Set(['qoder']);
 export function registerPreferences(ctx, source) {
   for (const route of ['tools', 'projects', 'targets', 'dispatch', 'sidebarView', 'connections', 'quota', 'usage'])
     ctx.effect(() =>
@@ -45,7 +44,7 @@ export function registerPreferences(ctx, source) {
                 const { action, provider, code, accountId } = input;
                 if (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 64))
                   throw Error('无效的 Codex 账号');
-                if (action === 'login' && ['kimi', 'codex', 'qoder-web'].includes(provider)) {
+                if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
                   source.login = null;
                   await source.call('login', { provider, accountId });
                 } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096)
@@ -54,7 +53,7 @@ export function registerPreferences(ctx, source) {
                   await source.call('dshRemoteSave', { url: code.trim() });
                 else if (
                   action === 'local' &&
-                  ['claude', 'codex-local', 'kimi-local', 'opencode'].includes(provider) &&
+                  localAgentIDs.includes(provider) &&
                   typeof input.enabled === 'boolean'
                 )
                   await source.call('localAgent', { id: provider, enabled: input.enabled });
@@ -78,7 +77,7 @@ export function registerPreferences(ctx, source) {
                   installed: source.installed,
                   fullAccess: source.fullAccess,
                   local: Object.fromEntries(
-                    Object.entries(source.localAgents || {}).filter(([id]) => !LOCAL_ONLY.has(id)),
+                    Object.entries(source.localAgents || {}).filter(([id]) => localAgentIDs.includes(id)),
                   ),
                 };
               } else if (route === 'quota')

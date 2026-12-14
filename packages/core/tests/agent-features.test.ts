@@ -51,10 +51,10 @@ test('Claude stream snapshots preserve running state and never auto-approve tool
   assert.equal(entry.conversation.turns.some(t => t.status === 'running'), false); pool.closeAll(); client.suspend();
 });
 
-test('A local Claude or Qoder conversation opens read-only from its transcript while the CLI is turned off', async () => {
+test('A local Claude Code conversation opens read-only from its transcript while the CLI is turned off', async () => {
   const { ClaudeClient } = await import('../src/claude'); let starts = 0;
   const history = [{ type: 'user', uuid: 'u', message: { content: 'hello' } }, { type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: 'hi' }] } }];
-  const client = new ClaudeClient({ label: 'Qoder', available: async () => false, uuid: () => 'x', sessions: async () => [{ id: 's', title: 't', updated_at: '' }], history: async () => history, process: async () => { starts++; throw new Error('unreachable'); } });
+  const client = new ClaudeClient({ available: async () => false, uuid: () => 'x', sessions: async () => [{ id: 's', title: 't', updated_at: '' }], history: async () => history, process: async () => { starts++; throw new Error('unreachable'); } });
   await client.sessions('localhost');
   const pool = new ConversationPool(() => {}), entry = pool.open('s', client, 'localhost', 's', '/tmp');
   await pool.ready(entry);

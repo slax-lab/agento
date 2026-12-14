@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { codexQuota, codexQuotaAccount, kimiQuota, kimiQuotaAccount, deepseekQuota, qoderQuotaAccount, readAccountQuota, QuotaStore, type AgentQuota } from '../src/quota';
+import { codexQuota, codexQuotaAccount, kimiQuota, kimiQuotaAccount, deepseekQuota, readAccountQuota, QuotaStore, type AgentQuota } from '../src/quota';
 import { artifactPath, checkedArtifact, artifactLimit } from '../src/artifacts';
 import { emptyConversation, reduceFrame } from '../src/kimi';
 import { claudeContext } from '../src/context';
@@ -35,8 +35,6 @@ test('Quota identity comes from the provider and distinguishes separate workspac
   assert.notDeepEqual(business('A'), business('B'));
   assert.equal(kimiQuotaAccount({ kind: 'error', userInfo: { userId: 'x' } }), undefined);
   assert.equal(kimiQuotaAccount({ kind: 'ok', userInfo: { userId: '42', name: 'Kim' } })?.name, 'Kim');
-  assert.equal(qoderQuotaAccount({ data: { id: 42 } })?.key, 'id:42');
-  assert.equal(qoderQuotaAccount({ nickname: 'same name' }), undefined);
 });
 
 test('Quota lists show one real reading per account while preserving unknown sources and account changes', async () => {
@@ -70,16 +68,6 @@ test('Quota lists show one real reading per account while preserving unknown sou
   assert.equal(switched.updatedAt, undefined);
   store.reconcile(devices.slice(1));
   assert.equal(store.snapshot().some(row => row.deviceIds?.includes('local')), false);
-});
-
-test('All Qoder environments read the same account quota, including an offline environment', async () => {
-  const devices = ['online', 'offline'].map((status, i) => ({ id: 'env' + i, remoteId: String(i), provider: 'qoder-web', name: 'env', status, access: 'ready', loading: false }) as HubDevice);
-  const store = new QuotaStore(async () => ({ source: 'Qoder', account: { key: 'me', name: 'My account' }, windows: [], balances: [{ label: 'Credits', amount: '8' }] }), () => {});
-  store.reconcile(devices);
-  assert.equal(store.snapshot().length, 1);
-  await Promise.all(devices.map(d => store.refresh(d, true)));
-  const [row] = store.snapshot();
-  assert.deepEqual([row.accountName, row.deviceIds?.length, row.balances[0].amount, row.stale], ['My account', 2, '8', false]);
 });
 
 test('Context uses most recent Codex turn, survives unrelated usage updates, never invents a window', () => {

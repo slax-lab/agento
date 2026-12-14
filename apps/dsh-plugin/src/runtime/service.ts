@@ -7,8 +7,6 @@ import { codexUsageDescription, parseCodexUsage, type CodexUsageRow } from '@age
 import { artifactPath, checkedArtifact } from '@agento/core/artifacts';
 import { DSHRemoteClient } from '@agento/core/dsh-remote';
 import { ClaudeClient } from '@agento/core/claude';
-import type { ProcessTransport } from '@agento/core/stdio';
-import { QoderClient } from '@agento/core/qoder';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '@agento/core/conversation-pool';
 import { BackgroundConnections } from '@agento/core/background-connections';
 import { type ChatAgent, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from '@agento/core/agent';
@@ -21,7 +19,7 @@ import { TextDispatcher } from '@agento/core/text-dispatch-runner';
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
 import { agentTools, TaskDeduplicator } from '@agento/core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
-import { platformCall, emit, socket, qoderStream } from './platform';
+import { platformCall, emit, socket } from './platform';
 import { CodexAccounts } from '@agento/core/codex-accounts';
 import { CodexClient, type CodexIO } from '@agento/core/codex';
 import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
@@ -69,10 +67,6 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
     () => preferences.localAgents?.opencode?.fullAccess ?? true),
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => platformCall('claudeSessions'), history: id => platformCall('claudeHistory', { session: id }), manage: (session, action) => platformCall('claudeManage', { session, action }), uuid: base.uuid }),
-  // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
-  qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => platformCall('qoderSessions'), history: id => platformCall('qoderHistory', { session: id }), manage: (session, action) => platformCall('qoderManage', { session, action }), uuid: base.uuid }),
-  // The web API uses WebKit only for sign-in; Node REST/SSE handles everything afterwards.
-  'qoder-web': new QoderClient({ canRegister: () => completingQoderLogin, request: async (method, path, body, deviceId) => platformCall('qoderRequest', { method, path, ...(body === undefined ? {} : { body }), ...(deviceId ? { deviceId } : {}) }), stream: qoderStream, load: () => base.load('qoder-web'), save: value => base.save('qoder-web', value), uuid: base.uuid, logout: () => platformCall('qoderLogout') }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
@@ -170,7 +164,7 @@ const hub = new AgentHub(clients, snapshot => {
   const allowed = new Set(snapshot.sessions.map(s => s.id)); pool.reconcile(allowed);
   pool.retain(new Set(snapshot.sessions.filter(s => s.isRunning || s.needsAttention).map(s => s.id)));
   if (warmingEnabled) { background.reconcile(snapshot.devices); }
-}, id => (id !== 'qoder' && preferences.localAgents?.[id]?.enabled !== false));
+}, id => preferences.localAgents?.[id]?.enabled !== false);
 function saveTranscript(key: string, { conversation, capabilities }: CachedConversation) {
   void platformCall('conversationCacheWrite', { key, value: { conversation, capabilities } }).catch(() => {});
 }
@@ -218,8 +212,8 @@ function open(key: string, force = false) {
   }
   return pool.open(key, client, d.remoteId, s.remoteId, s.cwd, force);
 }
-/** Claude Code and Qoder keep transcripts on this Mac, so they open read-only while the agent is off. */
-function offlineReadable(provider: ProviderID) { return provider === 'claude' || provider === 'qoder';
+/** Claude Code transcripts on this Mac open read-only while the agent is off. */
+function offlineReadable(provider: ProviderID) { return provider === 'claude';
 }
 async function settings() { relayWorkspace.broadcast('workspace', mobileWorkspace()); emit('settings', { preferences, localAgents: await platformCall('localCatalog'), aiAccess: await platformCall('aiStatus'), dshRemote: dsh.publicConfig }); }
 async function saveSettings(p: any) {
@@ -259,31 +253,12 @@ function rearm(provider?: string, device?: string) {
   if (provider === 'codex' || provider === 'kimi') hub.unblock(provider); else if (!provider) hub.unblock();
 }
 const loginFlows = new Map<string, any>(); let loginGeneration = 0;
-/// `qodercli login` prints a device-authorization URL and waits for the browser.
-let qoderLoginProcess: ProcessTransport | undefined;
-let completingQoderLogin = false;
-async function qoderLocalLogin(generation: number) {
-  qoderLoginProcess?.close();
-  const transport = qoderLoginProcess = await processTransport('qoder', undefined, ['login']);
-  transport.onText = line => { const url = line.match(/https:\/\/qoder\.com\/device\/[^\s]+/); if (url && generation === loginGeneration) emit('login', { provider: 'qoder', code: '', url: url[0] }); };
-  transport.onClose = message => {
-    if (qoderLoginProcess === transport) qoderLoginProcess = undefined;
-    if (generation !== loginGeneration) return;
-    if (/退出（0）/.test(message)) { emit('login', { provider: 'qoder', complete: true }); void hub.refresh(); }
-    else emit('login', { provider: 'qoder', error: 'Qoder 登录未完成：' + message });
-  };
-  return null;
+function loginProvider(provider: unknown) {
+  if (provider === 'kimi' || provider === 'codex') return provider;
+  throw new Error('不支持的登录账号');
 }
-/// WebKit handles sign-in only; Node REST/SSE takes over after /api/v1/me succeeds.
-async function qoderWebLogin(generation: number) {
-  await platformCall('qoderLoginOpen');
-  if (generation !== loginGeneration) void platformCall('qoderLoginClose').catch(() => {});
-  return null;
-}
-async function login(provider: 'kimi' | 'codex' | 'qoder' | 'qoder-web', accountId?: string) {
+async function login(provider: 'kimi' | 'codex', accountId?: string) {
   const generation = ++loginGeneration;
-  if (provider === 'qoder') return qoderLocalLogin(generation);
-  if (provider === 'qoder-web') return qoderWebLogin(generation);
   const client = provider === 'codex' ? activeCodex : remote.kimi;
   const flow = client instanceof CodexAccounts ? await client.beginLogin(accountId) : await client.beginLogin();
   if (generation !== loginGeneration) return;
@@ -653,11 +628,6 @@ async function command(method: string, p: any) {
       await platformCall('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } });
       return { device: d.name, connected: entry.status === '已连接', turns: entry.conversation.turns.length, running: entry.conversation.turns.some(t => t.status === 'running'), background: background.snapshot(), diagnostics: connectionDiagnostics };
     }
-    case 'qoderHistoryParent': {
-      const session = hub.session(p.key);
-      if (session.provider === 'qoder') return session.remoteId;
-      return session.provider === 'qoder-web' ? (clients['qoder-web'] as QoderClient).localHistoryParent(session.remoteId) : null;
-    }
     case 'boot':
       summariesReady = false;
       if (!(activeCodex instanceof CodexAccounts)) {
@@ -710,7 +680,7 @@ async function command(method: string, p: any) {
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
-      if (!['codex', 'kimi', 'codex-local', 'claude', 'qoder', ...acpAgentIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
+      if (!['codex', 'kimi', 'codex-local', 'claude', ...acpAgentIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path);
       const value = s.provider === 'codex' || s.provider === 'kimi'
         ? await clients[s.provider].readFile!(d.remoteId, s.remoteId, path, s.cwd)
@@ -723,16 +693,6 @@ async function command(method: string, p: any) {
     case 'aiTool': return aiTool(p.name, p.arguments || {}, false, '');
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': return aiTool(p.name, p.arguments || {}, true, typeof p.source === 'string' ? p.source : '');
-    case 'qoderLoginComplete': {
-      hub.unblock('qoder-web');
-      completingQoderLogin = true;
-      try { await hub.restore(['qoder-web']); } finally { completingQoderLogin = false; }
-      const account = hub.snapshot().accounts.find(a => a.id === 'qoder-web');
-      if (!account?.connected) throw new Error(account?.error || 'Qoder 登录后未能恢复账号');
-      emit('login', { provider: 'qoder-web', complete: true });
-      await hub.refresh(true);
-      return null;
-    }
     case 'refresh': rearm(); void hub.refresh(true); return null;
     case 'more': await hub.loadMore(p.devices); return null;
     case 'retryDevice': { const d = hub.snapshot().devices.find(x => x.id === p.id); if (d) rearm(d.provider, d.remoteId); await hub.loadDevice(p.id); return null; }
@@ -755,7 +715,7 @@ async function command(method: string, p: any) {
       const sent = await entry.client.send(entry.device, entry.session, brief, base.uuid()) as any;
       let key = item.id;
       if (sent?.session?.id && sent.session.id !== entry.session) { pool.close(item.id); hub.remove(item.id); key = hub.upsert(target, sent.session).id; textDispatch.moved(item.id, key); preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] }; delete preferences.handoffs[item.id]; await platformCall('preferencesSave', preferences); }
-      { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && /^新对话$|^Qoder 对话$/.test(row.title)) hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
+      { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && row.title === '新对话') hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
       return { key };
     }
     case 'create': return createConversation(p);
@@ -843,15 +803,15 @@ async function command(method: string, p: any) {
       await activeCodex.restore();
       return activeCodex.list();
     }
-    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex', p.accountId);
-    case 'cancelLogin': loginGeneration++; loginFlows.clear(); qoderLoginProcess?.close(); qoderLoginProcess = undefined; await platformCall('cancelAuthorization'); void platformCall('qoderLoginClose').catch(() => {}); return null;
+    case 'login': return login(loginProvider(p.provider), p.accountId);
+    case 'cancelLogin': loginGeneration++; loginFlows.clear(); await platformCall('cancelAuthorization'); return null;
     case 'desktopLogin': await activeCodex.useDesktopLogin(); rearm('codex'); await hub.restore(['codex']); void hub.refresh(true); return null;
     case 'verify': await activeCodex.authorizeDevice(p.accountId); rearm('codex'); await hub.restore(['codex']); void hub.refresh(true); return null;
     case 'pair': try { return await activeCodex.pair(p.code, p.environmentId || undefined, p.accountId); } finally { rearm('codex'); await hub.refresh(true); }
     case 'logout': {
-      const provider = p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex';
+      const provider = loginProvider(p.provider);
       loginGeneration++; const keys = hub.snapshot().sessions.filter(s => s.provider === provider).map(s => s.id);
-      if (provider === 'qoder-web') await (clients[provider] as QoderClient).logout(); else await remote[provider].logout();
+      await remote[provider].logout();
       clearDeviceOptions(provider);
       hub.forget(provider);
       await platformCall('conversationCacheRemove', { keys }).catch(() => {});

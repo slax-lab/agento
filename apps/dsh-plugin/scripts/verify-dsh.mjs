@@ -59,6 +59,8 @@ export async function verifyPlugin(archive) {
     assert.deepEqual(archs.sort(), ['arm64', 'x86_64']);
     execFileSync('codesign', ['--verify', '--strict', '--all-architectures', binary]);
     for (const arch of archs) {
+      const frameworks = execFileSync('otool', ['-arch', arch, '-L', binary], { encoding: 'utf8' });
+      assert.doesNotMatch(frameworks, /\/(?:WebKit|AppKit)\.framework\//, 'Device signing must stay headless');
       const symbols = execFileSync('nm', ['-arch', arch, '-u', binary], { encoding: 'utf8' });
       assert.doesNotMatch(
         symbols,

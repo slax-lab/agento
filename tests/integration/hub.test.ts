@@ -185,9 +185,9 @@ test('local Codex reconciles like remote Codex and drops cached rows the host li
 });
 test('a local agent that lists from disk reconciles cached rows while the agent is turned off', async () => {
   let rows = [session('kept', '2026-12-03T10:00:00Z')];
-  const qoder = { ...adapter({ restore: async () => false, devices: async () => ({ devices: [{ device_id: 'localhost', alias: '本机 · Qoder', status: 'offline' }] }), sessions: async () => ({ items: rows, has_more: false }) }), listsOffline: true };
-  const hub = new AgentHub({ qoder }, () => {});
-  hub.seed({ devices: [{ id: '["qoder","localhost"]', provider: 'qoder', remoteId: 'localhost', name: '本机 · Qoder', status: 'offline', access: 'ready', loading: false }], sessions: [{ id: '["qoder","localhost","trashed"]', remoteId: 'trashed', provider: 'qoder', deviceId: '["qoder","localhost"]', title: 'trashed', preview: '', cwd: '', updatedAt: '2026-12-03T09:00:00Z', isRunning: false, needsAttention: false, cached: false }] });
+  const claude = { ...adapter({ restore: async () => false, devices: async () => ({ devices: [{ device_id: 'localhost', alias: '本机 · Claude Code', status: 'offline' }] }), sessions: async () => ({ items: rows, has_more: false }) }), listsOffline: true };
+  const hub = new AgentHub({ claude }, () => {});
+  hub.seed({ devices: [{ id: '["claude","localhost"]', provider: 'claude', remoteId: 'localhost', name: '本机 · Claude Code', status: 'offline', access: 'ready', loading: false }], sessions: [{ id: '["claude","localhost","trashed"]', remoteId: 'trashed', provider: 'claude', deviceId: '["claude","localhost"]', title: 'trashed', preview: '', cwd: '', updatedAt: '2026-12-03T09:00:00Z', isRunning: false, needsAttention: false, cached: false }] });
   await hub.restore(); await hub.refresh();
   assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId), ['kept']);
 });
@@ -335,10 +335,10 @@ test('a transient empty Codex page waits for confirmation and still honors expli
   assert.deepEqual(hub.snapshot().sessions, []);
 });
 
-test('Qoder network recovery is independent from Codex discovery and does not run after a rejected login', async () => {
+test('Kimi network recovery is independent from Codex discovery and does not run after a rejected login', async () => {
   let attempts = 0, unblock!: () => void;
   const waiting = new Promise<void>(resolve => { unblock = resolve; });
-  const hub = new AgentHub({ codex: adapter(), 'qoder-web': adapter({
+  const hub = new AgentHub({ codex: adapter(), kimi: adapter({
     retryRestore: true,
     restore: async () => {
       if (!attempts++) throw Error('offline');

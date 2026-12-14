@@ -17,10 +17,10 @@ export function previewImageType(path: string, mime = '') {
   return suffix ? 'image/' + (suffix === 'jpg' ? 'jpeg' : suffix) : '';
 }
 
-export function agentBrand(id = '') { const value = id.toLowerCase(); if (value === 'qoder-web') return 'qoder-web'; return ['codex', 'kimi', 'claude', 'qoder', 'deepseek'].find(name => value.includes(name)) || id; }
-export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', qoder: 'Qoder 本机', 'qoder-web': 'Qoder 在线', deepseek: 'DeepSeek' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
+export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek'].find(name => value.includes(name)) || id; }
+export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
 export function deviceName(name: string) {
-  return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH)$/i, '').replace(/\.local$/i, '') || name;
+  return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)$/i, '').replace(/\.local$/i, '') || name;
 }
 export const projectName = (path: string) => path.replace(/\/$/, '').split('/').pop() || '未指定项目';
 export type ListGrouping = 'recent' | 'device' | 'project' | 'agent';

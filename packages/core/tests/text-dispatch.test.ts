@@ -104,7 +104,7 @@ test('launch arguments split like a shell and reject protocol flags', () => {
   assert.throws(() => parseLaunchArgs('--model "x'), /引号/);
   assert.equal(reservedLaunchArg('claude', ['--resume=abc']), '--resume=abc');
   assert.equal(reservedLaunchArg('codex-local', ['-c', 'model="o3"']), undefined);
-  assert.throws(() => localAgentSettings('qoder', { extraArgs: '--print' }), /由 App 控制/);
+  assert.throws(() => localAgentSettings('claude', { extraArgs: '--print' }), /由 App 控制/);
 });
 
 test('environment lines are validated and PATH stays with the app', () => {

@@ -21,25 +21,13 @@ const protocols = {
     '--verbose',
     '--include-partial-messages',
   ],
-  qoder: [
-    '--print',
-    '--output-format',
-    'stream-json',
-    '--input-format',
-    'stream-json',
-    '--session-mirror',
-    '--permission-prompt-tool',
-    'stdio',
-    '--include-partial-messages',
-  ],
 };
 const accessArgs = {
   'kimi-local': [], opencode: [],
   'codex-local': ['-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"'],
   claude: ['--permission-mode', 'bypassPermissions', '--allow-dangerously-skip-permissions'],
-  qoder: ['--permission-mode', 'bypass_permissions'],
 };
-const programs = { 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude', qoder: 'qodercli' };
+const programs = { 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude' };
 const executable = (path) => {
   try {
     accessSync(path, constants.X_OK);
@@ -110,10 +98,7 @@ export class Local {
     for (const k of ['CLAUDECODE', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_CHANNEL_FD']) delete env[k];
     for (const [key, val] of Object.entries(c.environment))
       if (/^[A-Za-z_]\w*$/.test(key) && !['PATH', 'HOME'].includes(key)) env[key] = val;
-    const args =
-      session.length === 1 && session[0] === 'login'
-        ? [...c.protocolArgs, ...session]
-        : [...c.protocolArgs, ...(c.fullAccess ? c.accessArgs : []), ...c.extraArgs, ...session];
+    const args = [...c.protocolArgs, ...(c.fullAccess ? c.accessArgs : []), ...c.extraArgs, ...session];
     return { path: c.path, args, env };
   }
   async kimiModels() {
@@ -189,7 +174,6 @@ export class Local {
           try {
             v = JSON.parse(line);
           } catch {
-            t.onText?.(line);
             continue;
           }
           t.onMessage?.(v);
@@ -263,14 +247,12 @@ function userAfter(line, stamp) {
     ? !!text.trim()
     : text?.some?.((block) => ['text', 'image'].includes(block.type));
 }
-async function info(file, qoder) {
+async function info(file) {
   const [head, stat] = await Promise.all([rows(file), lstat(file)]);
   const first = head.find((r) => r.type === 'user');
   if (!first) return;
   const side = file.slice(0, -6);
-  let state = {};
   if ((await lstat(side).catch(() => null))?.isDirectory()) {
-    if (qoder) state = await meta(join(side, 'state.json'));
     const archive = await meta(join(side, 'archived.json'));
     const time = Date.parse(archive.at);
     if (
@@ -289,16 +271,13 @@ async function info(file, qoder) {
           .filter(Boolean)
           .join('\n');
   const text = visiblePrompt(raw);
-  const title = state.title || state.name || state.customTitle || state.sessionTitle;
   const handoff = raw.match(/你接手一段进行中的对话[\s\S]*?原对话：「(.*?)」。/);
-  const time = state.updatedAt || state.updated_at || state.lastActiveAt || state.lastModified;
-  const ms = typeof time === 'number' ? (time > 1e12 ? time : time * 1000) : Date.parse(time);
   return {
     id: basename(file, '.jsonl'),
-    title: title || (handoff ? '接手：' + handoff[1] : text.slice(0, 90)),
+    title: handoff ? '接手：' + handoff[1] : text.slice(0, 90),
     last_prompt: text.slice(0, 240),
-    cwd: first.cwd || state.cwd || '',
-    updated_at: new Date(ms || stat.mtimeMs).toISOString(),
+    cwd: first.cwd || '',
+    updated_at: new Date(stat.mtimeMs).toISOString(),
   };
 }
 async function manage(file, action, home) {
@@ -341,8 +320,8 @@ async function manage(file, action, home) {
   }
 }
 export async function history(home, kind, p) {
-  const qoder = kind.startsWith('qoder'),
-    root = join(home, qoder ? '.qoder' : '.claude', 'projects');
+  if (!['claudeSessions', 'claudeHistory', 'claudeManage'].includes(kind)) throw Error('不支持的操作');
+  const root = join(home, '.claude', 'projects');
   const files = [];
   for (const dir of await entries(root))
     if (dir.isDirectory()) {
@@ -360,6 +339,6 @@ export async function history(home, kind, p) {
   if (kind.endsWith('Manage')) throw Error('会话不存在，请刷新');
   const out = [];
   for (let i = 0; i < files.length; i += 6)
-    out.push(...(await Promise.all(files.slice(i, i + 6).map((f) => info(f, qoder).catch(() => null)))));
+    out.push(...(await Promise.all(files.slice(i, i + 6).map((f) => info(f).catch(() => null)))));
   return out.filter(Boolean).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }

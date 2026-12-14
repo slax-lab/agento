@@ -24,12 +24,3 @@ export function emit(kind: string, value: any) {
 export function socket(url: string, headers: Record<string, string>, relay = false): Socket {
   return platform().socket(url, headers, relay) as unknown as Socket;
 }
-export function qoderStream(
-  path: string,
-  deviceId: string | undefined,
-  onEvent: (chunk: string) => void,
-  onClose: (message: string) => void,
-  onOpen: () => void,
-) {
-  return platform().qoder.stream(path, deviceId, onEvent, onClose, onOpen);
-}

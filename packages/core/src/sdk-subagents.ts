@@ -3,7 +3,7 @@ import type { Item, Turn } from './kimi';
 type Step = { id: string; role: 'user' | 'assistant' | 'tool'; title: string; text: string; input?: string };
 type Child = Item & { agent_steps: Step[] };
 
-// Qoder and the local Agent SDK identify a child by its parent's tool-use ID.
+// The local Agent SDK identifies a child by its parent's tool-use ID.
 // A history page may start with the child's output, before its launch is loaded.
 export class SDKSubagents {
   private children = new Map<string, Child>();

@@ -485,13 +485,6 @@ export class SessionSource {
     return this.runtime.call(method, params);
   }
   updateIndex(snapshot) {
-    // Qoder is reached through its web service only; the local Qoder CLI stays hidden.
-    snapshot = {
-      ...snapshot,
-      accounts: (snapshot.accounts || []).filter((a) => a.id !== 'qoder'),
-      devices: snapshot.devices.filter((d) => d.provider !== 'qoder'),
-      sessions: snapshot.sessions.filter((r) => r.provider !== 'qoder'),
-    };
     this.index = snapshot;
     const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
     const next = new Map(), changes = new Map();

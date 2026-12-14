@@ -105,7 +105,7 @@ async function studio(p: any): Promise<any> {
     });
   if (action === 'mcpCopy') return command('copyAIConfig', {});
   if (action === 'localGet' || action === 'localSave') {
-    if (!localAgentIDs.includes(p.id) || p.id === 'qoder') throw Error('未知本机 Agent');
+    if (!localAgentIDs.includes(p.id)) throw Error('未知本机 Agent');
     if (action === 'localSave') {
       if (typeof p.fullAccess !== 'boolean' || typeof p.path !== 'string' || typeof p.args !== 'string' ||
           (p.env !== undefined && typeof p.env !== 'string')) throw Error('本机启动设置无效');
@@ -473,7 +473,7 @@ async function dispatch(method: string, params: any) {
     const memory = pool.get(key)?.conversation;
     const saved = memory?.turns.length ? memory : cached?.conversation;
     if (saved) conversation = { ...saved, interactions: [], error: undefined };
-    if (current.status !== 'online' && row.provider !== 'claude' && row.provider !== 'qoder') {
+    if (current.status !== 'online' && row.provider !== 'claude') {
       status = current.status !== 'offline' ? '正在核实设备状态' : saved?.turns.length ? '设备离线，正在显示缓存' : '设备离线，尚无本地记录';
       received = true;
       publish();

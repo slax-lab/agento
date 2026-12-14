@@ -4,7 +4,7 @@ import { RemoteTools, remoteTool } from '../src/remote-tools';
 import { CodexClient } from '../src/codex';
 
 function fixture() {
-  const devices = ['kimi', 'codex', 'claude', 'qoder-web'].map((provider, i) => ({
+  const devices = ['kimi', 'codex', 'claude', 'deepseek'].map((provider, i) => ({
     provider, id: String(i), name: 'Mac', remoteId: i === 2 ? 'localhost' : String(i), access: 'ready', status: i === 3 ? 'offline' : 'online',
   }));
   const sessions = devices.map(d => ({ deviceId: d.id, cwd: '/repo', title: 'private' }));

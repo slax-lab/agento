@@ -33,7 +33,7 @@ export class TextDispatcher {
     this.primed.add(key);
     return `<${contextTag}>${textDispatchInstructions}${fresh ? '' : '\n(This instruction is repeated because the conversation was reopened in Agent Connect.)'}</${contextTag}>\n${text}`.replace(`</${contextTag}>\n<${contextTag}>`, '\n\n');
   }
-  /** Draft sessions (Qoder online) get their real ID on the first send. */
+  /** Draft sessions get their real ID on the first send. */
   moved(from: string, to: string) { if (this.primed.delete(from)) this.primed.add(to); }
   /** A message typed by the user restarts the automatic reply budget. */
   userSent(key: string) {

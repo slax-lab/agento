@@ -2,7 +2,7 @@ import { sessionId } from './history.mjs';
 import { deviceOnline } from '@agento/core/presence';
 import { originOf } from './origin.mjs';
 
-const supported = new Set(['codex', 'codex-local', 'kimi', 'qoder-web', 'deepseek']);
+const supported = new Set(['codex', 'codex-local', 'kimi', 'deepseek']);
 
 // Keep archived metadata out of the live pool, prompt routes, draft defaults,
 // project suggestions and mobile snapshots. Only the native list sees it.

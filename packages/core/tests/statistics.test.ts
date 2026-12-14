@@ -13,13 +13,11 @@ test('statistics never counts context occupancy or reasoning/cache subsets twice
   assert.deepEqual(normalizeTokens({ input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 50, output_tokens: 20 }, 'claude'), { input: 1050, output: 20, cached: 900, total: 1070 });
   assert.equal(normalizeTokens({ contextTokens: 200 }, 'codex'), undefined);
 });
-test('local and online Qoder usage share token accounting without sharing record identity', () => {
+test('Claude Code usage counts input, cached reads and cache writes once', () => {
   const frame = { type: 'message.usage', message_id: 'm', model: 'auto', timestamp: '2026-12-02T00:00:00Z', usage: { input_tokens: 10, cache_read_input_tokens: 4, cache_creation_input_tokens: 2, output_tokens: 3 } } as const;
-  const local = recordsFromFrame({ ...identity, provider: 'qoder' }, frame)[0];
-  const online = recordsFromFrame({ ...identity, provider: 'qoder-web' }, frame)[0];
+  const local = recordsFromFrame({ ...identity, provider: 'claude' }, frame)[0];
   assert.equal(local.total, 19); assert.equal(local.input, 16); assert.equal(local.cached, 4); assert.equal(local.cacheWrite, 2);
-  assert.equal(online.total, 19); assert.notEqual(local.id, online.id);
-  assert.match(local.id, /^qoder\//); assert.match(online.id, /^qoder-web\//);
+  assert.match(local.id, /^claude\//);
 });
 test('remote cumulative totals remain undated and unattributed instead of becoming today spend', () => {
   const [r] = recordsFromFrame(identity, { type: 'usage', usage: { total: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheWriteInputTokens: 5 }, last: { totalTokens: 50 } } });

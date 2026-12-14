@@ -19,7 +19,8 @@ test('local CLI transport preserves agent protocol and user flags and closes wit
         extraArgs: ['--model', 'opus'],
         environment: { FOO: '1', PATH: '/x', '1BAD': 'y' },
       },
-      qoder: { path, fullAccess: false, extraArgs: ['--resume', 'x'] },
+      opencode: { enabled: true, path, fullAccess: false, extraArgs: ['--port', '8000'] },
+      retired: { enabled: true, path },
       'codex-local': { path, fullAccess: false },
     },
   };
@@ -31,7 +32,9 @@ test('local CLI transport preserves agent protocol and user flags and closes wit
   assert.equal(env.FOO, '1');
   assert.equal(env['1BAD'], undefined);
   assert.notEqual(c.env.PATH, '/x');
-  assert.throws(() => local.launch('qoder', []));
+  assert.throws(() => local.launch('opencode', []), /通信协议冲突/);
+  assert.ok(!local.catalog().some(a => a.id === 'retired'));
+  assert.throws(() => local.launch('retired', []), /未安装或未启用/);
   assert.deepEqual(local.launch('codex-local', []).args, ['app-server']);
   const child: any = local.transport('claude', dir, []);
   t.after(() => local.close());

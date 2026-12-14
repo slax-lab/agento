@@ -2,12 +2,15 @@ import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { readFile, readdir } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
+import { providers } from '@agento/core/hub';
 import prices from './prices.mjs';
 import { database } from './storage.mjs';
 
 const unknown = '未归属模型';
+const activeProviders = new Set(providers.map(({ id }) => id));
 const valid = (r) =>
   r?.id &&
+  activeProviders.has(r.provider) &&
   typeof r.model === 'string' &&
   r.total > 0 &&
   [r.total, r.input, r.output, r.cached].every((n) => Number.isFinite(n) && n >= 0 && n < 1e16);

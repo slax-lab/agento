@@ -1,6 +1,6 @@
 const help = [
   '/connect devices　查看账号和设备',
-  '/connect login codex|kimi|qoder　登录账号',
+  '/connect login codex|kimi　登录账号',
   '/connect desktop　使用本机 Codex 账号',
   '/connect verify [账号序号]　验证控制端',
   '/connect pair [--account 账号序号] <配对码或链接>　配对 Codex 主机',
@@ -51,9 +51,9 @@ export function registerCommands(ctx, source) {
               ].join('\n') || '尚未发现设备',
             );
           case 'login':
-            if (!['codex', 'kimi', 'qoder'].includes(value)) throw Error('请选择登录账号');
+            if (!['codex', 'kimi'].includes(value)) throw Error('请选择登录账号');
             source.login = null;
-            await source.call('login', { provider: value === 'qoder' ? 'qoder-web' : value });
+            await source.call('login', { provider: value });
             break;
           case 'desktop':
             await source.call('desktopLogin');

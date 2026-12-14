@@ -236,15 +236,10 @@ test('ordinary DSH IDs cannot be used to send through the adapter, and a retried
   source.close();
 });
 
-test('untitled Agent sessions take their first visible prompt, and the local Qoder CLI never reaches DSH', async () => {
+test('untitled Agent sessions take their first visible prompt', async () => {
   const added: any[] = [];
   const untitled = { ...row, id: 'kimi-2', remoteId: '2', title: '新对话' };
-  const local = { ...row, id: 'qoder-1', remoteId: 'q', provider: 'qoder', deviceId: 'qoder-local' };
-  const index = {
-    accounts: [{ id: 'qoder', connected: false }, { id: 'kimi', connected: true }],
-    devices: [...snapshot.devices, { id: 'qoder-local', name: '本机 · Qoder', access: 'ready', status: 'online', provider: 'qoder', remoteId: 'localhost' }],
-    sessions: [untitled, local],
-  };
+  const index = { ...snapshot, accounts: [{ id: 'kimi', connected: true }], sessions: [untitled] };
   let emit: (kind: string, data: any) => void = () => {};
   const source = new SessionSource(
     { emit: (type: string, value: any) => type === 'api-session/added' && added.push(value) },

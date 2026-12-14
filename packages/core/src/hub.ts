@@ -8,8 +8,6 @@ export const providers = [
   { id: 'kimi-local', name: 'Kimi Code', available: true },
   { id: 'opencode', name: 'OpenCode', available: true },
   { id: 'claude', name: 'Claude Code', available: true },
-  { id: 'qoder', name: 'Qoder 本机', available: true },
-  { id: 'qoder-web', name: 'Qoder 在线', available: true },
   { id: 'deepseek', name: 'DeepSeek Harness', available: true },
 ] as const;
 export type ProviderID = typeof providers[number]['id'];

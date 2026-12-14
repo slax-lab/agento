@@ -5,8 +5,6 @@ export const agentNames: Record<string, string> = {
   'kimi-local': 'Kimi Code',
   opencode: 'OpenCode',
   claude: 'Claude Code',
-  qoder: 'Qoder',
-  'qoder-web': 'Qoder',
   deepseek: 'DSH',
 };
 

@@ -25,8 +25,6 @@ const names = {
   'kimi-local': 'Kimi Code',
   opencode: 'OpenCode',
   claude: 'Claude Code',
-  qoder: 'Qoder',
-  'qoder-web': 'Qoder',
   deepseek: 'DSH',
 };
 const btn = { variant: 'outline', size: 'sm' };
@@ -314,7 +312,8 @@ function Connections() {
     }
   };
   const data = c.data,
-    devices = data?.devices || [];
+    devices = data?.devices || [],
+    kimiConnected = data?.accounts?.some((a) => a.id === 'kimi' && a.connected);
   // Local Agents that are switched off live in the "本机 Agent" tab, not in the device list.
   const local = data?.local || {},
     seen = new Set();
@@ -519,21 +518,16 @@ function Connections() {
             </Line>
           </Group>
           <Group title="其他 Agent" list>
-            {['kimi', 'qoder-web'].map((id) => {
-              const connected = data.accounts.find((a) => a.id === id)?.connected;
-              return (
-                <Line key={id} image={brandIcon(id)} title={names[id]}>
-                  <Indicator tone={connected ? 'on' : ''}>{connected ? '已连接' : '待登录'}</Indicator>
-                  <Button
-                    {...btn}
-                    disabled={c.busy || authorizing}
-                    onClick={() => c.load({ action: 'login', provider: id })}
-                  >
-                    {connected ? '重新授权' : '授权登录'}
-                  </Button>
-                </Line>
-              );
-            })}
+            <Line image={brandIcon('kimi')} title={names.kimi}>
+              <Indicator tone={kimiConnected ? 'on' : ''}>{kimiConnected ? '已连接' : '待登录'}</Indicator>
+              <Button
+                {...btn}
+                disabled={c.busy || authorizing}
+                onClick={() => c.load({ action: 'login', provider: 'kimi' })}
+              >
+                {kimiConnected ? '重新授权' : '授权登录'}
+              </Button>
+            </Line>
           </Group>
         </>
       )}
