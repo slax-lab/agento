@@ -37,12 +37,12 @@ const identity = (...parts: string[]) => JSON.stringify(parts);
 
 // Provider adapters own protocols; the hub owns cross-device identity, partial
 // results and pagination. Adding an agent does not change the native screens.
-/** Titles and previews hide the context Agent Connect prepends to prompts; a cut-off tag hides the rest. */
+/** Titles and previews omit routing context and attachment metadata, even when the provider truncates a tag's contents. */
 export function visiblePrompt(text?: string) {
   if (!text) return '';
   // The handoff brief and the dispatch rules can stack, so the last closing tag ends the hidden part.
   let clean = text;
-  for (const tag of ['agent_connect_dispatch_context', 'system-reminder']) {
+  for (const tag of ['agent_connect_dispatch_context', 'system-reminder', 'agent_connect_media']) {
     const open = clean.indexOf('<' + tag + '>');
     if (open < 0) continue;
     const close = clean.lastIndexOf('</' + tag + '>');
@@ -125,8 +125,8 @@ export class AgentHub {
       this.sessions.set(session.id, {
         ...session, updatedAt, cached: true, isRunning: false,
         userMessageAt: typeof session.userMessageAt === 'string' && session.userMessageAt || updatedAt,
-        title: typeof session.title === 'string' ? session.title : '',
-        preview: typeof session.preview === 'string' ? session.preview : '',
+        title: typeof session.title === 'string' ? visiblePrompt(session.title) : '',
+        preview: typeof session.preview === 'string' ? visiblePrompt(session.preview) : '',
         cwd: typeof session.cwd === 'string' ? session.cwd : '',
       });
     }

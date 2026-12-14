@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CodexClient, type CodexIO } from '../src/codex';
+import { ConversationPool } from '../src/conversation-pool';
 import { reduceFrame, emptyConversation } from '../src/kimi';
 
 // Local Codex app-server fake: records RPCs and answers per method.
@@ -125,6 +126,30 @@ test('turn diff frames are stored per turn and replaced by later updates', () =>
   assert.deepEqual(state.diffs, { t1: 'b', t2: 'c' });
 });
 
+test('DSH receives Codex plan snapshots only for the selected thread without acquiring a writer', async t => {
+  const f = local({
+    'thread/read': () => ({ thread: { id: 'test' } }),
+    'thread/turns/list': () => ({ data: [] }),
+    'model/list': () => ({ data: [] }),
+  });
+  f.client.useOnDemandThreads();
+  const pool = new ConversationPool(() => {});
+  t.after(() => { pool.closeAll(); f.client.suspend(); });
+  const entry = await pool.ready(pool.open('test', f.client, 'localhost', 'test', '/'), 1000);
+  const sendPlan = (threadId: string, plan: unknown[]) => f.emit({
+    method: 'turn/plan/updated', params: { threadId, turnId: 'turn', plan },
+  });
+  const steps = [{ step: 'Verify', status: 'inProgress' }, { step: 'Ship', status: 'pending' }];
+  sendPlan('test', steps);
+  sendPlan('other', []);
+  assert.deepEqual(entry.conversation.plan, steps);
+  sendPlan('test', [{ step: 'Verify', status: 'completed' }]);
+  assert.deepEqual(entry.conversation.plan, [{ step: 'Verify', status: 'completed' }]);
+  sendPlan('test', []);
+  assert.deepEqual(entry.conversation.plan, []);
+  assert.equal(f.calls.some(c => c.method === 'thread/resume'), false);
+});
+
 test('DSH reads history without a writer, shares model queries and retries a busy thread only on send', async (t) => {
   let busy = true;
   const f = local({
@@ -167,6 +192,31 @@ test('DSH reads history without a writer, shares model queries and retries a bus
   await new Promise(resolve => setTimeout(resolve, 600));
   assert.equal(f.client.holdsThread('test'), false);
   assert.deepEqual(f.calls.slice(3).map(c => c.method), ['thread/resume', 'thread/resume', 'turn/start', 'turn/start', 'thread/unsubscribe']);
+});
+
+test('a fresh Codex thread accepts attachments before the model catalog arrives', async t => {
+  let finish!: (page: unknown) => void;
+  const catalog = new Promise(resolve => { finish = resolve; });
+  const f = local({
+    'thread/start': () => ({ thread: { id: 'new' } }),
+    'thread/unsubscribe': () => ({}),
+    'model/list': () => catalog,
+  });
+  f.client.useOnDemandThreads();
+  const pool = new ConversationPool(() => {});
+  t.after(() => { pool.closeAll(); f.client.suspend(); });
+  await f.client.createSession('localhost', '/');
+  const entry = await pool.ready(pool.open('new', f.client, 'localhost', 'new', '/'), 1000);
+  assert.equal(entry.capabilities.models.length, 0);
+  assert.equal(entry.capabilities.images, true);
+  assert.equal(entry.capabilities.files, true);
+  assert.equal(entry.capabilities.binaryFiles, true);
+  finish({ data: [{ model: 'x' }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(entry.capabilities.models[0]?.id, 'x');
+  assert.equal(entry.capabilities.images, true);
+  assert.equal(f.calls.filter(c => c.method === 'model/list').length, 1);
+  assert.equal(f.calls.some(c => c.method === 'thread/resume'), false);
 });
 
 test('DSH releases implicit subscriptions for forks and new threads even when completion precedes the reply', async (t) => {

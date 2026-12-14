@@ -153,6 +153,7 @@ test('DSH remote hosts unload all six writers while the shared socket stays conn
     queueMicrotask(() => receive({ id: m.id, result }));
   } };
   const client = new CodexAccounts(pairedIO(socket), { load: async () => [], save: async () => {} });
+  assert.equal(client.attachmentCapabilities.images, true);
   t.after(() => client.suspend());
   await client.restore();
   const ids = ['a', 'b', 'c', 'd'];

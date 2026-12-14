@@ -4,6 +4,7 @@ import { mentionContext } from './mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { deviceOnline } from '@agento/core/presence';
+import { visiblePrompt } from '@agento/core/hub';
 import { originOf } from './origin.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
@@ -36,9 +37,7 @@ const empty = () => ({ devices: [], accounts: [], sessions: [] });
 const PLACEHOLDER = '新对话';
 // The Agent sent no title or prompt preview; the first visible prompt stands in.
 const promptTitle = (text) =>
-  text
-    .split('\n\n<attachment')[0]
-    .replace(/<(agent_connect_dispatch_context|system-reminder)>[\s\S]*?(?:<\/\1>|$)/g, '')
+  visiblePrompt(text.split('\n\n<attachment')[0])
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);

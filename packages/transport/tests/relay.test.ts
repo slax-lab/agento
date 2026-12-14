@@ -39,6 +39,22 @@ test('Pairing links carry a local secret separate from the ticket and every clie
   assert.throws(() => parsePairingLink('agent-connect://connect?ticket=short'));
 });
 
+test('the first live phone snapshot advertises only known attachment support during discovery', async () => {
+  for (const provider of ['codex', 'kimi'] as const) {
+    const f = fixture(provider);
+    Object.assign(f.agent, { capabilities: () => new Promise(() => {}) });
+    if (provider === 'codex') Object.assign(f.agent, { attachmentCapabilities: { images: true, files: true, binaryFiles: true } });
+    await f.hub.restore(); await f.hub.refresh();
+    f.workspace.join('phone');
+    await f.workspace.command('phone', 'select', { key: f.hub.snapshot().sessions[0].id });
+    const chat = f.events.filter(e => e.event === 'chat' && !e.data.preview).at(-1)!.data;
+    assert.equal(chat.capabilities.images, provider === 'codex');
+    assert.equal(chat.capabilities.files, provider === 'codex');
+    assert.deepEqual(chat.capabilities.models, []);
+    f.workspace.leave('phone');
+  }
+});
+
 test('rewind replaces all paired readers of one conversation together without touching other conversations', async () => {
   const f = fixture();
   await f.hub.restore(); await f.hub.refresh();

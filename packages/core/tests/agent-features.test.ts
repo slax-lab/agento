@@ -26,6 +26,16 @@ test('Stdio disconnect rejects pending RPC without resending a task', async () =
   let sent = 0; const transport: ProcessTransport = { write: async () => { sent++; }, close: () => {} }, rpc = new StdioRPC(transport);
   const turn = rpc.rpc('session/prompt', { prompt: 'work' }); transport.onClose?.('disconnected'); await assert.rejects(turn, /disconnected/); assert.equal(sent, 1); assert.equal(rpc.isClosed, true);
 });
+test('Kimi replaces the task plan on reconnect and clears it on an empty todo snapshot', () => {
+  const todo = { type: 'todo', agent_id: 'main', session_id: 'session', items: [
+    { title: 'Verify progress', status: 'in_progress' }, { title: 'Test', status: 'done' },
+  ] };
+  const live = reduceFrame(emptyConversation(), todo);
+  const resumed = reduceFrame(live, todo);
+  assert.deepEqual(resumed.plan, [{ step: 'Verify progress', status: 'in_progress' }, { step: 'Test', status: 'completed' }]);
+  assert.deepEqual(reduceFrame(resumed, { ...todo, items: [] }).plan, []);
+});
+
 test('Kimi todo, goal and context frames render as progress without adding duplicate messages', () => {
   let c = reduceFrame(emptyConversation(), { type: 'todo', items: [{ title: 'Verify', status: 'done' }] });
   c = reduceFrame(c, { type: 'goal', goal: { objective: 'Ship', status: 'active' } }); c = reduceFrame(c, { type: 'context', context_tokens: 100, max_context_tokens: 1000 });

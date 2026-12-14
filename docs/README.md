@@ -34,6 +34,7 @@ Keep Expo screens under `apps/mobile/src/app`. Run Expo dependency and EAS comma
 
 ## Further reading
 
+- [Remote session progress, recovery and protocol gaps](session-protocols.md)
 - [Build and publish the DSH plugin](dsh-release.md)
 - [Plugin release history](releases/) and [brand asset credits](brand-assets.md)
 - [Chinese engineering notes](README.zh-CN.md#工程记录) cover protocol investigations, dispatch and relay operations. They record behavior observed at specific versions.

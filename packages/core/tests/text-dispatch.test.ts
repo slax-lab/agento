@@ -126,6 +126,13 @@ test('Codex full access needs both no approvals and no sandbox', () => {
   assert.equal(codexPermission(undefined, undefined), undefined);
 });
 
+test('list titles and previews hide full and truncated attachment metadata', () => {
+  const title = '请查看附件';
+  const prompt = title + '\n\n<agent_connect_media>{"names":["qa.png"],"paths":["/session/qa.png"]}</agent_connect_media>';
+  assert.equal(visiblePrompt(prompt), title);
+  assert.equal(visiblePrompt(prompt.slice(0, 70)), title);
+});
+
 test('list titles hide the prepended dispatch and handoff context', () => {
   assert.equal(visiblePrompt('<agent_connect_dispatch_context>rules</agent_connect_dispatch_context>\n修一下登录'), '修一下登录');
   assert.equal(visiblePrompt('<agent_connect_dispatch_context>rules that were cut at 240 chars'), '');

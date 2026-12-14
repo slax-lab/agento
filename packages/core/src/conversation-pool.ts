@@ -37,7 +37,8 @@ export class ConversationPool {
     if (force) this.close(key);
     let entry = this.entries.get(key);
     if (entry) { entry.touched = Date.now(); return entry; }
-    entry = { key, client, device, session, cwd, conversation: emptyConversation(), status: '正在连接', capabilities: noCapabilities(), touched: Date.now(), loaded: false };
+    const capabilities = { ...noCapabilities(), ...client.attachmentCapabilities };
+    entry = { key, client, device, session, cwd, conversation: emptyConversation(), status: '正在连接', capabilities, touched: Date.now(), loaded: false };
     this.entries.set(key, entry); const current = entry;
     current.stop = client.watch(device, session, frame => {
       if (this.entries.get(key) !== current) return;

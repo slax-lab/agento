@@ -9,6 +9,9 @@ const labels = {
   submitting: '提交中',
   accepted: '已接收',
   pendingInit: '启动中',
+  pending: '待处理',
+  in_progress: '进行中',
+  inProgress: '进行中',
   running: '进行中',
   working: '进行中',
   suspended: '暂停',
@@ -313,6 +316,9 @@ function Activity({ sid, run, quote }) {
         <article>
           目标<div className="ac-prose">{d.goal.objective || info(d.goal)}</div>
         </article>
+      )}
+      {!!d?.plan?.length && (
+        <strong>任务计划 · {d.plan.filter(p => p.status === 'completed').length}/{d.plan.length}</strong>
       )}
       {d?.plan?.map((p, i) => (
         <div key={i}>

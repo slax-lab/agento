@@ -200,7 +200,8 @@ export class RelayWorkspace {
     if (d.status !== 'online') { r.status = d.status === 'offline' ? '设备离线，等待恢复连接' : '正在核实设备状态'; this.publish(peer, r); return; }
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
-    void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...noCapabilities(), note: error.message }; if (r.ready) update(); } });
+    r.capabilities = { ...r.capabilities, ...client.attachmentCapabilities };
+    void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...r.capabilities, note: error.message }; if (r.ready) update(); } });
     const stop = client.watch(d.remoteId, s.remoteId, frame => {
       if (r.generation !== generation) return;
       if (frame.type === 'session') return this.hub.observeSession(d.id, frame);

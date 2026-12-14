@@ -241,7 +241,11 @@ async function studio(p: any): Promise<any> {
             active: true,
           });
       } catch (error) {
-        note = '后台终端列表暂不可用。' + (error instanceof Error ? error.message : '');
+        // An unloaded thread can still have readable history and a plan. Never
+        // resume it just to populate the optional terminal section.
+        note = error instanceof Error && /thread not found|thread (?:is )?not loaded/i.test(error.message)
+          ? 'Codex 尚未加载此对话，暂时无法查看后台终端。'
+          : '后台终端列表暂不可用。' + (error instanceof Error ? error.message : '');
       }
     }
     return {

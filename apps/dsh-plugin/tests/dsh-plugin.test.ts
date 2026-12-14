@@ -336,8 +336,9 @@ test('untitled Agent sessions take their first visible prompt', async () => {
   emit('dshChat', {
     key: untitled.id,
     received: true,
-    patch: { reset: { turns: [turn(1, '<system-reminder>x</system-reminder>  修复 登录\n\n<attachment a>')], interactions: [] } },
+    patch: { reset: { turns: [turn(1, '<system-reminder>x</system-reminder>  修复 登录\n\n<agent_connect_media>{"names":["a.png"]}</agent_connect_media>\n\n<attachment a>')], interactions: [] } },
   });
+  await source.threads.get(id)?.mediaQueue;
   assert.equal(added.at(-1).projections.values.title, '修复 登录');
   source.updateIndex(index);
   assert.equal((source.rows.get(id) as any).summary.projections.values.title, '修复 登录');
