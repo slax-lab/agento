@@ -32,7 +32,7 @@ Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。登录完成�
 
 ### 登录与设备
 
-- `dsh-plugin/system/Apple.swift` 通过临时 WebKit 登录页打开 `https://qoder.com/m/sessions`。由官网处理登录跳转。`dsh-plugin/runtime/qoder.mjs` 保存加密的本站 Cookie，处理更新、请求和事件流。
+- `apps/dsh-plugin/system/Apple.swift` 通过临时 WebKit 登录页打开 `https://qoder.com/m/sessions`。由官网处理登录跳转。`apps/dsh-plugin/src/runtime/qoder.mjs` 保存加密的本站 Cookie，处理更新、请求和事件流。
 - 界面始终区分“Qoder 本机”（`qoder`）和“Qoder 在线”（`qoder-web`）：账号卡片、侧边栏、新建会话、聊天标题、手机筛选与额度列表均独立显示。
 - 在线请求仅允许 `https://qoder.com/api/v1/` 和 `/api/v2/`，拒绝路径穿越和其他 origin。
 - 插件确认登录后，注册或复用移动设备并刷新在线环境。
@@ -75,4 +75,4 @@ Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。登录完成�
 
 真实账号已验证登录恢复、环境发现、会话首页、历史读取及 Credits 余额读取。尚待验证的操作包括真实会话中的消息收发、中断与审批、新会话 ID 迁移，以及余额数值与官网的一致性。
 
-`tests/qoder-transport.test.ts` 和 `tests/qoder.test.ts` 验证登录信息轮换、重载、退出、UTF-8 分片、事件流与会话处理。
+`apps/dsh-plugin/tests/qoder-transport.test.ts` 和 `packages/core/tests/qoder.test.ts` 验证登录信息轮换、重载、退出、UTF-8 分片、事件流与会话处理。

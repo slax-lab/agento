@@ -1,4 +1,6 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+Agento is an npm workspaces monorepo with a Go relay. Run `npm ci`, `npm run lint`, `npm run typecheck` and `npm test` from the repository root. For relay changes also run `npm run relay:test` and `npm run relay:smoke`. Keep shared code in `packages/core` and `packages/transport` independent of applications. The DSH distribution manifest is `apps/dsh-plugin/manifest.json`. Build it with `npm run package:dsh` from the root.
+
+The Expo instructions below apply to `apps/mobile`. Run Expo and EAS commands there. Paths in the mobile instructions are relative to that workspace. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data
 

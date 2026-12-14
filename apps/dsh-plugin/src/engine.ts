@@ -1,0 +1,557 @@
+import {
+  aiTool,
+  cachedOptions,
+  deviceModels,
+  clients,
+  command,
+  dshPending,
+  dshSettings,
+  interactionState,
+  dshTasks,
+  dshWait,
+  hub,
+  open,
+  pool,
+  releaseIdleReader,
+  readableError,
+} from './runtime/service';
+import { init, platformCall, emit } from './runtime/platform';
+import type { CachedConversation } from '@agento/core/conversation-pool';
+import { ChatSync } from '@agento/transport/sync';
+import { emptyConversation, type KimiClient } from '@agento/core/kimi';
+import { localAgentIDs } from '@agento/core/local-launch';
+
+import { sessionMetadata } from '@agento/core/hub';
+import { activity } from '@agento/core/activity';
+import {
+  asyncReply,
+  approvalFor,
+  approvalIdentity,
+  decisionFor,
+  questionReply,
+  validateModel,
+} from './controls';
+
+function features(key: string) {
+  const row = hub.session(key),
+    device = hub.device(row.deviceId);
+  if (device.access !== 'ready' && !device.offlineCache) throw Error('该设备尚未配对');
+  const entry = pool.get(key);
+  const caps = entry?.capabilities;
+  const cached = cachedOptions(device.id);
+  const early = device.provider === 'kimi' ? (clients.kimi as KimiClient).cachedModels(device.remoteId) : undefined;
+  const models = caps?.models.length ? caps.models : early || cached?.models || [];
+  return {
+    provider: row.provider,
+    online: device.status === 'online',
+    readOnly: caps?.readOnly,
+    models,
+    workspaceFiles: !!caps?.workspaceFiles,
+    workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
+    files: !!caps?.files,
+    images: !!caps?.images,
+    model: entry?.conversation.model || cached?.defaults?.model || models.find((m) => m.isDefault)?.id,
+    effort: entry?.conversation.effort,
+    approvals: [
+      ...(entry?.conversation.interactions || []),
+      ...dshPending(key),
+      ...(row.provider.startsWith('codex')
+        ? interactionState.pending(key, entry?.conversation.turns.at(-1))
+        : []),
+    ]
+      .map((f) => approvalFor(row.provider, f))
+      .filter(Boolean),
+  };
+}
+// Only explicit desktop operations are accepted by the engine. All lookups
+// stay within the selected device, including multi-account Codex routing.
+const archiveUpdates = new Map<string, number>();
+async function studio(p: any): Promise<any> {
+  const { action, key } = p;
+  if (action === 'waitTasks' && p.source && Array.isArray(p.keys)) return dshWait(p.source, p.keys);
+  if (action === 'tasks')
+    return dshTasks()
+      .filter((t) => p.all || !p.source || t.source === p.source || t.taskId === p.source)
+      .slice(-120)
+      .reverse();
+  if (action === 'archives' || action === 'restoreArchive') {
+    const device = hub.device(p.deviceId);
+    if (device.access !== 'ready' || device.status !== 'online') throw Error('请先连接该设备');
+    const client = clients[device.provider];
+    if (action === 'archives') {
+      if (!client.archivePage) return { rows: [] };
+      const version = archiveUpdates.get(device.id);
+      const page = await client.archivePage(device.remoteId, p.cursor);
+      if (version !== archiveUpdates.get(device.id)) throw Error('归档状态已变更');
+      if (page.has_more && !page.next_page_token) throw Error('归档分页不完整');
+      const rows = page.items.map((item) => sessionMetadata(device, item));
+      hub.dropArchived(device, rows);
+      return { rows, cursor: page.has_more ? page.next_page_token : undefined };
+    }
+    if (!client.unarchive) throw Error('请在原 Agent 客户端中恢复这条对话');
+    const result = await client.unarchive(device.remoteId, p.remoteId);
+    archiveUpdates.set(device.id, (archiveUpdates.get(device.id) || 0) + 1);
+    if (hub.device(device.id).access !== 'ready') throw Error('设备连接已改变');
+    return hub.upsert(
+      device,
+      result || { id: p.remoteId, title: p.title, cwd: p.cwd, updated_at: p.updatedAt },
+    );
+  }
+  if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
+  if (action === 'accessSave')
+    return command('saveSettings', {
+      textDispatch: p.dispatch === true,
+      aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
+    });
+  if (action === 'mcpCopy') return command('copyAIConfig', {});
+  if (action === 'localGet' || action === 'localSave') {
+    if (!localAgentIDs.includes(p.id) || p.id === 'qoder') throw Error('未知本机 Agent');
+    if (action === 'localSave') {
+      if (typeof p.fullAccess !== 'boolean' || typeof p.path !== 'string' || typeof p.args !== 'string' ||
+          (p.env !== undefined && typeof p.env !== 'string')) throw Error('本机启动设置无效');
+      const path = p.path.trim();
+      if (path && !path.startsWith('/')) throw Error('请填写可执行文件绝对路径，或留空自动查找');
+      if (path.length > 4096 || p.args.length > 8192 || (p.env?.length ?? 0) > 32768 ||
+          [path, p.args, p.env].some(value => value?.includes('\0'))) throw Error('启动设置过长或包含无效字符');
+      await command('saveSettings', {
+        localAgent: { id: p.id, path, fullAccess: p.fullAccess, extraArgs: p.args, environment: p.env },
+      });
+    }
+    const agent = (await platformCall<any[]>('localCatalog')).find(a => a.id === p.id);
+    if (!agent) throw Error('找不到本机 Agent');
+    return {
+      path: agent.configuredPath, detectedPath: agent.path, fullAccess: agent.fullAccess,
+      args: agent.extraArgs, envNames: Object.keys(agent.environment),
+    };
+  }
+  if (action === 'phone') {
+    const methods: Record<string, string> = {
+      enable: 'relayAutoConnect',
+      disable: 'relayDisable',
+      pair: 'relayPair',
+      revoke: 'relayRevoke',
+    };
+    if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
+    const result = await command(methods[p.op], { deviceId: p.deviceId });
+    if (p.op === 'enable' || p.op === 'disable')
+      await command('saveSettings', { relayEnabled: p.op === 'enable' });
+    return result;
+  }
+  if (action === 'projectFolders') {
+    const d = hub.device(p.deviceId);
+    if (d.access !== 'ready' || d.status !== 'online') throw Error('设备离线或未配对');
+    const client = clients[d.provider];
+    if (!['codex', 'kimi'].includes(d.provider) || d.remoteId === 'localhost' || !client.projectFolders)
+      throw Error('当前 Agent 不提供远程项目目录');
+    const listing = await client.projectFolders(d.remoteId, p.path);
+    const current = hub.device(d.id);
+    if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId)
+      throw Error('设备连接已变化，请重试');
+    return listing;
+  }
+  if (action === 'options') {
+    const d = hub.device(p.deviceId);
+    if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
+    if (p.modelsOnly === true) return { models: await deviceModels(d.id) };
+    const options = await command('deviceOptions', { id: d.id });
+    return {
+      ...options,
+      permissions:
+        options.permissions ||
+        (['codex', 'codex-local'].includes(d.provider)
+          ? [
+              { id: 'untrusted', name: '始终询问' },
+              { id: 'on-request', name: '必要时询问' },
+              { id: 'never', name: '不询问' },
+            ]
+          : []),
+    };
+  }
+  const row = hub.session(key),
+    device = hub.device(row.deviceId);
+  if (action === 'contextFleet') {
+    if (device.access !== 'ready' && !device.offlineCache) throw Error('设备未配对');
+    const tasks = dshTasks()
+      .filter((t) => t.source === key || t.taskId === key)
+      .slice(-120);
+    const client = clients[row.provider] as any;
+    if (device.access !== 'ready' || device.status !== 'online' || !client.terminals) return { tasks };
+    try {
+      // Listing terminals is read-only. Don't open/resume a session to get them.
+      const page = await client.terminals(device.remoteId, row.remoteId);
+      return { tasks, terminals: page.data, more: !!page.nextCursor };
+    } catch {
+      return { tasks, note: '暂时无法读取这台设备的后台终端。' };
+    }
+  }
+  if (device.access !== 'ready') throw Error('设备未配对');
+  if (action === 'directory') {
+    const client = clients[row.provider] as any;
+    if (device.status !== 'online' || !client.directory) throw Error('设备离线或未提供文件目录');
+    return client.directory(device.remoteId, row.cwd, p.path);
+  }
+  if (['activity', 'job', 'child'].includes(action)) {
+    const e = await pool.ready(open(key)),
+      client = clients[row.provider] as any;
+    const codex = row.provider === 'codex' || row.provider === 'codex-local';
+    const { children, jobs } = activity(e.conversation);
+    if (action === 'child') {
+      if (!children.some((a) => a.id === p.child) || !client.childHistory)
+        throw Error('找不到此对话的子 Agent');
+      return client.childHistory(device.remoteId, row.remoteId, p.child, p.cursor);
+    }
+    if (action === 'job') {
+      if (p.op !== 'watch' && p.confirm !== p.id) throw Error('请确认任务操作');
+      if (codex && p.op === 'stop' && p.id === JSON.stringify([p.process, p.item]) && p.process && p.item)
+        return client.terminateTerminal(device.remoteId, row.remoteId, p.process, p.item);
+      const job = jobs.find((j) => j.id === p.id);
+      if (
+        !job ||
+        row.provider !== 'kimi' ||
+        !job.active ||
+        !['watch', 'stop', 'background'].includes(p.op) ||
+        (p.op === 'background' && job.background)
+      )
+        throw Error('任务已变化，请刷新');
+      return client.taskCommand(
+        device.remoteId,
+        row.remoteId,
+        { task_id: job.task, agent_id: job.owner },
+        p.op,
+      );
+    }
+    let note, cursor;
+    if (codex) {
+      try {
+        const page = await client.terminals(device.remoteId, row.remoteId, p.cursor);
+        cursor = page.nextCursor;
+        for (const t of page.data)
+          jobs.push({
+            id: JSON.stringify([t.processId, t.itemId]),
+            process: t.processId,
+            item: t.itemId,
+            kind: 'terminal',
+            command: t.command,
+            cwd: t.cwd,
+            cpu: t.cpuPercent,
+            rss: t.rssKb,
+            status: 'running',
+            active: true,
+          });
+      } catch (error) {
+        note = '后台终端列表暂不可用。' + (error instanceof Error ? error.message : '');
+      }
+    }
+    return {
+      children,
+      jobs,
+      note,
+      cursor,
+      running: e.conversation.turns.at(-1)?.status === 'running',
+      plan: e.conversation.plan,
+      goal: e.conversation.goal,
+    };
+  }
+  if (action === 'parent' && ['codex', 'codex-local'].includes(row.provider))
+    return (clients[row.provider] as any).parentHistory(device.remoteId, row.remoteId, p.cursor);
+  if (action === 'capabilities') {
+    const entry = await pool.ready(open(key));
+    return {
+      ...entry.capabilities,
+      actions: (await command('deviceOptions', { id: device.id })).actions,
+      deviceId: row.deviceId,
+      cwd: row.cwd,
+      provider: row.provider,
+      permission: entry.conversation.permission,
+      goalValue: entry.conversation.goal,
+    };
+  }
+  if (action === 'goal') {
+    const e = await pool.ready(open(key));
+    if (!e.client.goal || !e.capabilities.goal) throw Error('当前 Agent 不支持持续目标');
+    return e.client.goal(e.device, e.session, p.objective || undefined);
+  }
+  if (action === 'handoffPreview' || action === 'mcpStatus') return command(action, { key });
+  if (action === 'handoff') return command(action, { key, deviceId: p.deviceId, mode: p.mode, text: p.text });
+  if (action === 'artifact') {
+    if (p.sessionImage === true) {
+      const row = hub.session(key), device = hub.device(row.deviceId);
+      const client = clients[row.provider];
+      if (device.access !== 'ready' || device.status !== 'online' || !('readSessionImage' in client) ||
+          typeof client.readSessionImage !== 'function') throw Error('无法访问会话图片');
+      const value = await client.readSessionImage(device.remoteId, row.remoteId, p.path);
+      return { ...value, path: p.path };
+    }
+    return command(action, { key, path: p.path });
+  }
+  if (action === 'review') return command(action, { key, target: p.target });
+  if (action === 'compact') return command(action, { key, instruction: p.text });
+  if (action === 'rollback' && Number.isSafeInteger(p.turns) && p.turns > 0 && p.turns <= 100)
+    return command(action, { key, turns: p.turns });
+  if (action === 'delete' || action === 'archive' || action === 'fork')
+    return command('sessionAction', { key, action, value: action === 'fork' ? p.turn : undefined });
+  throw Error('未知对话操作');
+}
+
+const watches = new Map<string, () => void>();
+async function dispatch(method: string, params: any) {
+  if (params?.mentionContext && ['send', 'steer', 'dshDispatch'].includes(method)) {
+    const { textDispatch, bound, remoteTools } = dshSettings(params.key);
+    if (!textDispatch && !params.dispatch && !bound)
+      throw Error('当前会话未启用 Agent 调度，请在连接设置中开启后再提及远程 Agent');
+    // Draft handoffs must keep the user's original text in the task journal.
+    if (!remoteTools && method !== 'dshDispatch') params.text = params.mentionContext + params.text;
+  }
+  if (method === 'studio') return studio(params);
+  if (method === 'features') return features(params.key);
+  if (method === 'kimiAttachment') {
+    const row = hub.session(params.key),
+      device = hub.device(row.deviceId);
+    const turn = pool.get(params.key)?.conversation.turns.find((t) => t.turn_id === params.turn);
+    const item = turn?.items.find((i) => i.item_id === params.item && i.type === 'user_message');
+    if (
+      row.provider !== 'kimi' ||
+      device.status !== 'online' ||
+      device.access !== 'ready' ||
+      !item?.attachments?.some((a: any) => a.file_id === params.fileId)
+    )
+      throw Error('当前对话没有此附件');
+    return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId);
+  }
+  if (method === 'dshDispatch') {
+    // create_task validates against the selected device before creating anything.
+    return aiTool(
+      'create_task',
+      params,
+      true,
+      params.source,
+      {
+        attachments: params.attachments,
+        mediaId: params.mediaId,
+        model: params.model,
+        effort: params.effort,
+        permission: params.permission,
+      },
+      params.dispatch === true,
+    );
+  }
+  if (method === 'index') return hub.snapshot();
+  if (method === 'localAgent') {
+    if (!localAgentIDs.includes(params.id) || typeof params.enabled !== 'boolean')
+      throw new Error('无效的本机 Agent');
+    return command('saveSettings', { localAgent: { id: params.id, enabled: params.enabled } });
+  }
+  if (method === 'unwatch') {
+    watches.get(params.key)?.();
+    watches.delete(params.key);
+    releaseIdleReader(params.key);
+    return null;
+  }
+  if (['send', 'steer', 'stop', 'answer'].includes(method)) {
+    const row = hub.session(params.key),
+      device = hub.device(row.deviceId);
+    if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
+    const entry = open(params.key);
+    if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
+    if (method === 'send' && params.options && !params.options.skillName) {
+      const name = /^\/([\w.:-]+)(?:\s|$)/.exec(params.text || '')?.[1];
+      if (name && (await pool.ready(entry)).capabilities.skills.some((s) => s.name === name))
+        params.options.skillName = name;
+    }
+    if (method === 'send' && params.options?.skillName) {
+      const skill = (await pool.ready(entry)).capabilities.skills.find(
+        (s) => s.name === params.options.skillName,
+      );
+      if (!skill) throw Error('所选技能不可用');
+      params.options.skill = skill;
+    }
+    if (method === 'send' && params.options?.model) {
+      const models = (await pool.ready(entry)).capabilities.models;
+      validateModel(models.length ? models : await deviceModels(hub.session(params.key).deviceId),
+        params.options.model, params.options.effort);
+    }
+    if (method === 'answer') {
+      const pending = features(params.key).approvals.find((a) => a?.id === params.interaction);
+      if (!pending || approvalIdentity(pending.request) !== params.expected)
+        throw Error('审批已过期，请重新查看当前请求');
+      const body =
+        pending.kind === 'question'
+          ? questionReply(pending.request, params.reply)
+          : decisionFor(pending, params.decision, params.scope, params.feedback);
+      const isAsync =
+        pending.id.startsWith('async:') && !!pending.request.asyncTurn && row.provider.startsWith('codex');
+      return interactionState.submit(params.key, pending.id, isAsync, () =>
+        isAsync
+          ? command('steer', {
+              key: params.key,
+              text: asyncReply(pending.request, body),
+              messageId: params.messageId,
+              options: { ...params.options, replyTurnId: pending.request.asyncTurn },
+            })
+          : command('answer', { key: params.key, interaction: pending.id, body }),
+      );
+    }
+  }
+  if (method !== 'watch' && method !== 'history') return command(method, params);
+  const key = params.key,
+    row = hub.session(key),
+    device = hub.device(row.deviceId);
+  if (device.access !== 'ready' && !(method === 'watch' && device.offlineCache))
+    throw new Error('请先完成设备配对');
+  const client = clients[row.provider];
+  if (method === 'history') return client.older(device.remoteId, row.remoteId, params.agent, params.ordinal);
+  watches.get(key)?.();
+  const sync = new ChatSync();
+  let closed = false,
+    timer: ReturnType<typeof setTimeout> | undefined,
+    stop: (() => void) | undefined;
+  let status = '正在连接',
+    conversation = emptyConversation(),
+    received = false;
+  const close = () => {
+    closed = true;
+    clearTimeout(timer);
+    stop?.();
+  };
+  watches.set(key, close);
+  let lastFeatures = '',
+    lastStatus = '',
+    lastReceived = false,
+    lastLive = false;
+  function publish() {
+    timer = undefined;
+    const current = hub.findSession(key);
+    if (closed || !current) return;
+    const target = hub.findDevice(current.deviceId);
+    if (target?.access !== 'ready' && !target?.offlineCache) return;
+    const next = features(key),
+      signature = JSON.stringify(next);
+    const patch = sync.next(conversation);
+    // Hydrating a cached transcript is enough to paint it, but its last
+    // "running" flag cannot tell us whether the Agent still accepts steering.
+    const live = target.status === 'online' && status === '已连接' && pool.get(key)?.loaded === true;
+    if (!patch && signature === lastFeatures && lastStatus === status && lastReceived === received && lastLive === live) return;
+    lastStatus = status;
+    lastReceived = received;
+    lastLive = live;
+    emit('dshChat', {
+      key,
+      status,
+      received,
+      live,
+      patch,
+      ...(signature !== lastFeatures && { features: next }),
+    });
+    lastFeatures = signature;
+  }
+  function schedule() {
+    if (!closed && !timer) timer = setTimeout(publish, lastFeatures ? 64 : 12);
+  }
+  try {
+    const cached = await platformCall<CachedConversation | null>('conversationCacheRead', {
+      key,
+    }).catch(() => null);
+    if (closed) return null;
+    const current = hub.findDevice(row.deviceId);
+    if (!current || (current.access !== 'ready' && !current.offlineCache)) throw Error('请先完成设备配对');
+    const memory = pool.get(key)?.conversation;
+    const saved = memory?.turns.length ? memory : cached?.conversation;
+    if (saved) conversation = { ...saved, interactions: [], error: undefined };
+    if (current.status !== 'online' && row.provider !== 'claude' && row.provider !== 'qoder') {
+      status = current.status !== 'offline' ? '正在核实设备状态' : saved?.turns.length ? '设备离线，正在显示缓存' : '设备离线，尚无本地记录';
+      received = true;
+      publish();
+      return null;
+    }
+    const entry = open(key);
+    if (cached?.conversation && !entry.loaded && !entry.conversation.turns.length)
+      pool.hydrate(key, { ...cached, capabilities: entry.capabilities });
+    function readPool() {
+      const entry = pool.get(key);
+      status = entry?.status || '会话已断开';
+      if (entry?.loaded || entry?.conversation.turns.length || entry?.conversation.error) {
+        conversation = entry.conversation;
+        received = true;
+      }
+      if (!['正在连接', '已连接'].includes(status)) received = true;
+      schedule();
+    }
+    if (['kimi', 'codex', 'codex-local'].includes(current.provider) && !features(key).models.length) {
+      // Publish the device catalog independently of history, skills and permissions.
+      void deviceModels(current.id).then(schedule, () => {});
+    }
+    stop = pool.observe(key, readPool);
+    readPool();
+    return null;
+  } catch (error) {
+    close();
+    watches.delete(key);
+    throw error;
+  }
+}
+
+const commands = new Set([
+  'boot',
+  'index',
+  'watch',
+  'unwatch',
+  'history',
+  'send',
+  'steer',
+  'stop',
+  'answer',
+  'features',
+  'dshDispatch',
+  'workspaceDiff',
+  'quotas',
+  'tokenStats',
+  'refresh',
+  'more',
+  'create',
+  'sessionAction',
+  'readState',
+  'login',
+  'desktopLogin',
+  'verify',
+  'pair',
+  'studio',
+  'phoneState',
+  'kimiAttachment',
+  'mapModel',
+  'codexAccounts',
+  'cancelLogin',
+  'dshRemoteSave',
+  'localAgent',
+  'shutdown',
+]);
+
+export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any) {
+  const env = init(onEvent, system, command);
+  let stopping = false;
+  return {
+    async call(method: string, params: any = {}) {
+      if (stopping || !commands.has(method) || method === 'shutdown') throw Error('不支持的操作');
+      const p = structuredClone(params);
+      try {
+        if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
+        if (method === 'mapModel') return env.usage.map(p);
+        if (method === 'phoneState') return env.phoneInfo();
+        return structuredClone((await dispatch(method, p)) ?? null);
+      } catch (error) {
+        if (method === 'steer' && (error as {code?: string})?.code === 'turn-inactive') throw error;
+        throw Error(readableError(error));
+      }
+    },
+    async close() {
+      if (stopping) return;
+      stopping = true;
+      try {
+        for (const stop of watches.values()) stop();
+        watches.clear();
+        await command('shutdown', {});
+      } finally {
+        env.close();
+      }
+    },
+  };
+}

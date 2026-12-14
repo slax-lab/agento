@@ -1,0 +1,125 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { forgeRegistry } from '../src/registry.mjs';
+import { workspaceCall, terminalOwner, fileResult } from '../src/workspace-files.mjs';
+
+const id = 'agent-connect-fixture';
+function setup() {
+  const row = { id: 'k', cwd: '/repo', deviceId: 'device', provider: 'codex' };
+  const device = { id: 'device', provider: 'codex', status: 'online', access: 'ready', remoteId: 'server' };
+  const paths: string[] = [];
+  const source = {
+    rows: new Map([[id, { row }]]),
+    index: { devices: [device] },
+    async call(method: string, args: any) {
+      assert.equal(method, 'studio');
+      assert.equal(args.key, row.id);
+      paths.push(args.path);
+      if (args.action === 'directory')
+        return {
+          entries: [
+            { name: '文 件.md', type: 'file' },
+            { name: '../other', type: 'file' },
+          ],
+        };
+      assert.equal(args.action, 'artifact');
+      return { path: args.path, dataBase64: Buffer.from('一\n二\n三\n').toString('base64') };
+    },
+  };
+  const abort = new AbortController();
+  const call = (method: string, ...args: unknown[]) =>
+    workspaceCall(source, {}, method, id, ...args, abort.signal);
+  return { source, device, row, paths, call, abort };
+}
+
+test('DSH workspaceFiles resolves imported IDs separately; native scopes, Agent RPCs and terminal invocation stay native', () => {
+  const descriptors: any = {
+    'workspaceFiles/read': {
+      namespace: 'workspaceFiles',
+      service: 'workspaceFiles',
+      parameters: [{ lookup: 'workspaceFileScope', wire: 'workspaceFileScopeId' }],
+    },
+    'terminal/attach': {
+      namespace: 'terminal',
+      service: 'terminalController',
+      parameters: [{ lookup: 'agent' }],
+    },
+    'other/read': { namespace: 'other', parameters: [{ lookup: 'agent' }] },
+  };
+  const registry = forgeRegistry(
+    {
+      local: { get: (k: string) => descriptors[k] },
+      lookups: { get: () => ({ resolve: (id: string) => ({ sessionId: id }) }) },
+    },
+    (id: string) => ({ id }),
+  );
+  const read = registry.local.get('workspaceFiles/read');
+  const scope = registry.lookups.get(read.parameters[0].lookup);
+  assert.equal(read.service, 'agentConnectFiles');
+  assert.equal(read.parameters[0].wire, 'workspaceFileScopeId');
+  assert.deepEqual(scope.resolve('dsh'), { sessionId: 'dsh' });
+  assert.equal(scope.resolve(id), id);
+  const term = registry.local.get('terminal/attach');
+  assert.equal(term.service, 'terminalController');
+  assert.deepEqual(registry.lookups.get(term.parameters[0].lookup).resolve(id), { id });
+  assert.equal(registry.local.get('other/read'), descriptors['other/read']);
+  const native = { sessionId: 'local' };
+  assert.equal(workspaceCall({}, { read: (scope: any) => scope }, 'read', native), native);
+});
+
+test('DSH file tabs read UTF-8 pages, raw bytes, and relative assets through the owning device', async () => {
+  const { call, paths } = setup();
+  const res = await call('read', '/repo/文 件.md', { offset: 2, limit: 1 });
+  assert.equal(res.text, '二');
+  assert.equal(res.lines, 1);
+  assert.equal(res.eof, false);
+  assert.equal((await call('read', '文 件.md', { offset: 3 })).eof, true);
+  assert.equal((await call('read', '文 件.md', { offset: 6 })).lines, 0);
+  assert.equal((await call('stat', '文 件.md')).version, res.version);
+  const bytes = await call('readBytes', '../img/a.png', {
+    baseFile: 'pages/index.html',
+    range: { offset: 4, length: 3 },
+  });
+  assert.equal(Buffer.from(bytes.data).toString(), '二');
+  assert.equal(paths.at(-1), '/repo/img/a.png');
+  assert.equal(bytes.eof, false);
+  const raw = Buffer.from([0, 255, 37]);
+  const pdf = fileResult('readBytes', '/repo/p.pdf', raw);
+  assert.ok('data' in pdf);
+  assert.deepEqual([...pdf.data], [0, 255, 37]);
+  assert.throws(() => fileResult('read', '/repo/p.pdf', raw));
+  assert.throws(() => fileResult('read', '/repo/x', raw, { offset: 0 }));
+});
+
+test('workspace routing never falls back to a local path after unpair, cancellation or a forged ID', async () => {
+  const { source, device, paths, call, abort } = setup();
+  for (const path of ['../else', '/repo2/foo', 'file:///foo', 'https://example.com', '//host', 'a\0b']) {
+    assert.throws(() => call('read', path, {}));
+  }
+  assert.throws(() => call('readBytes', '../../x', { baseFile: 'docs/page.html' }));
+  assert.throws(() => terminalOwner({}, source, id), /远程/);
+  assert.throws(() => workspaceCall(source, {}, 'read', id + 'fake', 'f', {}, abort.signal), /离线/);
+  device.access = 'unknown';
+  assert.throws(() => call('read', 'f', {}), /离线/);
+  device.access = 'ready';
+  abort.abort();
+  assert.throws(() => call('list', ''));
+  assert.equal(paths.length, 0);
+});
+
+test('workspace list and search return only safe relative children and close their observation on cancel', async () => {
+  const { call, abort } = setup();
+  assert.deepEqual((await call('list', '')).entries, [{ name: '文 件.md', type: 'file' }]);
+  const list = await call('search', {
+    query: '.md',
+    includeHidden: false,
+    excludedPaths: [],
+    respectGitignore: true,
+  });
+  assert.deepEqual(list.matches, [{ path: '文 件.md', type: 'file' }]);
+  const changes = call('changes', '');
+  assert.deepEqual((await changes.next()).value, { kind: 'ready' });
+  const end = changes.next();
+  abort.abort();
+  assert.equal((await end).done, true);
+});

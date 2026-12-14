@@ -62,4 +62,4 @@ WebSocket 握手实现包含：`x-codex-client-id`、`x-codex-protocol-version: 
 
 消息层以 `client_message` / `server_message` 信封承载 App Server RPC，包含 `env_id`、`stream_id`、`seq_id`，还涉及 ACK、cursor 重放和分段。App Server 的 `thread/list`、`thread/read`、`turn/start` 只有在这条真实设备控制通道建立后才代表目标桌面实例。
 
-当前插件的凭据与设备密钥由 `dsh-plugin/runtime/storage.mjs` 和 `dsh-plugin/system/Apple.swift` 管理。最新协作接入与测试范围见 [远程 Agent 调研](remote-agents.md)。
+当前插件的凭据与设备密钥由 `apps/dsh-plugin/src/runtime/storage.mjs` 和 `apps/dsh-plugin/system/Apple.swift` 管理。最新协作接入与测试范围见 [远程 Agent 调研](remote-agents.md)。

@@ -1,0 +1,18 @@
+{
+  "name": "@agento/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent adapters, conversation state, tool events and dispatch.",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "base64-js": "^1.5.1",
+    "fflate": "^0.8.2"
+  }
+}

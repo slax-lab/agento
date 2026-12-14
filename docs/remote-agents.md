@@ -18,11 +18,11 @@
 
 ## 已落地的路径
 
-1. DSH 自身的会话通过 `dsh-plugin/native-mentions.mjs` 暴露 `agent_connect`。支持单次审批一组分工、最多 8 个成员、最多 4 个并发提交。每项可携带模型和强度。等待改为查询插件内的任务事件，单次最长 60 秒。
-2. 新建远程 Codex 对话时，首条消息提及 Agent 或选择远程协作开关才会注册动态工具。使用 `thread/start.dynamicTools`，不改全局配置、不给无关工具应答、不为旧会话主动执行 resume。注册信息可被 Codex 保存，授权随当前消息结束。后续调度需要重新提及。接收端按账号、设备和线程映射，详见 `src/core/codex.ts`、`src/core/codex-accounts.ts` 和 `src/core/remote-tools.ts`。
+1. DSH 自身的会话通过 `apps/dsh-plugin/src/native-mentions.mjs` 暴露 `agent_connect`。支持单次审批一组分工、最多 8 个成员、最多 4 个并发提交。每项可携带模型和强度。等待改为查询插件内的任务事件，单次最长 60 秒。
+2. 新建远程 Codex 对话时，首条消息提及 Agent 或选择远程协作开关才会注册动态工具。使用 `thread/start.dynamicTools`，不改全局配置、不给无关工具应答、不为旧会话主动执行 resume。注册信息可被 Codex 保存，授权随当前消息结束。后续调度需要重新提及。接收端按账号、设备和线程映射，详见 `packages/core/src/codex.ts`、`packages/core/src/codex-accounts.ts` 和 `packages/core/src/remote-tools.ts`。
 3. 动态工具提供 `targets`、`create_task` 和 `wait_task`。只展示点名的已连接远程 Agent 和已知项目。每份任务单独确认，审批最长两分钟。按来源和请求键去重，指定的模型与强度也参与请求比对。默认等待最多 60 秒，仍在运行则返回任务标识和状态。后台模式立即返回。等待只能查询本会话发出的任务。
 4. 对支持文字兼容的旧会话，普通发送不再自动附加协议。提及时走兼容流程。前台派发在插件内等待任务事件，最多 30 分钟，用户新发消息后丢弃过期回传。仍保留 6 次自动回复的防环限制。任务结果只带状态、必要标识和有长度上限的最终答复。外部 MCP 的历史读取权限独立管理。
-5. `src/core/dispatch-journal.ts` 在写入前记录意图。收到结束帧、失败或需要人工操作时通知等待者。重启后未确认的任务标为未知，避免重复提交。插件不会在后台强行恢复旧线程。已提交的子任务在父会话打断后可能继续运行。
+5. `packages/core/src/dispatch-journal.ts` 在写入前记录意图。收到结束帧、失败或需要人工操作时通知等待者。重启后未确认的任务标为未知，避免重复提交。插件不会在后台强行恢复旧线程。已提交的子任务在父会话打断后可能继续运行。
 
 ## 验证范围和下一步
 

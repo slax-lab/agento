@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import { KimiClient, type Runtime, type Tokens } from '../src/core/kimi';
+import { KimiClient, type Runtime, type Tokens } from '@agento/core/kimi';
 const authPath = process.env.KIMI_AUTH_FILE;
 if (!authPath) throw new Error('Set KIMI_AUTH_FILE to a private device-authorization file');
 const raw = JSON.parse(await fs.readFile(authPath, 'utf8'));
@@ -31,6 +31,6 @@ await new Promise<void>((resolve, reject) => {
       else if (!sent) { sent = true; void client.send(device.device_id, session.id, '这是 Agent Connect 连通性测试。请只回复 AGENT_CONNECT_OK，不调用工具、不读取或修改任何文件。', randomUUID()).catch(reject); }
     }
     if (frame.type === 'item.ended' && frame.item?.type === 'assistant_message') { sawReply ||= frame.item.text?.includes('AGENT_CONNECT_OK'); }
-    if (shouldSend && frame.type === 'turn.ended') { console.log(JSON.stringify({ completed: frame.turn.outcome, expectedReplyReceived: sawReply })); clearTimeout(timeout); close(); sawReply ? resolve() : reject(new Error('Expected reply not received')); }
+    if (shouldSend && frame.type === 'turn.ended') { console.log(JSON.stringify({ completed: frame.turn.outcome, expectedReplyReceived: sawReply })); clearTimeout(timeout); close(); if (sawReply) resolve(); else reject(new Error('Expected reply not received')); }
   }, status => { if (status === '已连接') console.log('Remote stream connected'); });
 });

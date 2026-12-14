@@ -1,0 +1,155 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { ACPClient } from '../src/acp';
+import { StdioRPC, type ProcessTransport } from '../src/stdio';
+import { ConversationPool } from '../src/conversation-pool';
+
+function fixture(t: TestContext, fullAccess?: () => boolean, fork = false) {
+  const calls: any[] = [];
+  let transport: ProcessTransport, serial = 0;
+  const update = (sessionId: string, update: object) =>
+    transport.onMessage!({method:'session/update', params:{sessionId, update}});
+  const chunk = (text: string, user = false, id = 's') => update(id, {
+    sessionUpdate: user ? 'user_message_chunk' : 'agent_message_chunk', content: {type:'text', text},
+  });
+  const config = (currentValue = 'user-default') => ({configOptions:[
+    {id:'model', currentValue, options:[{value:'user-default'}, {value:'other'}]},
+    {id:'mode', currentValue:'standard', options:[{value:'standard'}]},
+  ]});
+  const client = new ACPClient('Agent', async () => true, async () => {
+    transport = {
+      close() {},
+      async write({method, params, id, ...rest}) {
+        calls.push({method, params, id, ...rest});
+        if (!method || id == null || method === 'session/prompt') return;
+        let result: any;
+        if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{
+          loadSession:true, promptCapabilities:{image:true}, sessionCapabilities:{list:{}, close:{}, ...(fork && { fork:{} })} }};
+        if (method === 'session/list') result = {sessions:[{sessionId:'s', cwd:'/repo', title:'existing'}], nextCursor:params.cursor ? null : 'next'};
+        if (method === 'session/fork') result = {sessionId:'copy', ...config()};
+        if (method === 'session/close') result = {};
+        if (method === 'session/new') result = {sessionId:'fresh', ...config()};
+        if (method === 'session/load') {
+          chunk('question', true, params.sessionId);
+          chunk('answer', false, params.sessionId);
+          result = config();
+        }
+        if (method === 'session/set_config_option') result = config(params.value);
+        assert.ok(result, method);
+        transport.onMessage!({id, result});
+      },
+    };
+    return new StdioRPC(transport);
+  }, () => String(++serial), fullAccess);
+  const pool = new ConversationPool(() => {});
+  t.after(() => { pool.closeAll(); client.suspend(); });
+  const open = (id = 's') => pool.ready(pool.open(id, client, 'localhost', id, '/repo'), 1500);
+  return { client, calls, open, chunk, input:(v:any)=>transport.onMessage!(v),
+    disconnect:()=>transport.onClose!('disconnected'), by:(method:string)=>calls.filter(c=>c.method===method) };
+}
+
+test('ACP lists without loading, replays only the selected session and leaves CLI defaults alone', async t => {
+  const f = fixture(t);
+  const page = await f.client.sessions('localhost');
+  assert.ok(page.has_more);
+  assert.equal((await f.client.sessions('localhost', page.next_page_token)).has_more, false);
+  assert.deepEqual(f.calls.map(c=>c.method), ['initialize','session/list','session/list']);
+  const e = await f.open();
+  assert.deepEqual(e.conversation.turns[0].items.map(i=>i.text), ['question','answer']);
+  assert.equal(e.conversation.model, 'user-default');
+  await f.client.send('localhost','s','hello','m');
+  assert.equal(f.by('session/set_config_option').length, 0);
+  f.chunk('one'); f.chunk('two');
+  assert.equal(e.conversation.turns.at(-1)?.items.at(-1)?.text, 'onetwo');
+  await f.client.abort('localhost','s');
+  assert.deepEqual(f.by('session/cancel')[0].params, {sessionId:'s'});
+  f.input({id:f.by('session/prompt')[0].id,result:{stopReason:'cancelled'}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(e.conversation.turns.at(-1)?.outcome, 'interrupted');
+  assert.equal(e.conversation.turns.at(-1)?.items.at(-1)?.text, 'onetwo');
+  assert.equal(f.client.busy('s'),false);
+});
+
+test('ACP honours explicit per-session models, isolates streams and answers only single-use permissions', async t => {
+  const f = fixture(t);
+  const row = await f.client.createSession('localhost','/repo');
+  const e = await f.open(row.id);
+  assert.equal(f.by('session/load').length,0);
+  await f.client.send('localhost',row.id,'hi','m',{model:'other', attachments:[{id:'img', name:'a.png', mime:'image/png', size:1, data:'AA=='}]});
+  assert.equal(f.by('session/set_config_option')[0].params.value,'other');
+  assert.equal(f.by('session/prompt')[0].params.prompt[1].type,'image');
+  f.chunk('wrong session');
+  assert.equal(e.conversation.turns[0].items.length,1);
+  f.input({id:99,method:'session/request_permission',params:{sessionId:row.id,toolCall:{title:'run'},options:[
+    {kind:'allow_always',optionId:'permanent'}, {kind:'allow_once',optionId:'once'}, {kind:'reject_once',optionId:'deny'},
+  ]}});
+  const key = e.conversation.interactions[0].interaction_id;
+  await f.client.answer('localhost',row.id,key,{decision:'approved'});
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'selected',optionId:'once'}});
+  assert.equal(e.conversation.interactions.length,0);
+  await assert.rejects(f.client.answer('localhost',row.id,key,{decision:'approved'}));
+});
+
+test('ACP full access authorizes only active single-use tools, never persistent grants or cancelled work', async t => {
+  let enabled = true;
+  const f = fixture(t, () => enabled);
+  await f.client.sessions('localhost');
+  const e = await f.open();
+  const ask = (id: number, once = true) => f.input({id,method:'session/request_permission',params:{
+    sessionId:'s',toolCall:{title:'write'},options:[
+      {kind:'allow_always',optionId:'permanent'}, {kind:'reject_once',optionId:'no'},
+      ...(once ? [{kind:'allow_once',optionId:'single'}] : []),
+    ],
+  }});
+  ask(70);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'cancelled'}});
+  await f.client.send('localhost','s','hello','m');
+  ask(71);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'selected',optionId:'single'}});
+  assert.equal(e.conversation.interactions.length,0);
+  ask(72,false);
+  assert.equal(e.conversation.interactions.length,1);
+  await f.client.answer('localhost','s',e.conversation.interactions[0].interaction_id,{decision:'denied'});
+  enabled = false;
+  ask(73);
+  assert.equal(e.conversation.interactions.length,1);
+  await f.client.answer('localhost','s',e.conversation.interactions[0].interaction_id,{decision:'denied'});
+  enabled = true;
+  await f.client.abort('localhost','s');
+  ask(74);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'cancelled'}});
+});
+
+test('ACP restores a cached view across a CLI disconnect without replaying the prompt', async t => {
+  const f = fixture(t);
+  f.client.remember({id:'cached', cwd:'/another', title:'cached', updated_at:''});
+  const e = await f.open('cached');
+  assert.equal(f.by('session/load')[0].params.cwd,'/another');
+  await f.client.send('localhost','cached','hello','m');
+  f.disconnect();
+  assert.notEqual(e.status,'已连接');
+  await f.client.sessions('localhost');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(e.status,'已连接');
+  assert.equal(f.by('session/load').length,2);
+  assert.equal(f.by('session/prompt').length,1);
+});
+
+test('ACP branches only when advertised and replays the child without loading the parent', async t => {
+  const f = fixture(t, undefined, true);
+  await f.client.sessions('localhost');
+  assert.deepEqual((await f.client.deviceOptions()).actions, ['fork']);
+  await assert.rejects(f.client.sessionAction('localhost', 's', 'fork', '0'), /完整分叉/);
+  const fork = await f.client.sessionAction('localhost', 's', 'fork');
+  assert.equal(fork.id, 'copy');
+  assert.deepEqual(f.by('session/fork').map(c => c.params), [{sessionId:'s', cwd:'/repo', mcpServers:[]}]);
+  assert.deepEqual(f.by('session/close').map(c => c.params.sessionId), ['copy']);
+  assert.equal(f.by('session/load').length, 0);
+  const child = await f.open('copy');
+  assert.equal(child.conversation.turns[0].items[1].text, 'answer');
+  assert.deepEqual(f.by('session/load').map(c => c.params.sessionId), ['copy']);
+  const other = fixture(t);
+  await other.client.sessions('localhost');
+  await assert.rejects(other.client.sessionAction('localhost', 's', 'fork'), /未提供/);
+  assert.equal(other.by('session/fork').length, 0);
+});

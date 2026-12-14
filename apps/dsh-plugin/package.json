@@ -1,0 +1,23 @@
+{
+  "name": "@agento/dsh-plugin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Development workspace for the bundled dsh-agent-connect plugin.",
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/package-dsh.mjs",
+    "release": "node scripts/release-dsh.mjs"
+  },
+  "dependencies": {
+    "@agento/core": "*",
+    "@agento/transport": "*",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "semver": "^7.8.6"
+  }
+}

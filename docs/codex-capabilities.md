@@ -2,7 +2,7 @@
 
 对照对象：codex-cli 0.155.1 的 app-server 协议。我们在 `initialize` 时声明了 `experimentalApi: true`，所以以实验版 schema 为准（`codex app-server generate-json-schema --experimental`）：ClientRequest 164 个，ServerRequest 11 个，ServerNotification 82 个。稳定版 schema 只有 110 个 ClientRequest，里面没有 `thread/rollback`、`collaborationMode/list` 和 review 的 `delivery: detached`，但实验连接仍然接受它们。
 
-代码位置：协议映射在 `src/core/codex.ts`，传输层在 `src/core/codex-stream.ts`，审批通过 `dsh-plugin/controls.ts` 和 `dsh-plugin/client.jsx` 接入 DSH。
+代码位置：协议映射在 `packages/core/src/codex.ts`，传输层在 `packages/core/src/codex-stream.ts`，审批通过 `apps/dsh-plugin/src/controls.ts` 和 `apps/dsh-plugin/src/client.jsx` 接入 DSH。
 
 ## 服务端请求（ServerRequest）
 

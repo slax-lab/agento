@@ -4,11 +4,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { CodexClient } from '../src/core/codex';
-import { ClaudeClient } from '../src/core/claude';
-import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
-import { ConversationPool } from '../src/core/conversation-pool';
-import type { ChatAgent } from '../src/core/agent';
+import { CodexClient } from '@agento/core/codex';
+import { ClaudeClient } from '@agento/core/claude';
+import { StdioRPC, type ProcessTransport } from '@agento/core/stdio';
+import { ConversationPool } from '@agento/core/conversation-pool';
+import type { ChatAgent } from '@agento/core/agent';
 const home = homedir(), cwd = process.cwd() + '/build/smoke-workspace'; await mkdir(cwd, { recursive: true });
 const commands: Record<string, string[]> = {
   codex: ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex', 'app-server'],

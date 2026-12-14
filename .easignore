@@ -17,7 +17,8 @@ expo-env.d.ts
 *.p12
 *.key
 *.mobileprovision
-/credentials.json
+credentials.json
+signing/
 
 # Metro
 .metro-health-check*
@@ -32,26 +33,31 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env*
+!.env.example
 
 # typescript
 *.tsbuildinfo
 
 # generated native folders
-/ios
-/android
+/ios/
+/android/
+/apps/mobile/ios/
+/apps/mobile/android/
 
 release/
 artifacts/
 build/
 *.private.json
 
-# Only the Expo app, its config plugins are built on EAS.
-/dsh-plugin/
-/relay/
-/scripts/
-/tests/
-/docs/
-.env*
+# EAS uploads from the repository root. Preserve workspace manifests for npm ci.
+.git/
 .claude/
 .codex/
+/apps/dsh-plugin/*
+!/apps/dsh-plugin/package.json
+/apps/relay/
+/scripts/
+/tests/
+**/tests/
+/docs/

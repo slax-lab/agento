@@ -16,6 +16,6 @@
 
 ## 已贯通的能力
 
-`src/relay/workspace.ts` 只接受白名单命令，并转给 Mac 现有实现（`dsh-plugin/runtime/service.ts` 的 `relayCommand`）：snapshot、sync、refresh、more、retryDevice、select、create、createWorkspace、deviceOptions、sessionAction、readState、mcpStatus、artifact、quotas、describeDevice、workspace，以及会话内的 send（含附件分块与 SendOptions）、steer、stop、answer、older。能力由 Mac 在 chat 事件的 `capabilities` 中下发，手机只显示 Agent 声明支持的选项。
+`packages/transport/src/workspace.ts` 只接受白名单命令，并转给 Mac 现有实现（`apps/dsh-plugin/src/runtime/service.ts` 的 `relayCommand`）：snapshot、sync、refresh、more、retryDevice、select、create、createWorkspace、deviceOptions、sessionAction、readState、mcpStatus、artifact、quotas、describeDevice、workspace，以及会话内的 send（含附件分块与 SendOptions）、steer、stop、answer、older。能力由 Mac 在 chat 事件的 `capabilities` 中下发，手机只显示 Agent 声明支持的选项。
 
 仍只在 Mac 上提供：账号登录与主机配对、本机 Agent 与 MCP 配置、AI 接入、Codex review / rollback / 工作区 diff、统计页面。

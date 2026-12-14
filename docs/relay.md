@@ -1,12 +1,12 @@
 # 手机扫码与 Go 中转
 
-手机 App 是 Mac 上的 DSH 插件的从端：只显示 Mac 已接入的 Agent、设备与对话，所有操作都经 Mac 转交给 Agent。手机不登录账号、不直连 Agent，也没有自定义服务器入口。Mac 与手机都只连接 `https://agent-connect-api.lixapi.cn`（WebSocket 为 `wss://agent-connect-api.lixapi.cn/v1/socket`），地址写死在 `src/relay/protocol.ts` 与 `dsh-plugin/runtime/net.mjs`，两端都会拒绝其他主机。
+手机 App 是 Mac 上的 DSH 插件的从端：只显示 Mac 已接入的 Agent、设备与对话，所有操作都经 Mac 转交给 Agent。手机不登录账号、不直连 Agent，也没有自定义服务器入口。Mac 与手机都只连接 `https://agent-connect-api.lixapi.cn`（WebSocket 为 `wss://agent-connect-api.lixapi.cn/v1/socket`），地址写死在 `packages/transport/src/protocol.ts` 与 `apps/dsh-plugin/src/runtime/net.mjs`，两端都会拒绝其他主机。
 
 ## 使用
 
 1. 打开 DSH 的「设置 → Agent 连接 → 手机 App」。首次自动注册当前 Mac，显示五分钟有效的单次二维码。已配对的设备可以单独移除，重置二维码不会解除现有配对。
 2. 在 Agent Connect 手机 App 中点「扫描配对二维码」。App 把票据发至官方中转的 `/v1/pair`，后续经中转连接对应的 DSH。扫码即授权手机访问该 Mac 已接入的 Agent，与单独的 Codex 主机配对无关。
-3. 手机开发版：`npx expo run:ios` 生成并安装开发构建，`npx expo start --port 8083` 启动 Metro。新增原生模块后要重新构建，热更新只更新 JavaScript。
+3. 手机开发版：在 `apps/mobile` 下用 `npx expo run:ios` 生成并安装开发构建，`npx expo start --port 8083` 启动 Metro。新增原生模块后要重新构建，热更新只更新 JavaScript。
 
 自动注册由服务器环境变量 `RELAY_AUTO_REGISTER=1` 开启，默认关闭。启用后 `POST /v1/hosts/auto` 只创建全新的独立主机身份，每个来源 IP 每分钟最多 3 次，同时最多 48 台尚未配对的主机，自动注册主机总计不超过 192 台。首次配对前已离线超过有效期的主机，在后续注册时清理。管理员接口 `POST /v1/hosts` 仍需密钥。请勿将管理员密钥打包进客户端。
 
@@ -37,7 +37,7 @@ Mac 为每台手机记录已发送的内容，只推送差异：会话列表发�
 
 Go 服务继续转发封装后的消息。配对票据、设备名、认证和路由信息、在线状态、消息时序及大小仍在服务端可见，外层仍需 HTTPS/WSS。该机制不能防止端点失陷、二维码泄露或中转丢弃消息。会话密钥基于长期配对密钥，未提供前向保密。撤销时 Mac 删除设备密钥并关闭对应工作区，已被 Agent 接受的任务可能继续执行。
 
-实现见 `src/relay/sealed.ts`、`protocol.ts`、`host.ts` 和 `storage.ts`。加密范围为手机与 Mac 插件间的业务数据，各 Agent 提供商的连接另用其原生协议。
+实现见 `packages/transport/src/sealed.ts`、`protocol.ts`、`host.ts` 和 `apps/mobile/src/relay/storage.ts`。加密范围为手机与 Mac 插件间的业务数据，各 Agent 提供商的连接另用其原生协议。
 
 WebSocket 首帧认证，令牌不放在 URL。服务器只接受空 Origin 或与服务地址同源的 HTTP(S) Origin（React Native 会自动携带同源 Origin），拒绝跨源请求；限制握手、请求大小、连接数、配对数、每分钟请求数与字节数（手机 600 次 / 96 MB）和每个连接 256 条的发送队列，并隔离不同主机的消息。Mac 独立校验手机命令白名单、目标设备接入状态、会话选择、有效审批，以及模型、思考强度、权限、Skill 与附件是否在 Agent 声明的能力内。iOS 与 Android 构建都禁止明文 HTTP。撤销不取消已被 Agent 接受的任务。
 
@@ -49,14 +49,14 @@ WebSocket 首帧认证，令牌不放在 URL。服务器只接受空 Origin 或�
 
 - Docker Compose 目录 `/opt/agent-connect-relay`，容器 `agent-connect-relay`，只监听宿主机 `127.0.0.1:8787`，`restart: unless-stopped`，只读根文件系统、去除全部 capability、内存 512 MB。状态保存在 `agent-connect-relay_relay-data` 卷。
 - 当前镜像为 `agent-connect-relay:20261212T142114Z-92c22aacfbfe`，上一版 `20261201T060924Z-5990a2e91785` 保留用于回滚。
-- 版本目录 `releases/<版本>/` 保存 Linux 静态二进制、`Dockerfile`（即 `relay/Dockerfile.runtime`）、`compose.yaml` 与 `release.json`（SHA-256）。
+- 版本目录 `releases/<版本>/` 保存 Linux 静态二进制、`Dockerfile`（即 `apps/relay/Dockerfile.runtime`）、`compose.yaml` 与 `release.json`（SHA-256）。
 - 部署前备份在 `backups/<时间>/`：`.env`、`compose.yaml`、`relay-data.tar`（状态卷）和 `previous-image`。
-- Nginx：`/etc/nginx/sites-available/agent-connect-api.lixapi.cn.conf`，模板 `relay/deploy/nginx.conf`。证书由 `agent-connect-certbot-renew.timer` 续签，部署钩子重载 Nginx。
+- Nginx：`/etc/nginx/sites-available/agent-connect-api.lixapi.cn.conf`，模板 `apps/relay/deploy/nginx.conf`。证书由 `agent-connect-certbot-renew.timer` 续签，部署钩子重载 Nginx。
 
 更新流程（本机）：
 
 ```sh
-cd relay && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../build/relay-release/<版本>/relay .
+cd apps/relay && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../build/relay-release/<版本>/relay .
 # 复制 relay、Dockerfile.runtime（命名为 Dockerfile）、deploy/compose.yaml、release.json、空 data/ 到 txgz:/opt/agent-connect-relay/releases/<版本>/
 ```
 

@@ -1,0 +1,218 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AgentReading } from '../src/read-state.mjs';
+import { sessionId } from '../src/history.mjs';
+import { SessionSource } from '../src/host.mjs';
+import { AgentHub, type HubAdapter } from '@agento/core/hub';
+import { BackgroundConnections } from '@agento/core/background-connections';
+import type { ChatAgent } from '@agento/core/agent';
+
+const adapter: HubAdapter = {
+  restore: async () => true,
+  devices: async () => ({
+    devices: [{ device_id: 'one', alias: 'Mac', status: 'online', pairing: 'paired' }],
+  }),
+  sessions: async () => ({
+    items: [
+      { id: 'a', title: 'A', updated_at: '2026-01-01' },
+      { id: 'b', title: 'B', updated_at: '2026-01-02' },
+    ],
+    has_more: false,
+  }),
+};
+const ended = (turn_id: string, outcome = 'completed') => ({
+  type: 'turn.ended',
+  agent_id: 'main',
+  turn: { turn_id, outcome },
+});
+test('only new main completions light the native dot, receipts never reorder or reopen a session', async () => {
+  const s = new SessionSource({ emit() {} });
+  const hub = new AgentHub({ codex: adapter }, (snap) => s.updateIndex(snap));
+  await hub.restore();
+  await hub.refresh();
+  const [b, a] = hub.snapshot().sessions;
+  const id = sessionId(a.id),
+    reading = s.reading;
+  const calls: any[] = [];
+  s.call = async (method: string, params: any) => {
+    calls.push([method, params]);
+    hub.setRead(params.key, params.read, !params.read);
+  };
+  const native = () => assert.fail('no native write for imported id');
+  for (const frame of [
+    ended('stop', 'interrupted'),
+    { ...ended('child'), agent_id: 'agent-1' },
+    { ...ended('old'), history_replay: true },
+    { type: 'turns', turns: [ended('old').turn] },
+  ])
+    hub.observeReading(a.id, frame);
+  assert.equal(reading.records.size, 0);
+  hub.observeReading(a.id, ended('a1'));
+  const initial = reading.records.get(id);
+  assert.equal(initial.completedTurn, 1);
+  assert.equal(initial.readTurn, 0);
+  hub.observeReading(a.id, ended('a2'));
+  assert.equal(reading.records.get(id).completedTurn, 2);
+  await reading.mark(native, id, { type: 'acknowledge', throughTurn: 1 });
+  assert.equal(calls.length, 0);
+  await reading.mark(native, id, { type: 'acknowledge', throughTurn: 2 });
+  assert.equal(reading.records.get(id).readTurn, 2);
+  hub.observeReading(a.id, ended('a2'));
+  assert.equal(hub.session(a.id).unread, false);
+  await reading.mark(native, id, { type: 'unread' });
+  assert.equal(reading.records.get(id).manualUnread, true);
+  await reading.mark(native, id, { type: 'acknowledge', throughTurn: 2 });
+  assert.equal(calls.length, 2);
+  await reading.mark(native, id, { type: 'read', throughTurn: 2 });
+  assert.equal(reading.records.get(id).manualUnread, false);
+  assert.deepEqual(
+    calls.map(([m, p]) => [m, p.key, p.read, p.readVersion]),
+    [
+      ['readState', a.id, true, 2],
+      ['readState', a.id, false, 3],
+      ['readState', a.id, true, 4],
+    ],
+  );
+  hub.observeReading(a.id, ended('a3', 'failed'));
+  assert.equal(reading.records.get(id).failed, true);
+  hub.observeReading(a.id, { type: 'read_state', unread: false });
+  assert.equal(reading.records.get(id).failed, false);
+  assert.deepEqual(
+    hub.snapshot().sessions.map((t) => t.id),
+    [b.id, a.id],
+  );
+  assert.equal(s.rows.get(id).summary.updatedAt, Date.parse(a.updatedAt));
+  assert.equal(s.threads.size, 0);
+  hub.remove(a.id);
+  assert.equal(reading.records.has(id), false);
+});
+
+test('DSH native and imported streams share a baseline and cancel without additional subscribers', async () => {
+  const r = new AgentReading({}),
+    id = 'agent-connect-test',
+    abort = new AbortController();
+  const native = { sessionId: 'native', completedTurn: 7 };
+  let closed = false;
+  async function* follow(signal: AbortSignal) {
+    try {
+      yield { type: 'baseline', items: [native, { sessionId: id, completedTurn: 42 }] };
+      yield { type: 'changed', state: { ...native, completedTurn: 8 } };
+      if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve));
+    } finally {
+      closed = true;
+    }
+  }
+  r.update(
+    id,
+    { unread: true, completionId: 'done' },
+    {
+      conversation: { turns: [{ turn_id: 'previous' }, { turn_id: 'done' }] },
+      numbers: new Map([
+        ['previous', 1000000],
+        ['done', 1000001],
+      ]),
+    },
+  );
+  const stream = r.follow(follow, abort.signal);
+  const next = async () => {
+    const event = await stream.next();
+    assert.equal(event.done, false);
+    return event.value;
+  };
+  const base = await next();
+  assert.ok(base.items);
+  assert.deepEqual(
+    base.items.map((i: any) => i.completedTurn),
+    [7, 1000001],
+  );
+  assert.equal((await next()).state.completedTurn, 8);
+  r.update(id, { unread: false });
+  assert.equal((await next()).state.readTurn, 1000001);
+  const pending = stream.next();
+  abort.abort();
+  assert.equal((await pending).done, true);
+  assert.equal(r.listeners.size, 0);
+  assert.equal(closed, true);
+  assert.deepEqual(await r.mark((...args: any[]) => args, 'native', { type: 'unread' }), [
+    'native',
+    { type: 'unread' },
+  ]);
+});
+
+test('a slow device list cannot clear a newer completion or resurrect an acknowledged dot', async () => {
+  let finish!: (v: any) => void;
+  const f = { ...adapter };
+  const hub = new AgentHub({ kimi: f }, () => {});
+  await hub.restore();
+  await hub.refresh();
+  const [row] = hub.snapshot().sessions;
+  f.sessions = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  for (const read of [false, true]) {
+    const job = hub.loadDevice(row.deviceId);
+    if (!read) hub.observeReading(row.id, ended('new'));
+    else hub.setRead(row.id, true);
+    finish({
+      items: [{ id: row.remoteId, title: 'new title', updated_at: row.updatedAt, unread: read }],
+      has_more: false,
+    });
+    await job;
+    assert.equal(hub.session(row.id).unread, !read);
+    assert.equal(hub.session(row.id).title, 'new title');
+  }
+});
+
+test('background reconnect leaves an active Codex thread writable and preserves unread state', async () => {
+  let status!: (v: string) => void,
+    watch = 0,
+    closed = 0;
+  const s = new SessionSource({ emit() {} });
+  const client = {
+    watch(_d: string, id: any, _fn: any, notify: any) {
+      assert.equal(id, undefined);
+      watch++;
+      status = notify;
+      return () => closed++;
+    },
+  } as unknown as ChatAgent;
+  const background = new BackgroundConnections(
+    () => client,
+    () => {},
+    undefined,
+    () => { void hub.refresh(); },
+  );
+  const hub = new AgentHub({ codex: adapter }, (snapshot) => {
+    s.updateIndex(snapshot);
+    background.reconcile(snapshot.devices);
+  });
+  await hub.restore();
+  await hub.refresh();
+  const row = hub.snapshot().sessions[0];
+  const id = sessionId(row.id);
+  hub.observeReading(row.id, ended('finished'));
+  hub.activity(row.id, true);
+  status('已连接');
+  status('连接中断，自动重连');
+  status('正在重连');
+  assert.equal(s.rows.get(id).summary.projections.values.agentConnectOrigin.online, true);
+  assert.equal(s.rows.get(id).summary.running, true);
+  assert.equal(hub.online(row.deviceId), true);
+  const sent: string[] = [];
+  s.call = async (name: string, params: any) => { if (name === 'send') sent.push(params.text); };
+  const prompt = { sessionId: id, requestId: 'keep-writing', content: [{ type: 'text', text: 'continue' }] };
+  await s.write('prompt', prompt);
+  assert.deepEqual(sent, []); // queued until the current turn ends
+  hub.activity(row.id, false);
+  await new Promise(resolve => setImmediate(resolve));
+  await s.write('prompt', prompt);
+  assert.deepEqual(sent, ['continue']);
+  assert.equal(s.reading.records.get(id).readTurn, 0);
+  assert.equal(watch, 1);
+  assert.equal(closed, 0);
+  status('已连接');
+  assert.equal(s.rows.get(id).summary.projections.values.agentConnectOrigin.online, true);
+  assert.equal(hub.session(row.id).unread, true);
+  background.closeAll();
+});

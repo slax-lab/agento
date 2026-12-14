@@ -4,7 +4,7 @@
 
 核对日期：2026-12-02。依据本机 Kimi Code 2.8.1 的 `GET /openapi.json`（约 150 个端点）和 `GET /asyncapi.json`（28 种帧）、官方 [Server API](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/server-api.html) 与 [Remote Control](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/remote-control.html) 文档，并只读查看了本机官方桌面客户端打包代码和服务端动作分发表（只读，未运行任何写请求）。
 
-我们通过 `https://code-rc.kimi.com/devices/{device_id}` 访问远程主机，路径与本机 Server API 相同。实现位置均在 `src/core/kimi.ts`，除非另行注明。
+我们通过 `https://code-rc.kimi.com/devices/{device_id}` 访问远程主机，路径与本机 Server API 相同。实现位置均在 `packages/core/src/kimi.ts`，除非另行注明。
 
 注意：2.8.1 的 OpenAPI 只列出部分 `:{action}` 会话动作。服务端分发表（`aLn`）实际支持 `fork / compact / undo / cancel / wait / continue / btw / predict-prompt / cancel-prompt-prediction / restore / archive / delete / reload / takeover`，官方 Web 客户端也在用 `:undo`、`:compact`、`:fork`。`kimiSessionActions()` 只对 `Kimi Code Server API` 2.7/2.8 且带 `runSessionArchiveAction` 的主机补上这些动作，其他版本仍以 OpenAPI 为准。
 
@@ -143,7 +143,7 @@
 - 帧：`turn.updated`、`notice`、`task.list`/`task`、`agent.status/compacting`、`interaction` reset。
 - 交互回复：修复 `dismissed`，透传 `selected_label`。
 - 2.8 会话动作探测：`kimiSessionActions()`，补齐 OpenAPI 漏列的 `fork / undo / compact`。
-- 连接修复见上表，测试在 `tests/kimi.test.ts`。
+- 连接修复见上表，测试在 `packages/core/tests/kimi.test.ts`。
 
 ## 仍未支持（主要原因）
 
