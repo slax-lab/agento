@@ -125,6 +125,11 @@ function cacheConversation(entry: PooledConversation, settled = false) {
 // Workspace diffs are fetched only on demand and cached briefly per conversation.
 const workspaceDiffs = new Map<string, { value: { sha: string; diff: string }; until: number }>();
 const pool = new ConversationPool((entry, frame) => {
+  if (frame?.type === 'session') {
+    const row = hub.findSession(entry.key);
+    if (row) hub.observeSession(row.deviceId, frame);
+    return;
+  }
   if ((frame?.type === 'turn.ended' && interrupted(frame.turn)) ||
       (frame?.type === 'turn.started' && entry.loaded && entry.conversation.turns.length > 1)) {
     // The reader can be released immediately on switch. Persist its last
@@ -149,11 +154,6 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame?.type === 'item.started' || frame?.type === 'turn.started') hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame?.type === 'session' && frame.session) {
-    const row = hub.findSession(entry.key);
-    if (['deleted', 'archived'].includes(frame.change)) hub.remove(entry.key);
-    else if (row) hub.upsert(hub.device(row.deviceId), frame.session);
-  }
   if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
 }, 32);
 // Startup snapshots hide Codex until its account store is restored. They must
@@ -201,11 +201,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
   if (frame.type === 'threadStatus') {
     hub.activity(JSON.stringify([device.provider,device.remoteId,frame.session_id]), frame.running, frame.pending);
   }
-  if (frame.type === 'session' && frame.session) {
-    const key = JSON.stringify([device.provider, device.remoteId, frame.session.id]);
-    if (['deleted', 'archived'].includes(frame.change)) hub.remove(key);
-    else hub.upsert(device, frame.session);
-  }
+  if (frame.type === 'session') hub.observeSession(device.id, frame);
 }, device => {
   // Prime only device-wide metadata on the persistent socket. Opening a
   // conversation, even momentarily, would be the wrong lifecycle here.

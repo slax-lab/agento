@@ -182,7 +182,7 @@ export class RelayWorkspace {
     void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...noCapabilities(), note: error.message }; if (r.ready) update(); } });
     const stop = client.watch(d.remoteId, s.remoteId, frame => {
       if (r.generation !== generation) return;
-      if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
+      if (frame.type === 'session') return this.hub.observeSession(d.id, frame);
       if (frame.session_id !== s.remoteId) return;
       this.hub.observeLiveMessage(key, frame);
       if (frame.type === 'item.started' || frame.type === 'turn.started') this.hub.observePrompt(key, frame);

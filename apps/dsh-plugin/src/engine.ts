@@ -293,7 +293,10 @@ async function studio(p: any): Promise<any> {
   throw Error('未知对话操作');
 }
 
-const watches = new Map<string, () => void>();
+// Older pages live in the DSH projection, outside the pool's live window.
+// Retain only the attachment identities from those pages for this watch.
+const watches = new Map<string, { close(): void; olderMedia: Map<string, boolean> }>();
+const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
 async function dispatch(method: string, params: any) {
   if (params?.mentionContext && ['send', 'steer', 'dshDispatch'].includes(method)) {
     const { textDispatch, bound, remoteTools } = dshSettings(params.key);
@@ -309,14 +312,14 @@ async function dispatch(method: string, params: any) {
       device = hub.device(row.deviceId);
     const turn = pool.get(params.key)?.conversation.turns.find((t) => t.turn_id === params.turn);
     const item = turn?.items.find((i) => i.item_id === params.item && i.type === 'user_message');
-    if (
-      row.provider !== 'kimi' ||
-      device.status !== 'online' ||
-      device.access !== 'ready' ||
-      !item?.attachments?.some((a: any) => a.file_id === params.fileId)
-    )
+    const attachment = item?.attachments?.find((a: any) => a?.file_id === params.fileId);
+    const watch = watches.get(params.key);
+    const image = attachment ? attachment.kind === 'image' :
+      watch?.olderMedia.get(mediaKey(params.turn, params.item, params.fileId));
+    if (row.provider !== 'kimi' || device.status !== 'online' || device.access !== 'ready' ||
+        !watch || image === undefined)
       throw Error('当前对话没有此附件');
-    return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId);
+    return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId, image ? row.remoteId : undefined);
   }
   if (method === 'dshDispatch') {
     // create_task validates against the selected device before creating anything.
@@ -342,7 +345,7 @@ async function dispatch(method: string, params: any) {
     return command('saveSettings', { localAgent: { id: params.id, enabled: params.enabled } });
   }
   if (method === 'unwatch') {
-    watches.get(params.key)?.();
+    watches.get(params.key)?.close();
     watches.delete(params.key);
     releaseIdleReader(params.key);
     return null;
@@ -399,8 +402,21 @@ async function dispatch(method: string, params: any) {
   if (device.access !== 'ready' && !(method === 'watch' && device.offlineCache))
     throw new Error('请先完成设备配对');
   const client = clients[row.provider];
-  if (method === 'history') return client.older(device.remoteId, row.remoteId, params.agent, params.ordinal);
-  watches.get(key)?.();
+  if (method === 'history') {
+    const watch = watches.get(key);
+    const page = await client.older(device.remoteId, row.remoteId, params.agent, params.ordinal);
+    if (row.provider === 'kimi' && watch && watches.get(key) === watch) {
+      for (const turn of page.turns) for (const item of turn.items) {
+        if (item.type !== 'user_message' || !Array.isArray(item.attachments)) continue;
+        for (const a of item.attachments.slice(0, 8)) {
+          if (typeof a?.file_id === 'string')
+            watch.olderMedia.set(mediaKey(turn.turn_id, item.item_id, a.file_id), a.kind === 'image');
+        }
+      }
+    }
+    return page;
+  }
+  watches.get(key)?.close();
   const sync = new ChatSync();
   let closed = false,
     timer: ReturnType<typeof setTimeout> | undefined,
@@ -413,7 +429,7 @@ async function dispatch(method: string, params: any) {
     clearTimeout(timer);
     stop?.();
   };
-  watches.set(key, close);
+  watches.set(key, { close, olderMedia: new Map() });
   let lastFeatures = '',
     lastStatus = '',
     lastReceived = false,
@@ -485,7 +501,7 @@ async function dispatch(method: string, params: any) {
     return null;
   } catch (error) {
     close();
-    watches.delete(key);
+    if (watches.get(key)?.close === close) watches.delete(key);
     throw error;
   }
 }
@@ -546,7 +562,7 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
       if (stopping) return;
       stopping = true;
       try {
-        for (const stop of watches.values()) stop();
+        for (const watch of watches.values()) watch.close();
         watches.clear();
         await command('shutdown', {});
       } finally {

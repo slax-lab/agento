@@ -39,6 +39,31 @@ test('Pairing links carry a local secret separate from the ticket and every clie
   assert.throws(() => parsePairingLink('agent-connect://connect?ticket=short'));
 });
 
+test('Kimi archive broadcasts only remove the addressed fork across simultaneous readers', async () => {
+  const f = fixture();
+  await f.hub.restore(); await f.hub.refresh();
+  const [parent, child] = f.hub.snapshot().sessions;
+  const fork = f.hub.upsert(f.hub.device(parent.deviceId), {
+    id: 'fork', title: 'fork', updated_at: parent.updatedAt, cwd: parent.cwd,
+  });
+  for (const row of [parent, child, fork]) {
+    f.workspace.join(row.id);
+    await f.workspace.command(row.id, 'select', { key: row.id });
+  }
+  // Kimi sends the same device event over every open session socket.
+  const session = { id: child.remoteId, title: child.title, cwd: parent.cwd, updated_at: child.updatedAt, archived: true };
+  const streams = [...f.streams.values()];
+  for (const fire of streams) {
+    fire({ type: 'session', change: 'updated', session });
+    fire({ type: 'session', change: 'archived', session });
+  }
+  assert.deepEqual([...f.streams.keys()].sort(), [parent.remoteId, fork.remoteId].sort());
+  assert.deepEqual(f.hub.snapshot().sessions.map(r => r.id).sort(), [parent.id, fork.id].sort());
+  f.streams.get(fork.remoteId)!({ type: 'session', change: 'deleted', session: {} });
+  assert.equal(f.hub.findSession(fork.id), fork);
+  for (const row of [parent, child, fork]) f.workspace.leave(row.id);
+});
+
 test('Phones select independently, share a desktop subscription and cannot invoke privileged RPC', async () => {
   const f = fixture(); await f.hub.restore(); await f.hub.refresh(); const [a, b] = f.hub.snapshot().sessions;
   const desktop = f.agent.watch('mac', 'a', () => {}, () => {});

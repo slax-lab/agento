@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { embeddedImages, splitMedia, maxFileSize } from '@agento/core/media';
 
 // A provider message may contain arbitrary JSON. Only locally resolved blocks
@@ -7,6 +7,22 @@ import { embeddedImages, splitMedia, maxFileSize } from '@agento/core/media';
 export const toolImage = Symbol('agent-connect-tool-image');
 export const mediaBlocks = Symbol('agent-connect-media');
 const owner = Symbol('agent-connect-turn');
+
+// A Kimi replay may only contain { kind: 'image', file_id, name, ordinal }.
+// Prefer the downloaded content type. Some proxies return generic binary.
+function imageType(attachment, file, data) {
+  for (const type of [file.mime, attachment.media_type]) {
+    const mime = typeof type === 'string' && type.split(';')[0].trim().toLowerCase();
+    if (/^image\/(png|jpeg|webp|gif)$/.test(mime)) return mime;
+  }
+  if (attachment.kind !== 'image') return;
+  if (data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return 'image/png';
+  if (data.subarray(0, 3).toString('hex') === 'ffd8ff') return 'image/jpeg';
+  const head = data.subarray(0, 12).toString('latin1');
+  if (/^GIF8[79]a/.test(head)) return 'image/gif';
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'image/webp';
+}
+
 export function mediaItems(turns) {
   const items = [];
   for (const t of turns || [])
@@ -27,7 +43,6 @@ export function mediaItems(turns) {
 export class MediaHistory {
   constructor(ctx, shown, download) {
     this.download = download;
-    this.cache = new Map();
     this.ctx = ctx;
     this.shown = shown;
     this.records = new Map();
@@ -65,13 +80,18 @@ export class MediaHistory {
   async restore(id, items) {
     let remaining = 8;
     const deadline = Date.now() + 3000;
-    for (const item of items) {
+    // A long initial page can exhaust the network budget. Restore the
+    // viewport at the bottom first, without changing transcript order.
+    for (const item of items.toReversed()) {
       try {
         const { id: key, files } = splitMedia(item.text);
-        if (key) await this.open();
+        if (key || item.attachments?.length) await this.open();
+        // Forks carry the original prompt marker, but never inherit access
+        // to its DSH attachment IDs. Resolve their own remote files instead.
         const record = key && this.records.get(key);
-        const blocks = record?.id === id ? record.blocks : [];
-        if (!blocks.length) {
+        const blocks = record?.id === id ? [...record.blocks] : [];
+        const resolved = blocks.length > 0;
+        if (!resolved) {
           // Older turns and messages from another device can still have
           // self-contained images and text files, even without a receipt.
           const store = this.ctx.attachments;
@@ -96,12 +116,15 @@ export class MediaHistory {
         }
         // Some Kimi versions replay only scoped file IDs. Don't follow a URL
         // or hold up a stream indefinitely when these files are unavailable.
-        if (!record && this.download && Array.isArray(item.attachments)) {
+        if (!resolved && this.download && Array.isArray(item.attachments)) {
           for (const a of item.attachments.slice(0, 8)) {
-            if (blocks.length >= 8 || !a?.file_id || a.size > maxFileSize || a.url?.startsWith('data:'))
+            if (blocks.length >= 8 || typeof a?.file_id !== 'string' || !a.file_id || a.size > maxFileSize || a.url?.startsWith('data:'))
               continue;
-            const cacheKey = JSON.stringify([id, a.file_id]);
-            let saved = this.cache.get(cacheKey);
+            // Store a session-scoped reference, never the image bytes or
+            // remote credentials. Reopening offline uses DSH's own store.
+            const cacheKey = 'kimi-' + createHash('sha256').update(JSON.stringify([id, a.file_id])).digest('hex');
+            const cached = this.records.get(cacheKey);
+            let saved = cached?.id === id ? cached.blocks[0] : undefined;
             if (!saved && remaining > 0 && deadline > Date.now()) {
               remaining--;
               let timer;
@@ -114,18 +137,18 @@ export class MediaHistory {
                 ]);
                 if (!file?.dataBase64) continue;
                 const data = Buffer.from(file.dataBase64, 'base64');
-                if (data.length > maxFileSize || (typeof a.size === 'number' && data.length !== a.size))
+                if (!data.length || data.length > maxFileSize || (typeof a.size === 'number' && data.length !== a.size))
                   continue;
+                const mediaType = imageType(a, file, data);
                 const name = a.name || 'attachment',
                   store = this.ctx.attachments;
-                if (/^image\/(png|jpeg|webp|gif)$/.test(a.media_type))
+                if (mediaType)
                   saved = {
                     type: 'image',
-                    attachment: (await store.saveImages([{ name, data, mediaType: a.media_type }]))[0],
+                    attachment: (await store.saveImages([{ name, data, mediaType }]))[0],
                   };
                 else saved = { type: 'file', attachment: await store.saveFile({ name, data }) };
-                if (this.cache.size >= 256) this.cache.delete(this.cache.keys().next().value);
-                this.cache.set(cacheKey, saved);
+                await this.remember(id, [saved], cacheKey);
               } catch {
                 continue;
               } finally {

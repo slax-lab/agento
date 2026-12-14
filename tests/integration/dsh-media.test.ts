@@ -194,6 +194,60 @@ test('legacy embedded Codex images and text survive without opening remote paths
   );
 });
 
+test('Kimi forks restore native preview blocks from scoped media even with a parent receipt and no MIME on the replay', async () => {
+  const { ctx, saved } = fixture();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const shown = new Map();
+  const calls: string[][] = [];
+  const media = new MediaHistory(ctx, shown, async (...args: string[]) => {
+    calls.push(args);
+    return { dataBase64: png.toString('base64'), mime: 'image/png' };
+  });
+  const key = await media.remember('source', [{ type: 'image', attachment: { attachmentId: 'original' } }]);
+  for (const [id, suffix] of [['remote', ''], ['fork', mediaSuffix({ mediaId: key, attachments: [file] })]]) {
+    const item: any = { type: 'user_message', text: 'photo' + suffix, item_id: 'u',
+      attachments: [{ kind: 'image', file_id: 'f_photo', name: 'test.png', ordinal: 1 }] };
+    const turn = { turn_id: 't', ordinal: 1, items: [item] };
+    await media.restore(id, mediaItems([turn]));
+    const history = new History({ id, provider: 'kimi' });
+    history.update({ received: true, patch: { reset: { turns: [turn], interactions: [] } } });
+    const [text, image] = history.records.find((r: any) => r.type === 'user/message').data.content;
+    assert.equal(text.text, 'photo');
+    assert.equal(image.type, 'image');
+    assert.equal(image.attachment.mediaType, 'image/png');
+    assert.deepEqual(saved.get(image.attachment.attachmentId), png);
+    assert.equal(shown.get(id).has('original'), false);
+    assert.equal(shown.get(id).has(image.attachment.attachmentId), true);
+  }
+  assert.deepEqual(calls, [['remote', 't', 'u', 'f_photo'], ['fork', 't', 'u', 'f_photo']]);
+  media.close();
+  let attempts = 0;
+  const offline = new MediaHistory(ctx, new Map(), async () => { attempts++; throw Error('offline'); });
+  const item: any = { type: 'user_message', text: 'photo', item_id: 'u',
+    attachments: [{ kind: 'image', file_id: 'f_photo', name: 'test.png' }] };
+  await offline.restore('fork', mediaItems([{ turn_id: 't', items: [item] }]));
+  assert.equal(attempts, 0);
+  assert.equal(item[mediaBlocks][0].type, 'image');
+  await offline.restore('unrelated', [item]);
+  assert.equal(attempts, 1);
+  assert.deepEqual(item[mediaBlocks], []);
+  offline.close();
+});
+
+test('binary Kimi image downloads require recognizable bytes when both MIME hints are missing', async () => {
+  const { ctx } = fixture();
+  const media = new MediaHistory(ctx, new Map(), async (_id: string, _turn: string, _item: string, id: string) => ({
+    dataBase64: id === 'f_valid' ? 'R0lGODlhAQABAIAAAAUEBA==' : 'bm90IGFuIGltYWdl',
+    mime: 'application/octet-stream',
+  }));
+  const item: any = { type: 'user_message', text: '', item_id: 'm', attachments:
+    ['f_valid', 'f_other'].map(file_id => ({ kind: 'image', file_id, name: 'example.gif' })) };
+  await media.restore('s', mediaItems([{ turn_id: 't', items: [item] }]));
+  assert.deepEqual(item[mediaBlocks].map((b: any) => b.type), ['image', 'file']);
+  assert.equal(item[mediaBlocks][0].attachment.mediaType, 'image/gif');
+  media.close();
+});
+
 test('Kimi uploads a binary file before sending a typed prompt and rejects an incomplete upload', async () => {
   const seen: string[] = [];
   let short = false;

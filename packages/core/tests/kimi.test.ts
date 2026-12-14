@@ -2,6 +2,32 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HostGates } from '../src/request-governor';
 import { emptyConversation, reduceFrame, KimiClient, kimiAnswer, kimiMcpRows, kimiSessionActions, type Runtime, type Socket, type Tokens } from '../src/kimi';
+test('Kimi uses session media for replayed images and never retries an access failure against global files', async () => {
+  const urls: string[] = [];
+  let status = 200;
+  const client = new KimiClient({
+    load: async () => ({ accessToken: 'test', expiresAt: Date.now() + 3600000, deviceId: 'device' }),
+    request: async (url: string) => ({ status: 200, text: JSON.stringify({
+      paths: url.includes('/legacy/') ? {} : { '/api/v1/sessions/{session_id}/media/{file_id}': { get: {} } },
+    }) }),
+    binary: async (url: string) => { urls.push(url); return { status, dataBase64: 'QQ==', mime: 'image/png' }; },
+  } as unknown as Runtime);
+  await client.restore();
+  const image = await client.readAttachment('mac', 'f_1', 'fork 2');
+  assert.equal(image.mime, 'image/png');
+  await client.readAttachment('legacy', 'f_1', 'fork 2');
+  await client.readAttachment('mac', 'f_file');
+  status = 403;
+  await assert.rejects(client.readAttachment('mac', 'f_2', 'fork 3'), /403/);
+  await assert.rejects(client.readAttachment('mac', '../f_1', 'fork 2'));
+  assert.deepEqual(urls.map(url => url.slice(url.indexOf('/devices/'))), [
+    '/devices/mac/api/v1/sessions/fork%202/media/f_1',
+    '/devices/legacy/api/v1/files/f_1',
+    '/devices/mac/api/v1/files/f_file',
+    '/devices/mac/api/v1/sessions/fork%203/media/f_2',
+  ]);
+});
+
 test('Kimi downloads project files using the session-scoped download action and encoded path segments',async()=>{
   const urls:string[]=[];
   const client=new KimiClient({
@@ -112,6 +138,23 @@ function socketFixture(options: { tokens?: Tokens; request?: Runtime['request'] 
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('Kimi broadcasts go to the device and the matching fork only', async t => {
+  const { client, sockets } = socketFixture();
+  await client.restore();
+  const received: string[] = [];
+  for (const id of ['parent', 'fork1', 'fork2', undefined]) {
+    t.after(client.watch('host', id, f => received.push((id ?? 'device') + '/' + f.change), () => {}));
+    await tick();
+  }
+  for (const ws of sockets) {
+    ws.open();
+    for (const change of ['updated', 'archived', 'restored', 'deleted'])
+      ws.message({ type: 'session', change, session: { id: 'fork1' } });
+  }
+  assert.deepEqual(received, ['fork1', 'device'].flatMap(id =>
+    ['updated', 'archived', 'restored', 'deleted'].map(change => id + '/' + change)));
+});
 
 test('Kimi watches one task on the existing socket, scopes UTF-8 output and never replays task.stop',async()=>{
   const {client,sockets}=socketFixture(); await client.restore();

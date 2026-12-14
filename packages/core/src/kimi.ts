@@ -461,8 +461,13 @@ export class KimiClient {
       name: e.name, type: e.kind === 'symlink' ? 'other' : e.kind, size: e.size,
     })), truncated: !!result.truncated };
   }
-  async readAttachment(device: string, id: string) {
+  async readAttachment(device: string, id: string, session?: string) {
     if (!/^f_[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error('无效的 Kimi 附件');
+    if (session) {
+      const api = await this.schema(device).catch(() => undefined);
+      if (api?.paths?.['/api/v1/sessions/{session_id}/media/{file_id}']?.get)
+        return this.download(REMOTE + this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/media/' + id));
+    }
     return this.download(REMOTE + this.path(device, '/api/v1/files/' + id));
   }
   async readFile(device: string, session: string, path: string, cwd: string) {
@@ -715,6 +720,9 @@ export class KimiClient {
           let frame: Frame;
           try { frame = JSON.parse(event.data); } catch { return; }
           if (!frame || typeof frame !== 'object') return;
+          // Every Kimi socket also receives the device catalog. Only the
+          // device watcher should see lifecycle events for other sessions.
+          if (session && frame.type === 'session' && frame.session?.id !== session) return;
           if (frame.type === 'ping') { transmit('{"type":"pong"}'); proven(); return; }
           if (frame.type === 'pong') return;
           if (frame.type === 'task.output' || frame.type === 'response' && frame.request_id !== subscribeId) {

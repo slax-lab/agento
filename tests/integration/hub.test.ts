@@ -44,6 +44,26 @@ test('identical device events do not republish the inbox, but activity and unrea
   assert.equal(notifications, 2);
   assert.equal(hub.session(row.id).unread, true);
 });
+test('duplicate Kimi archive events are idempotent, even with matching fork IDs on another device', async () => {
+  let notifications = 0;
+  const hub = new AgentHub({ kimi: adapter({
+    devices: async () => ({ devices: ['first', 'second'].map(device_id => ({
+      device_id, alias: 'Mac', status: 'online', pairing: 'paired' as const,
+    })) }),
+  }) }, () => notifications++);
+  await hub.restore(); await hub.refresh();
+  const [first, second] = hub.snapshot().sessions;
+  const target = { ...session(first.remoteId, first.updatedAt), archived: true };
+  notifications = 0;
+  for (const change of ['updated', 'archived', 'archived', 'updated'])
+    hub.observeSession(first.deviceId, { type: 'session', change, session: target });
+  assert.deepEqual(hub.snapshot().sessions, [second]);
+  assert.equal(notifications, 1);
+  hub.observeSession(first.deviceId, { type: 'session', change: 'restored', session: { ...target, archived: false } });
+  assert.equal(hub.snapshot().sessions.length, 2);
+  assert.equal(notifications, 2);
+});
+
 test('Unified inbox namespaces identical device and conversation IDs by provider', async () => {
   const hub = new AgentHub({ codex: adapter(), kimi: adapter() }, () => {});
   await hub.restore(); await hub.refresh(); const state = hub.snapshot();

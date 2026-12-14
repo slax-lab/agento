@@ -364,7 +364,18 @@ export class AgentHub {
     }
     if (changed) this.emit();
   }
-  remove(id: string) { this.sessions.delete(id); this.emit(); }
+  // Session lifecycle events can arrive on several sockets. The payload
+  // identifies the affected session, even on a reader watching another fork.
+  observeSession(deviceId: string, frame: Frame) {
+    const device = this.devices.get(deviceId), session = frame.session;
+    if (device?.access !== 'ready' || frame.type !== 'session' || typeof session?.id !== 'string' || !session.id) return;
+    // Kimi sends updated(archived=true) and archived on each socket. A late
+    // copy of the first event must not put the archived row back.
+    if (frame.change === 'deleted' || frame.change === 'archived' || session.archived === true)
+      this.remove(identity(device.provider, device.remoteId, session.id));
+    else this.upsert(device, session);
+  }
+  remove(id: string) { if (this.sessions.delete(id)) this.emit(); }
   // Hosts only announce new conversations, never deletions, so the first page
   // of each listing reconciles them. A row missing from a complete list has
   // been deleted or archived on the host. For providers whose list is sorted
