@@ -2,6 +2,18 @@
 
 [English](README.md) · **简体中文** · [项目概览](../README.zh-CN.md)
 
+## 准备开发环境
+
+安装插件和配对手机请看[用户指南](../README.zh-CN.md)。参与开发时，准备 Node.js 22.13 或更高版本、npm 和 Go 1.26。
+
+```sh
+git clone https://github.com/slax-lab/agento
+cd agento
+npm ci
+```
+
+应用和共享包使用仓库根目录的锁文件，中转服务是独立的 Go 模块。用 `npm start` 启动 Metro，运行 `npm run ios` 或 `npm run android` 生成开发构建。EAS 命令在 `apps/mobile` 中执行，`.easignore` 位于仓库根目录。开发者在 Mac 上执行 `npm run package:dsh` 需要 Xcode 和 Node 头文件。打包与发布见[发布指南](dsh-release.zh-CN.md)。
+
 ## 按改动选择目录
 
 | 要修改的功能 | 从这里开始 | 验证命令 |

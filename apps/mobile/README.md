@@ -1,23 +1,16 @@
-# Agent Connect mobile
+# Agent Connect on your phone
 
-**English** · [简体中文](README.zh-CN.md) · [Agento](../../README.md)
+**English** · [简体中文](README.zh-CN.md) · [Install the Mac plugin](../../README.md)
 
-The iOS and Android app lets you follow an agent's progress, send attachments, answer questions and approve requests from your phone. The paired Mac runs the agent connections. Keep DSH and the plugin running while using the app.
+## Get the app
 
-## Run a development build
+- **Android** · [Download Agent Connect from PGYER](https://www.pgyer.com/agentconnect) on your phone.
+- **iPhone** · Install [TestFlight](https://testflight.apple.com/), then open your Agent Connect beta invitation and tap **Install**. Access requires an invitation.
 
-Install dependencies with `npm ci` at the repository root. Then run one of the following commands there.
+## Pair your Mac
 
-| Command | Purpose |
-| --- | --- |
-| `npm start` | Start the Metro development server |
-| `npm run ios` or `npm run android` | Build and launch on the selected platform |
-| `npm test -w @agento/mobile` | Check drafts, presentation and conversation updates |
+1. On the Mac, open **DSH → Settings → Agent Connect → Phone App**. A one-time QR code appears on first use.
+2. Open Agent Connect on your phone and choose **Scan pairing code**. If the code has expired, reset it on the Mac and scan again. Codes last five minutes.
+3. Choose a conversation to see its history, send attachments, answer questions or handle approvals. Keep the Mac online with DSH running.
 
-Open **Phone App** in the Mac plugin settings and scan the QR code with this app. The code pairs the phone to the Mac. Local development of the Go relay uses a separate smoke test.
-
-## Code and builds
-
-[Routes](src/app/) use Expo Router. [Screens and controls](src/mobile/) subscribe to the [phone connection](src/relay/) for updates. The [transport package](../../packages/transport/) implements the wire protocol. Agent account credentials remain on the Mac.
-
-Run EAS CLI commands inside `apps/mobile`, next to `app.json` and `eas.json`. The repository root owns `.easignore` and the lockfile. Keep the existing Expo project, application identifiers and URL scheme when building upgrades. See [Expo's monorepo build guide](https://docs.expo.dev/build-reference/build-with-monorepos/).
+Keep the code private. A paired phone can act through your Mac. If a device is lost, remove it in **Phone App** on the Mac. Resetting the code alone keeps existing pairings.

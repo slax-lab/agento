@@ -4,9 +4,21 @@
 
 Use the DSH sidebar and composer to work with local and remote coding agents on macOS. This plugin is the Mac component of [Agento](https://github.com/slax-lab/agento).
 
-## Install and connect
+## Install in DSH
 
-Install `dsh-agent-connect` by name in the DSH plugin manager to receive updates. A downloaded archive also works, but must be replaced manually. The package includes a universal library for Apple Silicon and Intel Macs running macOS 14 or later. Codex hardware pairing requires a Secure Enclave.
+On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel. You only need DSH. No terminal, compiler or developer account is required.
+
+1. Open **Plugins → Add plugin → Install a third-party plugin**.
+2. Paste the name below into **Package name or address**. DSH also has an **Install guide and examples** section.
+3. Review the package and confirm installation. Restart only if DSH asks.
+
+```text
+dsh-agent-connect
+```
+
+**Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
+
+**Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
 Open Agent Connect settings. Add a remote device or enable a configured local CLI such as Codex, Kimi Code, Claude Code or OpenCode. Check the launch permissions for each local agent before enabling it. Full access allows the CLI to change files and run commands. Turn it off to follow the CLI's own policy.
 
@@ -21,7 +33,3 @@ Open Agent Connect settings. Add a remote device or enable a configured local CL
 ## Pair a phone
 
 Open the phone section of Agent Connect settings and scan the code in the companion app. The QR code includes a secret and expires after five minutes. Both endpoints must support `ac2`. Pair older devices again after upgrading. Keep the Mac online and remove lost devices from the pairing list.
-
-## Build from source
-
-From the Agento repository root, run `npm ci`, then `npm run package:dsh` on a Mac with Xcode and Node headers. The private workspace manifest describes development dependencies. The build copies `manifest.json` into the archive as `package.json` and verifies the DSH bundle, client, runtime and native library.

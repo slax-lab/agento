@@ -4,9 +4,21 @@
 
 在 macOS 上直接通过 DSH 侧边栏和输入框使用本机与远程编程 Agent。这是 [Agento](https://github.com/slax-lab/agento) 的 Mac 插件。
 
-## 安装与接入
+## 在 DSH 里安装
 
-在 DSH 插件管理器里按包名 `dsh-agent-connect` 安装即可接收更新。下载的压缩包也可以安装，后续需要手动换包。插件已包含适用于 Apple Silicon 和 Intel 的通用库，支持 macOS 14 及以上版本。Codex 硬件配对需要安全隔区。
+支持 macOS 14 及以上版本，Apple 芯片和 Intel 共用同一个成品包。装好 DSH 就能用，无需打开终端、编译或签名。
+
+1. 打开「插件 → 添加插件 → 安装第三方插件」。
+2. 把下方包名粘贴到「包名或地址」。需要示例时，可以展开 DSH 自带的「插件安装引导和示例」。
+3. 核对包名和版本，确认安装。只有 DSH 提示时才需要重启。
+
+```text
+dsh-agent-connect
+```
+
+**后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
+
+**手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
 进入「设置 → Agent 连接」，添加远程设备或启用配置好的本机 Codex、Kimi Code、Claude Code、OpenCode 等 CLI。启用前请检查各 Agent 的启动权限。完全访问允许 CLI 修改文件和运行命令，关闭后遵循 CLI 自身的权限配置。
 
@@ -21,7 +33,3 @@
 ## 配对手机
 
 打开「设置 → Agent 连接 → 手机 App」，使用配套 App 扫码。二维码包含密钥，五分钟后过期，请勿转发。两端都需要支持 `ac2`，旧设备升级后需重新扫码。使用期间请保持 Mac 在线，并从配对列表中移除遗失的手机。
-
-## 从源码构建
-
-在安装了 Xcode 和 Node 头文件的 Mac 上，从 Agento 仓库根目录依次运行 `npm ci` 和 `npm run package:dsh`。工作区的私有清单声明开发依赖。构建脚本会把 `manifest.json` 作为 `package.json` 放入安装包，再验证 DSH 组合包、客户端、运行时和原生库。

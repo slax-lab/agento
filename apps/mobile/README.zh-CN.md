@@ -1,23 +1,16 @@
-# Agent Connect 手机端
+# 在手机上使用 Agent Connect
 
-[English](README.md) · **简体中文** · [Agento](../../README.zh-CN.md)
+[English](README.md) · **简体中文** · [安装 Mac 插件](../../README.zh-CN.md)
 
-你可以在 iOS 和 Android 上跟进 Agent 的进度、发送附件、回答问题和处理审批。配对的 Mac 负责连接 Agent，使用期间请保持 DSH 和插件运行。
+## 获取 App
 
-## 开发构建
+- **安卓**　在手机上打开[蒲公英下载页](https://www.pgyer.com/agentconnect)，下载安装 Agent Connect。
+- **iPhone**　先安装 [TestFlight](https://testflight.apple.com/)，再打开收到的 Agent Connect 测试邀请，点击「安装」。测试版需要邀请。
 
-在仓库根目录执行 `npm ci` 安装依赖，然后按需运行下列命令。
+## 配对 Mac
 
-| 命令 | 用途 |
-| --- | --- |
-| `npm start` | 启动 Metro 开发服务器 |
-| `npm run ios` 或 `npm run android` | 构建并启动对应平台的应用 |
-| `npm test -w @agento/mobile` | 验证草稿、消息展示与对话更新 |
+1. 在 Mac 上打开 DSH 的「设置 → Agent 连接 → 手机 App」，首次进入会自动生成一次性二维码。
+2. 在手机上打开 Agent Connect，点击「扫描配对二维码」。二维码五分钟内有效，过期后在 Mac 上点「重置二维码」再扫一次。
+3. 选择对话，即可查看历史、发送附件、回答问题或处理审批。使用期间请保持 Mac 在线并运行 DSH。
 
-在 Mac 插件设置中打开「手机 App」，用本应用扫码即可配对这台 Mac。本地 Go 中转服务使用独立的联调测试。
-
-## 代码和构建
-
-[路由](src/app/)使用 Expo Router。[页面与控件](src/mobile/)订阅[手机连接层](src/relay/)的更新。[传输包](../../packages/transport/README.zh-CN.md)实现两端的通信协议。Agent 账号凭据保留在 Mac 上。
-
-在包含 `app.json` 和 `eas.json` 的 `apps/mobile` 目录执行 EAS 命令。仓库根目录维护 `.easignore` 和锁文件。升级应用时保留现有 Expo 项目、应用标识和 URL Scheme。详见 [Expo 的 monorepo 构建指南](https://docs.expo.dev/build-reference/build-with-monorepos/)。
+二维码请勿转发。已配对的手机可以通过 Mac 执行操作。手机遗失时，请在 Mac 的「手机 App」页面移除该设备。重置二维码会保留已有配对。

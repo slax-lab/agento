@@ -2,53 +2,30 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Agento brings coding agents into DeepSeek Harness (DSH) on the Mac. Pick an agent, project and model in DSH, then follow the same conversation on your phone. The plugin and companion app ship as **Agent Connect**.
+Use Codex, Kimi Code and other coding agents in DeepSeek Harness (DSH) on your Mac. Continue the same conversation from your phone with **Agent Connect**.
 
-## Start a conversation
+[Download the latest plugin](https://github.com/slax-lab/agento/releases/latest) · [Android](https://www.pgyer.com/agentconnect) · [iPhone and pairing](apps/mobile/README.md)
 
-1. On a Mac running macOS 14 or later, open the DSH plugin manager and install [`dsh-agent-connect`](https://www.npmjs.com/package/dsh-agent-connect) by name. DSH can then check for updates.
-2. Open Agent Connect settings. Connect a remote account or enable a local CLI that you have already configured. For a new conversation, choose the agent first. The project picker and model menu follow that choice.
-3. To switch devices, open **Phone App** in the plugin settings and scan the one-time code with the companion app. Keep the Mac online. The phone sends requests through the Mac and needs no provider login.
+## Install in DSH
 
-For example, start a remote Codex review in DSH, read the diff on your Mac, then answer a follow-up question from your phone. In a DSH conversation, mention `@Kimi Code` to ask another agent to help. Review the destination and task before approving the handoff. Available commands, files, Git changes and branching depend on the selected agent.
+On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel. You only need DSH. No terminal, compiler or developer account is required.
 
-[Plugin guide](apps/dsh-plugin/README.md) · [Mobile guide](apps/mobile/README.md) · [Relay guide](apps/relay/README.md)
-
-## How it fits together
+1. Open **Plugins → Add plugin → Install a third-party plugin**.
+2. Paste the name below into **Package name or address**. DSH also has an **Install guide and examples** section.
+3. Review the package and confirm installation. Restart only if DSH asks.
 
 ```text
-Phone  ←→  Go relay  ←→  DSH plugin on Mac  ←→  local CLIs and remote agents
+dsh-agent-connect
 ```
 
-The Mac owns the agent connections and conversation cache. The phone keeps a recent view and receives incremental updates. The endpoints compress eligible payloads and encrypt conversation data before it crosses the relay. The relay manages pairing and routing. A paired phone can act through the Mac, so treat the QR code as a secret and revoke lost devices in DSH.
+**Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
 
-| Directory | Responsibility |
-| --- | --- |
-| [apps/dsh-plugin](apps/dsh-plugin/) | DSH UI, session management, local storage and macOS integration |
-| [apps/mobile](apps/mobile/) | Expo Router app for iOS and Android |
-| [apps/relay](apps/relay/) | Go service for host registration, pairing and WebSocket routing |
-| [packages/core](packages/core/) | Agent adapters, conversation state, tool events and dispatch |
-| [packages/transport](packages/transport/) | Desktop and phone protocol, encryption and incremental sync |
-| [tests/integration](tests/integration/) | Checks that cross application or package boundaries |
+**Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
-## Develop
+## Connect your first agent
 
-Use Node.js 22.13 or later, npm and Go 1.26. Install once at the repository root. npm links the TypeScript workspaces from one lockfile. The Go service has its own module.
+Open **Settings → Agent Connect**. Sign in under **Accounts** for a remote agent, or enable a configured CLI under **Local Agents**. Start a conversation, choose an agent and select its project and model.
 
-```sh
-git clone https://github.com/slax-lab/agento
-cd agento
-npm ci
-npm run lint
-npm run typecheck
-npm test
-npm run relay:test
-npm run relay:smoke
-```
+To continue on your phone, open **Phone App** in the plugin settings. Scan the one-time code with Agent Connect and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
 
-- `npm start` starts Metro for the phone. Run EAS commands from `apps/mobile`.
-- `npm test -w @agento/core` runs the core tests in isolation.
-- `npm run package:dsh` builds a universal macOS plugin under `apps/dsh-plugin/release/`. Building requires Xcode and Node headers. Installing a published plugin requires neither.
-- `npm run release:dsh` verifies the package and runs a publishing dry run.
-
-See the [developer guide](docs/README.md) for workspace boundaries, tests and release instructions. Agento is released under the [MIT license](LICENSE). Product logos belong to their respective owners.
+[Using the plugin](apps/dsh-plugin/README.md) · [Phone pairing](apps/mobile/README.md) · [Developer guide](docs/README.md) · [License](LICENSE)

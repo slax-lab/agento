@@ -2,6 +2,18 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Project overview](../README.md)
 
+## Set up a checkout
+
+For plugin installation and phone pairing, see the [user guide](../README.md). To change the code, use Node.js 22.13 or later, npm and Go 1.26.
+
+```sh
+git clone https://github.com/slax-lab/agento
+cd agento
+npm ci
+```
+
+Both apps and both shared packages use the root lockfile. The relay is a Go module. Use `npm start` for Metro, or `npm run ios` or `npm run android` for a development build. Run EAS commands in `apps/mobile`. The root owns `.easignore`. On macOS, `npm run package:dsh` requires Xcode and Node headers. See the [release guide](dsh-release.md) for packaging and distribution.
+
 ## Choose where to work
 
 | If you are changing… | Start here | Check with |
