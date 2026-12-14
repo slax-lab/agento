@@ -535,7 +535,7 @@ function Connections() {
     </section>
   );
 }
-export function registerDesktopSettings(ctx, storeFactory, extend) {
+export function registerDesktopSettings(ctx, storeFactory, extend, rewindState) {
   ctx.effect(() => {
     let timer;
     const online = () => {
@@ -545,7 +545,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
     window.addEventListener('online',online);
     return () => { clearTimeout(timer); window.removeEventListener('online',online); };
   });
-  registerStudio(ctx);
+  registerStudio(ctx, rewindState);
   registerBalance(ctx, names);
   const refreshSidebar = registerSidebar(ctx, extend, rpc, storeFactory);
   const pages = [

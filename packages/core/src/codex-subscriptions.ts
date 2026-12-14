@@ -78,7 +78,7 @@ export class CodexSubscriptions {
       this.forget(id, entry);
     }
   }
-  async send<T>(stream: AppStream, id: string, attach: () => Promise<void>, write: () => Promise<T>): Promise<T> {
+  async send<T>(stream: AppStream, id: string, attach: () => Promise<void>, write: () => Promise<T>, mode: 'turn' | 'revert' = 'turn'): Promise<T> {
     let entry = this.entries.get(id);
     if (entry?.releasing) {
       await entry.releasing;
@@ -111,13 +111,16 @@ export class CodexSubscriptions {
       }
       if (this.entries.get(id) !== entry || stream.isClosed) throw Error('Codex 连接已断开');
       // The completion notification may arrive before the turn/start reply.
+      if (mode === 'revert') return await write();
       entry.active = undefined;
       const result = await write();
       entry.active ??= true;
       return result;
     } finally {
       entry.sending = false;
-      if (entry.attached || timedOut) this.idle(id, entry);
+      // A history edit has no turn/completed event. Drop its writer immediately.
+      if (mode === 'revert' && (entry.attached || timedOut)) await this.release(id, entry);
+      else if (entry.attached || timedOut) this.idle(id, entry);
       else this.forget(id, entry);
     }
   }

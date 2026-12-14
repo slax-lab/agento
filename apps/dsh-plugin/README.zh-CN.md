@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.64`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.65`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
@@ -28,6 +28,7 @@ dsh-agent-connect
 
 - 新建对话时先选 Agent。远程 Codex 和 Kimi Code 支持浏览目标设备的目录，或输入那台设备上的绝对路径。
 - 点击模型选择器或输入 `/model` 切换模型。Kimi 按提供方分组，本机 Kimi 需要 CLI 支持 `kimi provider list --json` 才能读取模型列表。
+- 在支持撤回的 Codex 或远程 Kimi Code 会话中，将鼠标移到自己的消息上，点击「从这里撤回」，也可通过 `/ac-rollback` 选择提问。确认后会在原会话中删除这轮及之后的全部对话，无法撤销。工作区文件保持不变。
 - 打开对话查看历史消息和附件。离线时可以查看已缓存的内容。如果原设备和缓存中都没有附件，历史消息可能只显示路径。
 - 在已完成的回复下分叉，可保留截至该轮的历史。侧栏菜单可复制完整对话。部分旧版 Kimi 服务和本机 ACP 会话仅支持任务结束后完整分叉。
 - 在 DSH 对话里输入 `@Agent` 自动匹配，或输入 `@Kimi Code` 指定 Agent。批准前请核对设备、项目和任务。远程 Codex 协作工具仍处于实验阶段，需要服务端支持。

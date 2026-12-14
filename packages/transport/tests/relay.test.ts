@@ -39,6 +39,27 @@ test('Pairing links carry a local secret separate from the ticket and every clie
   assert.throws(() => parsePairingLink('agent-connect://connect?ticket=short'));
 });
 
+test('rewind replaces all paired readers of one conversation together without touching other conversations', async () => {
+  const f = fixture();
+  await f.hub.restore(); await f.hub.refresh();
+  const [a,b] = f.hub.snapshot().sessions;
+  for (const peer of ['one', 'two', 'other']) {
+    f.workspace.join(peer);
+    await f.workspace.command(peer, 'select', { key: peer === 'other' ? b.id : a.id });
+  }
+  const old = f.streams.get(a.remoteId), other = f.streams.get(b.remoteId);
+  const unlock = f.workspace.beginRewind(a.id);
+  await assert.rejects(f.workspace.command('one', 'send', { key: a.id, text: 'hi', messageId: '1' }), /撤回/);
+  f.workspace.reloadAfterRewind(a.id);
+  unlock();
+  assert.notEqual(f.streams.get(a.remoteId), old);
+  assert.equal(f.streams.get(b.remoteId), other);
+  assert.equal(f.counts().closed, 1);
+  assert.equal(f.counts().subscriptions, 3);
+  await f.workspace.command('two', 'send', { key: a.id, text: 'hi', messageId: '2' });
+  for (const peer of ['one','two','other']) f.workspace.leave(peer);
+});
+
 test('Kimi archive broadcasts only remove the addressed fork across simultaneous readers', async () => {
   const f = fixture();
   await f.hub.restore(); await f.hub.refresh();

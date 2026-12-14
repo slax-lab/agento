@@ -45,6 +45,8 @@ function features(key: string) {
     provider: row.provider,
     online: device.status === 'online',
     readOnly: caps?.readOnly,
+    rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && entry.client.revert && !caps?.readOnly &&
+      (entry.client.canRevert?.(entry.device, entry.session) ?? caps?.rollback)),
     models,
     workspaceFiles: !!caps?.workspaceFiles,
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
@@ -286,8 +288,8 @@ async function studio(p: any): Promise<any> {
   }
   if (action === 'review') return command(action, { key, target: p.target });
   if (action === 'compact') return command(action, { key, instruction: p.text });
-  if (action === 'rollback' && Number.isSafeInteger(p.turns) && p.turns > 0 && p.turns <= 100)
-    return command(action, { key, turns: p.turns });
+  if (action === 'rollback' && typeof p.turn === 'string' && typeof p.tail === 'string')
+    return command(action, { key, turn: p.turn, tail: p.tail });
   if (action === 'delete' || action === 'archive' || action === 'fork')
     return command('sessionAction', { key, action, value: action === 'fork' ? p.turn : undefined });
   throw Error('未知对话操作');

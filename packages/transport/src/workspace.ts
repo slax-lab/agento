@@ -128,6 +128,27 @@ export class RelayWorkspace {
     if (head === r.sent && !patch) return;
     r.sent = head; this.event(peer, 'chat.patch', { ...state, generation: r.generation, patch });
   }
+  private rewinding = new Set<string>();
+  beginRewind(key: string) {
+    if (this.rewinding.has(key) || [...this.readers.values()].some(r => r.key === key && r.busy.size))
+      throw Error('会话有未完成的操作，请稍后再试');
+    this.rewinding.add(key);
+    return () => this.rewinding.delete(key);
+  }
+  reloadAfterRewind(key: string) {
+    const readers = [...this.readers].filter(([,r]) => r.key === key);
+    // Detach every phone before the first one reconnects. Otherwise a shared
+    // provider stream immediately replays the removed turns to the new reader.
+    for (const [,r] of readers) {
+      r.generation++;
+      clearTimeout(r.timer);
+      r.stop?.();
+      r.stop = undefined;
+      r.preview = undefined;
+      r.conversation = emptyConversation();
+    }
+    for (const [peer,r] of readers) this.select(peer, key, r.selection);
+  }
   private select(peer: string, key: string, selection?: number) {
     const r = this.reader(peer); r.stop?.(); r.stop = undefined; clearTimeout(r.timer); r.timer = undefined;
     const previous = r.key === key ? r.preview ?? r.conversation : undefined;
@@ -258,6 +279,7 @@ export class RelayWorkspace {
       default: throw new Error('手机端不支持此操作，请在 Mac 中管理账号与连接');
     }
     const key = str('key'); if (!key || r.key !== key) throw new Error('请先打开目标会话');
+    if (this.rewinding.has(key)) throw Error('正在撤回消息，请稍后再试');
     const s = this.hub.session(key), d = this.hub.device(s.deviceId), client = this.client(s.provider);
     if (d.access !== 'ready' || d.status !== 'online' || !r.ready || r.status !== '已连接') throw new Error('会话尚未连接，请稍后重试');
     const operation = method + key; if (r.busy.has(operation)) throw new Error('上一项操作尚未完成'); r.busy.add(operation);

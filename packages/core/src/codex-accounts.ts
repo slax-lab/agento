@@ -200,6 +200,8 @@ export class CodexAccounts {
   goal = this.route(c => c.goal);
   review = this.route(c => c.review);
   rollback = this.route(c => c.rollback);
+  canRevert = this.route(c => c.canRevert);
+  revert = this.route(c => c.revert);
   compact = this.route(c => c.compact);
   lastCompletedTurn = this.route(c => c.lastCompletedTurn);
   sessionAction = this.route(c => c.sessionAction);

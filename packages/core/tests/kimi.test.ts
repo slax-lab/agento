@@ -330,6 +330,22 @@ test('Kimi 2.8 undo, compact and file actions are recognised although its OpenAP
   assert.deepEqual([...kimiSessionActions({ ...kimi28, info: { ...kimi28.info, version: '3.0.0' } })], ['archive']);
 });
 
+test('Kimi rewind checks only the current tail and can target a much older opener by ID', async () => {
+  const last = { turn_id: 't250', status: 'running' };
+  const { client, calls } = restFixture(kimi28, url => {
+    if (url.endsWith('/agents/main/turns?page_size=1')) return { turns: [last], has_more: true };
+    if (url.endsWith(':undo')) return { removed_turn_ids: ['t1', 't250'] };
+  });
+  await client.restore();
+  const rewind = (tail: string) => client.revert('host', 'session', 't1', tail);
+  await assert.rejects(rewind('t250'), /停止/);
+  last.status = 'ended';
+  await assert.rejects(rewind('t249'), /已变化/);
+  await rewind('t250');
+  assert.deepEqual(calls.filter(c => c.url.endsWith('/sessions/session:undo')).map(c => c.body),
+    [{ turn_id: 't1', agent_id: 'main' }]);
+});
+
 test('rollback undoes the earliest of the last N user turns and maps busy errors', async () => {
   const turns = [
     { turn_id: 't1', ordinal: 1, kind: 'agent', status: 'ended', items: [{ item_id: 'u1', type: 'user_message', origin: { kind: 'user' } }] },

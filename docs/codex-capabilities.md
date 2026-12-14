@@ -63,7 +63,7 @@
 | `thread/start`、`thread/resume`、`thread/list`、`thread/turns/list` | 请求 | 是 | `createSession`、`watch`、`sessions`、`archived`、`older` | `archived` 用 `thread/list` 的 `archived: true` 取已归档对话，从缓存列表里剔除 |
 | `thread/fork`、`thread/archive`、`thread/delete`、`thread/name/set` | 请求 | 是 | `sessionAction` | 会话菜单 |
 | `thread/unarchive` | 请求 | 否 | | 界面上没有已归档列表 |
-| `thread/rollback` | 请求（实验） | 是 | `rollback` | 稳定版的替代是 `thread/revert {beforeTurnId}`，暂未切换 |
+| `thread/revert` | 请求 | 是 | `revert` | DSH 0.4.65 按 `beforeTurnId` 撤回，仅支持持久化的分页会话。已验证 Codex 0.177.4。 |
 | `thread/compact/start` | 请求 | 是（新增） | `compact` | 实现了 agent.ts 的 `compact` 和 `capabilities.compact`（接口和 service.ts 的 `case 'compact'` 由主线添加）。协议不接受压缩说明，传入非空说明时报错 |
 | `thread/goal/get`、`thread/goal/set` | 请求 | 是 | `goal` | `thread/goal/clear` 未使用 |
 | `thread/readState/update` | 请求 | 是 | `setRead` | |

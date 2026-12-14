@@ -5,6 +5,7 @@ import { rpc } from './requests.jsx';
 import { guideRules } from './workspace-access.mjs';
 import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
+import { RewindAction } from './rewind.jsx';
 import { watchCatalog, reconnect } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
 import balanceStyles from './balance.css';
@@ -62,6 +63,7 @@ function store(value) {
   };
 }
 const noQuestion = store(null);
+const noRewind = store(false);
 function QuestionDock({ questions }) {
   const pending = useSyncExternalStore(questions.subscribe, questions.getSnapshot);
   return pending ? <Question key={pending.key} pending={pending} /> : null;
@@ -182,7 +184,8 @@ export function apply(ctx) {
     existing?.release();
     const catalog = store({ value: null, status: 'idle', error: null }),
       selection = store(undefined),
-      questions = store(null);
+      questions = store(null),
+      rewind = store(false);
     const life = new AbortController();
     const guide = document.createElement('style');
     const restrictGuide = access => {
@@ -283,6 +286,8 @@ export function apply(ctx) {
           if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           entry.workspace = f.workspace;
+          const canRewind = !!f.rollback && typeof binding.session.resync === 'function';
+          if (rewind.getSnapshot() !== canRewind) rewind.set(canRewind);
           restrictGuide(f.workspace || {});
           update(f);
         } while (dirty && !life.signal.aborted);
@@ -290,6 +295,7 @@ export function apply(ctx) {
         .catch((e) => {
           if (life.signal.aborted) return;
           entry.workspace = undefined;
+          if (rewind.getSnapshot()) rewind.set(false);
           restrictGuide({});
           catalog.set({ value: catalog.getSnapshot().value, status: 'error', error: e.message });
         })
@@ -323,11 +329,13 @@ export function apply(ctx) {
     const entry = {
       binding,
       questions,
+      rewind,
       directory,
       refresh,
       release() {
         if (life.signal.aborted) return;
         life.abort();
+        if (rewind.getSnapshot()) rewind.set(false);
         guide.remove();
         clear();
         directory.dispose();
@@ -356,7 +364,7 @@ export function apply(ctx) {
       if (owned(id) && ['terminal', 'files'].includes(kind) && !bindings.get(id)?.workspace?.[kind]) return;
       return original(kind, target);
     });
-  const refreshSidebar = registerDesktopSettings(ctx, store, extend);
+  const refreshSidebar = registerDesktopSettings(ctx, store, extend, id => bindings.get(id)?.rewind ?? noRewind);
   extend(
     ctx,
     ctx.commandUi.directory,
@@ -429,6 +437,18 @@ export function apply(ctx) {
       revision = s.projections?.values?.agentConnectRevision;
     if (entry && entry.revision !== revision) {
       entry.revision = revision;
+      if (s.projections?.values?.agentConnectRewound) {
+        // A DSH follow reconnect cannot move its event cursor backwards.
+        // Reopen only this session's history, including when the new tail is empty.
+        const session = entry.binding.session;
+        if (typeof session.resync === 'function') {
+          void session.resync().catch(() => {
+            if (bindings.get(s.sessionId) === entry)
+              ctx.conversation.input.for(entry.binding.ctx).notify('error', '已撤回，请重新打开对话以加载最新记录');
+          });
+        }
+        document.dispatchEvent(new CustomEvent('agent-connect:rewound', { detail: s.sessionId }));
+      }
       void entry.refresh();
     }
   });
@@ -438,6 +458,17 @@ export function apply(ctx) {
       if (byId[id] && ctx.sessions.binding(id) === entry.binding) void entry.refresh();
     }
   });
+  ctx.slots.inject('conversation.chat.user-actions', () =>
+    ctx.slots.register({
+      name: 'conversation.chat.user-actions',
+      id: 'agent-connect-rewind',
+      order: 20,
+      inject: sid => {
+        const binding = owned(sid) && ctx.sessions.binding(sid);
+        return { sid, ctx, enabled: binding ? attach(binding).rewind : noRewind };
+      },
+    }, RewindAction),
+  );
   ctx.slots.inject('conversation.chat.user.before', () =>
     ctx.slots.register(
       {

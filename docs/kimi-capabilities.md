@@ -28,7 +28,7 @@
 | `POST /api/v1/sessions/{id}:restore` | 取消归档 | 未支持 | — | 没有“已归档”列表 UI |
 | `POST /api/v1/sessions/{id}:cancel` | 中断当前 turn（含后台任务） | 支持 | `abort()` 约 342 行 | 发送 `include_background: true`；老主机回退 `:abort` |
 | `POST /api/v1/sessions/{id}/prompts/{prompt_id}:abort` | 撤回排队中的 prompt | 未支持 | — | 我们不排队发送 |
-| `POST /api/v1/sessions/{id}:undo` | 回退一轮及之后所有轮（不回滚文件） | **本次新增** | `rollback()` 约 356 行 | 复用现有“回退上一轮”入口 |
+| `POST /api/v1/sessions/{id}:undo` | 回退一轮及之后所有轮（不回滚文件） | 支持 | `revert()` | 从用户消息旁或 `/ac-rollback` 选择指定轮次 |
 | `POST /api/v1/sessions/{id}:compact` | 手动压缩上下文 | **本次新增（协议层）** | `compact()` 约 372 行；`service.ts` 的 `compact` 命令 | 暂无 UI 入口，见文末 |
 | `POST /api/v1/sessions/{id}:continue` | 继续被中断 / 失败的 turn | 未支持 | — | 需要新的 UI 按钮 |
 | `POST /api/v1/sessions/{id}:btw` | 只读侧聊子 agent | 未支持 | — | 需要子 agent 订阅与 UI |
@@ -38,7 +38,7 @@
 | `POST /api/v1/sessions/{id}/prompts` | 发送消息 | 支持 | `send()` 约 254 行 | 文本、base64 图片、文本附件、skill、plan、goal、model、thinking、permission |
 | `POST /api/v1/sessions/{id}/steer` | 运行中追加指令 | 支持 | `steer()` | |
 | `POST /api/v1/sessions/{id}/prompts:steer` | 把已排队 prompt 转为 steer | 未支持 | — | |
-| `GET /api/v1/sessions/{id}/agents/{agent_id}/turns` | 分页读历史 | 支持 | `older()`；`rollback()` 读最近 100 轮 | |
+| `GET /api/v1/sessions/{id}/agents/{agent_id}/turns` | 分页读历史 | 支持 | `older()`；`revert()` 核对最新一轮 | |
 | `GET /api/v1/sessions/{id}/interactions` | 列出待处理审批 / 提问 | 未用 | — | 订阅成功后服务端会重发，不需要轮询 |
 | `POST /api/v1/sessions/{id}/interactions/{iid}` | 回复审批 / 提问 | 支持 | `kimiAnswer()` 约 39 行 | 见下方“交互回复” |
 | `GET /api/v1/sessions/{id}/context/summary` / `items` | 上下文组成 | 未支持 | — | 已用 `context` 帧显示用量 |
@@ -136,7 +136,7 @@
 
 ## 本次新增项
 
-- 回退上一轮：`rollback()` → `:undo`，取最近 N 个由用户输入开启的轮次中最早的一个；`capabilities.rollback` 在 2.8 主机上为 true，复用现有 UI。
+- 远程消息撤回使用 `revert()` → `:undo`，传入第一条用户消息所在轮次的 `turn_id` 和 `agent_id=main`。在 2.9.0 上验证了撤回首轮以及撤回后继续发送。
 - 压缩上下文：`compact()` → `:compact`，`capabilities.compact`，`service.ts` 新增 `compact` 命令（尚无 UI 按钮）。
 - 工作区改动：`workspaceDiff()` → `fs:git_status` + `fs:diff`，`capabilities.workspaceDiff`，复用“改动 → 工作区”。
 - MCP 状态：`mcpStatus()` 合并 `/mcp/servers`、`/mcp/auth-statuses`、`/tools`，复用会话 MCP 面板。

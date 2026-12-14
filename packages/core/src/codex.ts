@@ -707,6 +707,7 @@ export class CodexClient {
       ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
+    this.rememberHistoryMode(this.threadKey(device, result.thread.id), result.thread);
     this.subscriptionsFor(device)?.created(stream, result.thread.id, true);
     if (options?.mcpServers) this.configureDispatch(result.thread.id, options.mcpServers); this.freshThreads.set(this.threadKey(device, result.thread.id), stream); if (result.model || result.thread.model) this.threadModels.set(this.threadKey(device, result.thread.id), result.model || result.thread.model);
     this.startedSettings.set(this.threadKey(device, result.thread.id), { model: result.model || result.thread.model, effort: result.reasoningEffort ?? undefined, permission: codexPermission(result.approvalPolicy, result.sandbox) });
@@ -889,9 +890,9 @@ export class CodexClient {
   private readOnly = new Map<string, boolean>();
   // A method rejected as unknown is hidden for the rest of this connection.
   private unsupported = new Map<string, Set<string>>();
-  private async optional<T>(device: string, method: string, params: unknown, timeout?: number): Promise<T> {
+  private async optional<T>(device: string, method: string, params: unknown, timeout?: number, attached?: AppStream): Promise<T> {
     if (this.unsupported.get(device)?.has(method)) throw new Error('这台主机的 Codex 版本不支持此操作');
-    try { return await (await this.stream(device)).rpc(method, params, timeout); }
+    try { return await (attached ?? await this.stream(device)).rpc(method, params, timeout); }
     catch (error: any) {
       if (error?.code === -32601 || /method not found|unknown (variant|method)/i.test(error?.message || '')) { const set = this.unsupported.get(device) || new Set<string>(); set.add(method); this.unsupported.set(device, set); throw new Error('这台主机的 Codex 版本不支持此操作'); }
       throw error;
@@ -944,6 +945,38 @@ export class CodexClient {
         this.activeTurns.set(key, head.id);
       }
     }
+  }
+  private paginated = new Set<string>();
+  private rememberHistoryMode(key: string, thread: any) {
+    if (thread?.historyMode === 'paginated' && !thread.ephemeral) this.paginated.add(key);
+    else this.paginated.delete(key);
+  }
+  canRevert(device: string, session: string) {
+    return this.paginated.has(this.threadKey(device, session)) && !this.unsupported.get(device)?.has('thread/revert');
+  }
+  async revert(device: string, session: string, beforeTurnId: string, expectedTail: string) {
+    if (!beforeTurnId || !expectedTail || !this.canRevert(device, session)) throw Error('该 Codex 会话不支持按消息撤回');
+    const key = this.threadKey(device, session);
+    if (this.activeTurns.has(key)) throw Error('请先停止当前任务');
+    const stream = await this.stream(device);
+    const edit = async () => {
+      const page = await stream.rpc('thread/turns/list', { threadId: session, limit: 1, sortDirection: 'desc', itemsView: 'summary' });
+      const last = page.data?.[0];
+      if (last?.id !== expectedTail) throw Error('对话已变化，请重新选择撤回位置');
+      if (this.activeTurns.has(key) || !['completed', 'interrupted', 'failed'].includes(last.status)) throw Error('请先停止当前任务');
+      // Never retry a destructive request or translate a stale ID into a count.
+      await this.optional(device, 'thread/revert', { threadId: session, beforeTurnId }, undefined, stream);
+      this.historyPages.delete(key);
+    };
+    const subscriptions = this.subscriptionsFor(device);
+    if (!subscriptions) return edit();
+    await subscriptions.send(stream, session, async () => {
+      const { thread } = await this.resume(stream, session);
+      this.rememberHistoryMode(key, thread);
+    }, async () => {
+      if (!this.canRevert(device, session)) throw Error('该 Codex 会话不支持按消息撤回');
+      await edit();
+    }, 'revert');
   }
   async rollback(device: string, session: string, turns: number) {
     if (!Number.isInteger(turns) || turns < 1 || turns > 50) throw new Error('回退轮数无效');
@@ -1161,6 +1194,7 @@ export class CodexClient {
             }).catch(() => undefined) : undefined,
           ]);
           if (stopped || stream.isClosed) { unsubscribe(); unclose?.(); return; }
+          if (!fresh && this.subscriptions) this.rememberHistoryMode(key, metadata);
           const settings = metadata?.threadSettings ?? metadata;
           const latest = page.data.find((turn: any) => typeof turn.model === 'string' && turn.model);
           const model = settings?.model || latest?.model || this.threadModels.get(key);

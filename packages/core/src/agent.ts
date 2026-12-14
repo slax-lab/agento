@@ -38,6 +38,8 @@ export interface ChatAgent {
   review?(device: string, session: string, target: ReviewTarget, detached?: boolean): Promise<{ reviewThreadId: string }>;
   steer?(device: string, session: string, text: string, messageId: string, options?: SendOptions): Promise<unknown>;
   rollback?(device: string, session: string, turns: number): Promise<unknown>;
+  canRevert?(device: string, session: string): boolean;
+  revert?(device: string, session: string, beforeTurnId: string, expectedTail: string): Promise<void>;
   workspaceDiff?(device: string, cwd: string, session?: string, forge?: boolean): Promise<{ sha: string; diff: string }>;
   compact?(device: string, session: string, instruction?: string): Promise<unknown>;
   suspend?(): void;

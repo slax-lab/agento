@@ -767,15 +767,30 @@ async function command(method: string, p: any) {
       return e.client.review(e.device, e.session, target, !!p.detached);
     }
     case 'rollback': {
-      const e = await pool.ready(open(p.key)); if (!e.client.rollback) throw new Error('该 Agent 不支持回退对话');
-      await e.client.rollback(e.device, e.session, Number(p.turns) || 1);
-      // Never use a pre-rollback cache to fill gaps in a later page.
-      clearTimeout(cacheWrites.get(p.key));
-      cacheWrites.delete(p.key);
-      await platformCall('conversationCacheRemove', { keys: [p.key] });
-      // History changed server-side: reload the authoritative turns once.
-      { const row = hub.session(p.key), device = hub.device(row.deviceId); pool.open(row.id, clients[row.provider], device.remoteId, row.remoteId, row.cwd, true); }
-      return null;
+      const key = required(p.key, 'key', 1000);
+      const entry = open(key), { client, device, session, conversation } = entry;
+      if (!entry.loaded || entry.status !== '已连接' || entry.capabilities.readOnly) throw Error('请等待会话连接完成');
+      if (!client.revert || !(client.canRevert?.(device, session) ?? entry.capabilities.rollback))
+        throw Error('当前会话不支持撤回');
+      if (conversation.turns.at(-1)?.turn_id !== p.tail) throw Error('对话已变化，请重新选择撤回位置');
+      if (conversation.turns.some(t => t.status === 'running') || conversation.interactions.length || dshPending(key).length)
+        throw Error('请先停止当前任务并处理待确认的问题');
+      const unlock = relayWorkspace.beginRewind(key);
+      try {
+        await client.revert(device, session, required(p.turn, 'turn', 1000), required(p.tail, 'tail', 1000));
+        clearTimeout(cacheWrites.get(key));
+        cacheWrites.delete(key);
+        pool.close(key);
+        workspaceDiffs.delete(key);
+        // Remote history has committed. A cache or reconnect failure must never
+        // turn a successful edit into a second destructive request.
+        let warning = '';
+        try { await platformCall('conversationCacheRemove', { keys: [key] }); }
+        catch { warning = '已撤回，但本机缓存清理失败，请联网重新打开会话'; }
+        try { relayWorkspace.reloadAfterRewind(key); }
+        catch { warning ||= '已撤回，请在手机上重新打开会话'; }
+        return { warning };
+      } finally { unlock(); }
     }
     case 'compact': {
       const e = await pool.ready(open(p.key)); if (!e.client.compact || !e.capabilities.compact) throw new Error('该 Agent 不支持压缩上下文');

@@ -229,7 +229,7 @@ export class SessionSource {
     this.factory = factory;
     this.git = new GitReviews(this);
   }
-  changed(id) {
+  changed(id, rewound = false) {
     const row = this.rows.get(id);
     if (!row) return;
     const rev = (this.revisions.get(id) || 0) + 1;
@@ -241,7 +241,12 @@ export class SessionSource {
         values: { ...row.summary.projections.values, agentConnectRevision: rev },
       },
     };
-    this.ctx.emit('api-session/added', row.summary);
+    const { projections } = row.summary;
+    // Mark this notification only. Future catalog updates must not keep
+    // reopening a session that was rewound earlier.
+    this.ctx.emit('api-session/added', rewound ? {
+      ...row.summary, projections: { ...projections, values: { ...projections.values, agentConnectRewound: true } },
+    } : row.summary);
   }
   remoteRunning(id) {
     const thread = this.threads.get(id);
@@ -431,6 +436,7 @@ export class SessionSource {
               }
               if (data.received) thread.received = true;
               thread.live = data.live ?? thread.received;
+              if (data.features) thread.rollback = data.features.rollback === true;
               if (thread.received && (data.patch?.reset || data.patch?.order || data.patch?.turns?.some(t => t.head || t.turn))) {
                 const row = this.rows.get(id)?.row;
                 if (row?.unread) this.reading.update(id, row, thread.history);
@@ -573,8 +579,34 @@ export class SessionSource {
     }
     if (changed) this.invalidateGroups();
   }
+  rewinding = new Set();
+  delivering = new Map();
+  async rewind(id, input) {
+    const thread = this.threads.get(id);
+    if (!thread?.live || !thread.rollback || this.recovering) throw Error('当前会话未连接或不支持撤回');
+    if (this.rewinding.has(id) || this.forks.has(id) || this.delivering.has(id) || this.queues.get(id)?.items.length ||
+        this.remoteRunning(id) || thread.history.conversation.interactions.length)
+      throw Error('请先停止当前任务并处理排队消息和待确认的问题');
+    const { turn, tail, preview } = thread.history.rewindPoint(input.messageId);
+    if (input.action === 'rewindPreview') return preview;
+    if (input.confirm !== id || input.revision !== preview.revision) throw Error('对话已变化，请重新选择撤回位置');
+    this.rewinding.add(id);
+    try {
+      const result = await this.call('studio', { action: 'rollback', key: thread.history.row.id, turn, tail });
+      // The old journal may include prepended pages, optimistic receipts and
+      // queued image restores. End its follow stream and open a clean baseline.
+      this.release(id);
+      this.insightCache.delete(id);
+      this.attachments.delete(id);
+      this.changed(id, true);
+      return result;
+    } finally {
+      this.rewinding.delete(id);
+    }
+  }
   forks = new Map();
   fork(id, options = {}) {
+    if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
     const existing = this.forks.get(id);
     if (existing) {
       if (existing.atSeq === options.atSeq && existing.turn === options.turn) return existing.task;
@@ -749,6 +781,7 @@ export class SessionSource {
   }
   async write(action, request) {
     const id = request.sessionId;
+    if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
     if (!this.rows.has(id)) await this.waitForIndex(id);
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('找不到该会话');
@@ -793,6 +826,8 @@ export class SessionSource {
   async deliver(id, request) {
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('找不到该会话');
+    if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
+    this.delivering.set(id, (this.delivering.get(id) || 0) + 1);
     const parts = request.content;
     let undo, reservation;
     try {
@@ -839,6 +874,10 @@ export class SessionSource {
       undo?.();
       reservation?.release();
       throw error;
+    } finally {
+      const remaining = this.delivering.get(id) - 1;
+      if (remaining) this.delivering.set(id, remaining);
+      else this.delivering.delete(id);
     }
   }
   close() {

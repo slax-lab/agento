@@ -7,6 +7,7 @@ import type { ChatAgent } from '@agento/core/agent';
 import assert from 'node:assert/strict';
 import { History, sessionId } from '../src/history.mjs';
 import { SessionSource, promptChange } from '../src/host.mjs';
+import { runTool } from '../src/studio.mjs';
 import { deviceProjects, followProjects } from '../src/workspaces.mjs';
 import { groupMarks, rowOrigin, showRowMarks, sidebarMode, SidebarPreferences, views } from '../src/sidebar-view.mjs';
 import { projectSidebar } from '../src/sidebar-projection.mjs';
@@ -37,6 +38,85 @@ const baseline = (turns: ReturnType<typeof turn>[], hasMore = false) => ({
   status: '已连接',
   received: true,
   patch: { reset: { turns, hasMore, agentId: 'main', interactions: [] } },
+});
+
+test('rewind targets the opening message even on a prepended page and excludes steering and assistant messages', () => {
+  const history = new History(row);
+  history.update(baseline([turn(2), turn(3)], true));
+  const first = turn(1, '<agent_connect_dispatch_context>internal</agent_connect_dispatch_context>hello');
+  first.items.push({ ...item('user_message', 'follow up'), item_id: 'steer' });
+  history.older.set('1', first);
+  history.project();
+  const id = (name: string) => sessionId(JSON.stringify([row.id, '1', name]));
+  const point = history.rewindPoint(id('user_message'));
+  assert.equal(point.turn, '1');
+  assert.equal(point.tail, '3');
+  assert.equal(point.preview.count, 3);
+  assert.equal(point.preview.text, 'hello');
+  for (const invalid of ['steer', 'assistant_message', 'invalid'])
+    assert.throws(() => history.rewindPoint(id(invalid)), /第一条用户消息/);
+});
+
+test('DSH confirms the exact rewind point, blocks stale or busy writes and opens a clean journal', async t => {
+  const calls: any[] = [];
+  const resets: string[] = [];
+  let event: any;
+  const source = new SessionSource({ emit(name: string, row: any) {
+    if (name === 'api-session/added' && row.projections?.values?.agentConnectRewound) resets.push(row.sessionId);
+  } }, ((notify: any) => {
+    event = notify;
+    return {
+      call: async (method: string, args: any) => {
+        if (method === 'index') return snapshot;
+        if (method === 'studio') calls.push(args);
+      }, close() {},
+    };
+  }) as any);
+  t.after(() => source.close());
+  const id = sessionId(row.id), address = { sessionId: id };
+  const controller = new AbortController();
+  await source.start();
+  const stream = source.follow({ address }, controller.signal);
+  const opening = stream.next();
+  await new Promise(r => setImmediate(r));
+  const publish = (turns: ReturnType<typeof turn>[], rollback = true) =>
+    event('dshChat', { key: row.id, ...baseline(turns), features: { rollback } });
+  publish([turn(0), turn(1)], false);
+  assert.equal((await opening).done, false);
+  const input = { ...address, messageId: sessionId(JSON.stringify([row.id, '1', 'user_message'])) };
+  const preview = () => runTool(source, { ...input, action: 'rewindPreview' });
+  await assert.rejects(preview(), /不支持/);
+  publish([turn(0), turn(1)]);
+  const revision = (await preview()).revision;
+  const request = { ...input, action: 'rollback', revision };
+  await assert.rejects(runTool(source, request), /重新选择/);
+  publish([turn(0), turn(1), turn(2, 'hello', 'partial', 'running')]);
+  await assert.rejects(preview(), /停止/);
+  publish([turn(0), turn(1), turn(2, 'hello', 'discard')]);
+  await assert.rejects(runTool(source, { ...request, confirm: id }), /重新选择/);
+  const last = await preview();
+  assert.equal(last.count, 2);
+  source.queues.set(id, { items: [{}] });
+  await assert.rejects(preview(), /排队/);
+  source.queues.delete(id);
+  assert.deepEqual(calls, []);
+  const commit = { ...request, confirm: id, revision: last.revision };
+  const accepted = runTool(source, commit);
+  await assert.rejects(runTool(source, commit));
+  await accepted;
+  assert.deepEqual(calls, [{ action: 'rollback', key: row.id, turn: '1', tail: '2' }]);
+  assert.equal((await stream.next()).done, true);
+  const restored = source.follow({ address }, controller.signal);
+  const next = restored.next();
+  await new Promise(r => setImmediate(r));
+  publish([turn(0, 'kept')]);
+  const data = JSON.stringify((await next).value);
+  assert.match(data, /kept/);
+  assert.doesNotMatch(data, /discard/);
+  assert.deepEqual(resets, [id]);
+  await assert.rejects(preview(), /第一条用户消息/);
+  controller.abort();
+  await restored.return(undefined);
 });
 
 test('long imported chats page whole turns with no gaps even if DSH asks for 250 prompts', () => {

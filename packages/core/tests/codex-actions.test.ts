@@ -57,6 +57,41 @@ test('separate DSH history consumers can reopen the same anchor after loading ea
   } finally { release(); }
 });
 
+test('revert validates the live tail and releases its Codex writer on success and failure', async t => {
+  const thread = { id: 'thread', historyMode: 'paginated' };
+  let reject = false;
+  const f = local({
+    'thread/read': () => ({ thread }),
+    'thread/turns/list': () => ({ data: [{ id: 'last', status: 'completed', items: [] }] }),
+    'thread/resume': () => ({ thread }),
+    'thread/unsubscribe': () => ({ status: 'unsubscribed' }),
+    'thread/revert': () => {
+      if (reject) throw Object.assign(Error('unknown method'), { code: -32601 });
+      return { thread };
+    },
+  });
+  f.client.useOnDemandThreads();
+  const revert = (tail = 'last') => f.client.revert('localhost', 'thread', 'first', tail);
+  await assert.rejects(revert(), /不支持/);
+  await new Promise<void>(resolve => {
+    const stop = f.client.watch('localhost', 'thread', () => {}, s => { if (s === '已连接') resolve(); });
+    t.after(stop);
+  });
+  assert.equal(f.client.canRevert('localhost', 'thread'), true);
+  assert.equal(f.calls.some(c => c.method === 'thread/resume'), false);
+  await assert.rejects(revert('stale'), /已变化/);
+  assert.equal(f.calls.at(-1)?.method, 'thread/unsubscribe');
+  await revert();
+  assert.deepEqual(f.calls.filter(c => c.method === 'thread/revert').map(c => c.params),
+    [{ threadId: 'thread', beforeTurnId: 'first' }]);
+  assert.equal(f.client.holdsThread('thread'), false);
+  reject = true;
+  await assert.rejects(revert(), /不支持/);
+  assert.equal(f.client.canRevert('localhost', 'thread'), false);
+  assert.equal(f.calls.filter(c => c.method === 'thread/unsubscribe').length, 3);
+  assert.equal(f.calls.some(c => c.method === 'thread/rollback' || c.method === 'turn/start'), false);
+});
+
 test('review/start, gitDiffToRemote and rollback send the documented parameters', async () => {
   const f = local({ 'review/start': () => ({ turn: { id: 't' }, reviewThreadId: 'review-thread' }), gitDiffToRemote: () => ({ sha: 'abc', diff: 'diff --git a/x b/x' }), 'thread/rollback': () => ({ thread: {} }) });
   assert.deepEqual(await f.client.review('localhost', 'thread', { type: 'baseBranch', branch: 'main' }, true), { reviewThreadId: 'review-thread' });

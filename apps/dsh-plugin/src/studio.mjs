@@ -15,7 +15,6 @@ const sessionActions = new Set([
   'mcpStatus',
   'artifact',
   'review',
-  'rollback',
   'compact',
   'delete',
   'archive',
@@ -34,6 +33,7 @@ function messages(turns, history) {
         ...(history && {
           seq: history.known.get(t.turn_id + ':turn'),
           number: history.number(t),
+          ...(i.type === 'user_message' && i === history.rewindOpener(t) && { opener: true }),
           messageId: sessionId(JSON.stringify([history.row.id, t.turn_id, i.item_id])),
         }),
         type: i.type,
@@ -107,6 +107,10 @@ export async function runTool(source, input) {
     return { id: visible(result.conversationId) };
   }
   if (!row) throw Error('此操作需要已配对的 Agent 对话');
+  if (action === 'rewindPreview' || action === 'rollback') {
+    if (!valid(input.messageId, 128)) throw Error('无效的消息');
+    return source.rewind(id, input);
+  }
   if (action === 'controls') {
     const { permission, mode, skillName, plan, goal } = input;
     const f = await call({ action: 'capabilities', key: row.id });
@@ -159,7 +163,7 @@ export async function runTool(source, input) {
     }
   }
   if (!sessionActions.has(action)) throw Error('不支持的操作');
-  if (['delete', 'rollback', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
+  if (['delete', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
     throw Error('请先停止任务并确认操作');
   if (action === 'archive') {
     await source.archives.change(id, false);

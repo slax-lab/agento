@@ -3,6 +3,7 @@ import { Button, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
 import { mentionOptions, mentionRef } from './mentions.mjs';
 import { maxMembers } from './task-group.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
+import { RewindAction } from './rewind.jsx';
 
 const labels = {
   submitting: '提交中',
@@ -120,7 +121,7 @@ async function locateMessage(ctx, sid, item) {
   });
 }
 
-function Transcript({ sid, run, quote, child, provider, ctx, mine = false, task = false }) {
+function Transcript({ sid, run, quote, child, provider, ctx, rewind, mine = false, task = false }) {
   const [onlyMe, setOnlyMe] = useState(mine),
     [notice, setNotice] = useState('');
   const main = !child && !task;
@@ -137,6 +138,19 @@ function Transcript({ sid, run, quote, child, provider, ctx, mine = false, task 
   const query = useTool(sid, action, { child }, (v) =>
     ((task || child) && (v.status === 'active' || v.running)) || v.ready === false ? 2500 : 0,
   );
+  const reload = query.load;
+  useEffect(() => {
+    if (action !== 'transcript') return;
+    function refresh(event) {
+      if (event.detail !== sid) return;
+      setPrior([]);
+      setCursor(undefined);
+      setNotice('');
+      void reload();
+    }
+    document.addEventListener('agent-connect:rewound', refresh);
+    return () => document.removeEventListener('agent-connect:rewound', refresh);
+  }, [action, sid, reload]);
   const items = [...prior, ...(query.data?.items || [])];
   const hits = items.filter(
     (i) =>
@@ -238,6 +252,9 @@ function Transcript({ sid, run, quote, child, provider, ctx, mine = false, task 
                   >
                     再次编辑
                   </button>
+                )}
+                {rewind && i.opener && (
+                  <RewindAction enabled={rewind} ctx={ctx} sid={sid} messageId={i.messageId} label="从这里撤回" />
                 )}
               </>
             )}
@@ -532,8 +549,7 @@ function Handoff({ run, cap }) {
 function Controls({ cap, run, sid }) {
   const [c, set] = useState(cap.controls || {}),
     [target, type] = useState('uncommittedChanges'),
-    [arg, setArg] = useState(''),
-    [turns, setTurns] = useState(1);
+    [arg, setArg] = useState('');
   const [servers, show] = useState(),
     [done, setDone] = useState('');
   const change = (k, v) => {
@@ -659,20 +675,6 @@ function Controls({ cap, run, sid }) {
         </>
       )}
       <strong>管理对话</strong>
-      {cap.rollback && (
-        <div className="ac-bar">
-          <input
-            data-ac-field="rollback"
-            aria-label="回退轮数"
-            type="number"
-            min={1}
-            max={100}
-            value={turns}
-            onChange={(e) => setTurns(Number(e.target.value))}
-          />
-          <Confirm label={'回退 ' + turns + ' 轮'} onConfirm={() => run('rollback', { turns })} />
-        </div>
-      )}
       <div className="ac-bar">
         {cap.compact && <button onClick={() => run('compact')}>压缩上下文</button>}
         {can('fork') && <button onClick={() => run('fork', {}, true)}>分叉</button>}
@@ -693,7 +695,7 @@ function Details(props) {
   );
 }
 
-export function StudioPane({ sessionId: sid, ctx, kind }) {
+export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
   const [error, report] = useState(''),
     [busy, setBusy] = useState(false),
     lock = useRef(false);
@@ -708,7 +710,7 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
         action,
         sessionId: sid,
         ...extra,
-        ...(['archive', 'delete', 'rollback'].includes(action) && { confirm: sid }),
+        ...(['archive', 'delete'].includes(action) && { confirm: sid }),
       });
       if (navigate && value?.id) open(value.id);
       return value;
@@ -743,7 +745,7 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
       )}
       {busy === 'fork' && <p role="status">正在创建分叉…</p>}
       <fieldset disabled={!!busy}>
-        <Body {...{ sid, ctx, kind, run, open, quote, provider }} />
+        <Body {...{ sid, ctx, kind, run, open, quote, provider, rewind }} />
       </fieldset>
     </section>
   );
@@ -756,7 +758,7 @@ const tabs = [
   ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],
 ];
-export function registerStudio(ctx) {
+export function registerStudio(ctx, rewindState) {
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
   const available = s => !!s.sessionId;
   let suggestions;
@@ -799,6 +801,7 @@ export function registerStudio(ctx) {
   });
   const commands = [
     ['history', '我的提问', 'ac-history', { mine: true }],
+    ['rollback', '撤回消息', 'ac-history', { mine: true }],
     ['handoff', '交给其他 Agent 接手', 'ac-handoff'],
     ['tasks', '任务调度', 'ac-tasks'],
     ['agents', '子 Agent 与后台任务', 'ac-activity'],
@@ -807,7 +810,6 @@ export function registerStudio(ctx) {
       ['plan', '计划模式', 'plan'],
       ['goal', '持续目标', 'goal'],
       ['review', '代码审查', 'review'],
-      ['rollback', '回退对话', 'rollback'],
       ['mcp', 'MCP 服务', 'mcpStatus'],
     ].map(([name, label, field]) => [name, label, 'ac-controls', { field }]),
   ];
@@ -816,7 +818,7 @@ export function registerStudio(ctx) {
       ctx.commandUi.register({
         name: 'ac-' + name,
         label: () => label,
-        available: name === 'tasks' ? available : imported,
+        available: name === 'tasks' ? available : name === 'rollback' ? s => rewindState(s.sessionId).getSnapshot() : imported,
         ui: { kind: 'action', run: (s) => openPane(ctx, s.sessionId, kind, params) },
       }),
     );
@@ -851,7 +853,7 @@ export function registerStudio(ctx) {
           key: id,
           inject: (sessionId) => ({ sessionId }),
         },
-        ({ sessionId }) => <StudioPane key={sessionId} {...{ sessionId, kind, ctx }} />,
+        ({ sessionId }) => <StudioPane key={sessionId} rewind={rewindState(sessionId)} {...{ sessionId, kind, ctx }} />,
       ),
     );
   }

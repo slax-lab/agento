@@ -318,6 +318,35 @@ export class History {
   turnFor(number) {
     for (const turn of this.turns()) if (this.numbers.get(turn.turn_id) === number) return turn;
   }
+  rewindOpener(turn) {
+    if (!turn.turn_id || turn.kind === 'system' || turn.status === 'running' || !this.closed.has(turn.turn_id)) return;
+    const item = turn.items.find(i => i.type === 'user_message');
+    if (!item?.item_id || item.placement === 'steer' ||
+        (item.origin && !['user', 'skill', 'plugin_command'].includes(item.origin.kind))) return;
+    return item;
+  }
+  rewindPoint(messageId) {
+    const turns = this.turns();
+    const index = turns.findIndex(t => {
+      if (!this.known.has(t.turn_id + ':u:' + messageId)) return false;
+      const opener = this.rewindOpener(t);
+      return opener && sessionId(JSON.stringify([this.row.id, t.turn_id, opener.item_id])) === messageId;
+    });
+    if (index < 0) throw Error('请选择一轮已结束对话的第一条用户消息');
+    const item = this.rewindOpener(turns[index]);
+    const media = splitMedia(item.text || '');
+    const tail = turns.at(-1).turn_id;
+    return {
+      turn: turns[index].turn_id, tail,
+      preview: {
+        revision: sessionId(JSON.stringify([messageId, tail, this.generation])),
+        text: this.receipts.get(messageId)?.text ?? visibleUserText(media.text),
+        attachments: !!(media.names.length || item.attachments?.length || item.images?.length ||
+          this.receipts.get(messageId)?.blocks?.length || item[mediaBlocks]?.length),
+        count: turns.length - index,
+      },
+    };
+  }
   matchReceipts(turn) {
     for (const item of turn.items) {
       if (item.type !== 'user_message') continue;

@@ -728,6 +728,40 @@
 @keyframes ac-fork-spin { to { transform:rotate(360deg) } }
 @media (prefers-reduced-motion:reduce) { .ac-fork-spin { animation:none } }
 
+.ac-rewind-action {
+  display: inline-grid; place-items: center; width: 24px; height: 24px;
+  padding: 0; border: 0; border-radius: 6px; background: transparent;
+  color: var(--dsw-alias-label-secondary); cursor: pointer;
+}
+.ac-rewind-action:hover { color: var(--dsw-alias-label-primary); background: color-mix(in srgb,currentColor 7%,transparent) }
+.ac-rewind {
+  width: min(410px, calc(100vw - 32px)); margin: auto; padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 16px 54px #0003; font-size: 14px; line-height: 1.55;
+}
+.ac-rewind::backdrop { background: #0005 }
+.ac-rewind > div { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 20px }
+.ac-rewind strong { font-size: 16px }
+.ac-rewind blockquote, .ac-rewind p { margin: 0; overflow-wrap: anywhere }
+.ac-rewind blockquote {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  white-space: pre-wrap; padding-left: 10px; border-left: 2px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+}
+.ac-rewind label, .ac-rewind footer { display: flex; align-items: center; gap: 8px }
+.ac-rewind label { cursor: pointer; font-size: 13px }
+.ac-rewind input { margin: 0 }
+.ac-rewind small { color: var(--dsw-alias-label-secondary) }
+.ac-rewind footer { justify-content: flex-end; margin-top: 6px }
+.ac-rewind button {
+  font: inherit; background: transparent; color: inherit; border: 1px solid var(--dsw-alias-border-l2);
+  padding: 6px 14px; border-radius: 9px; cursor: pointer;
+}
+.ac-rewind button:hover:not(:disabled) { background: color-mix(in srgb,currentColor 6%,transparent) }
+.ac-rewind button.ac-rewind-confirm { background: #c43131; color: white; border-color: transparent }
+.ac-rewind button.ac-rewind-confirm:hover:not(:disabled) { background: #ac2929 }
+.ac-rewind button:disabled { opacity: .5; cursor: default }
 .ac-folders {
   width: min(560px, calc(100vw - 32px));
   margin: auto;

@@ -598,7 +598,20 @@ export class KimiClient {
     });
     const target = undoable[undoable.length - turns];
     if (!target) throw new Error('没有可回退的用户轮次');
-    try { return await this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}:undo`), { turn_id: target.turn_id, agent_id: 'main' }); }
+    return this.undo(device, session, target.turn_id);
+  }
+  async revert(device: string, session: string, beforeTurnId: string, expectedTail: string) {
+    if (!beforeTurnId || !expectedTail || !kimiSessionActions(await this.schema(device)).has('undo'))
+      throw Error('当前 Kimi 主机没有提供回退');
+    const path = `/api/v1/sessions/${encodeURIComponent(session)}/agents/main/turns?page_size=1`;
+    const page = await this.request<{ turns: Turn[] }>(this.path(device, path));
+    const last = page?.turns?.[0];
+    if (last?.turn_id !== expectedTail) throw Error('对话已变化，请重新选择撤回位置');
+    if (last.status === 'running') throw Error('请先停止当前任务');
+    await this.undo(device, session, beforeTurnId);
+  }
+  private async undo(device: string, session: string, turnId: string) {
+    try { return await this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}:undo`), { turn_id: turnId, agent_id: 'main' }); }
     catch (error) { throw kimiActionError(error); }
   }
   /** Starts a manual context compaction; progress arrives as `agent.compacting` and a system turn. */
