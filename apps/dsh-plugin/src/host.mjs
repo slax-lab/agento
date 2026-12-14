@@ -1,3 +1,6 @@
+import { installRecovery } from './session-recovery.mjs';
+import { installSessionEndpoints } from './session-endpoints.mjs';
+import { SessionMirror } from './session-mirror.mjs';
 import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
 import { mentionContext } from './mentions.mjs';
@@ -102,7 +105,13 @@ async function* withQueueFrames(frames, source, signal) {
       if (result.done) return;
       yield result.value;
       if (result.value.type === 'baseline')
-        for (const [id, queue] of source.queues) if (queue.items.length) source.publishInbox(id);
+        {
+          for (const [id, queue] of source.queues) if (queue.items.length) source.publishInbox(id);
+          for (const [id, thread] of source.threads) if (thread.mirror) {
+            source.publishProjection(id,Object.entries(thread.mirror.values).map(([key,val])=>({key,val})));
+            if (thread.mirror.rows.length) source.publishInbox(id);
+          }
+        }
       next = it.next();
     }
   } finally {
@@ -256,20 +265,22 @@ export class SessionSource {
   inbox(id) {
     const items = this.queues.get(id)?.items || [];
     return {
-      'next-turn': items.map((q) => ({
+      'next-turn': [...(this.threads.get(id)?.mirror?.inbox() || []), ...items.map((q) => ({
         id: q.id,
         role: 'user',
         source: { kind: 'user', rpcId: q.request.requestId },
         content: q.request.content,
-      })),
+      }))],
       'next-step': [],
     };
   }
-  publishInbox(id) {
+  publishInbox(id) { this.publishProjection(id,[{ key: 'inbox', val: this.inbox(id) }]); }
+  publishProjection(id,changes) {
+    if (!changes.length) return;
     const cursor = this.threads.get(id)?.history.cursor ?? 0;
     const seq = Math.max((this.inboxSeqs.get(id) ?? -1) + 1, cursor + 1);
     this.inboxSeqs.set(id, seq);
-    const frame = { type: 'projection', sessionId: id, seq, changes: [{ key: 'inbox', val: this.inbox(id) }] };
+    const frame = { type: 'projection', sessionId: id, seq, changes };
     for (const fn of this.projectionListeners) fn(frame);
   }
   enqueue(id, request) {
@@ -287,7 +298,7 @@ export class SessionSource {
       queue.inFlight = null;
       return;
     }
-    if (!queue.items.length || queue.items[0].failed) return;
+    if (!queue.items.length || queue.items[0].failed || this.threads.get(id)?.mirror?.rows.length) return;
     const turns = this.threads.get(id)?.history.conversation.turns.length ?? 0;
     if (queue.inFlight && queue.inFlight.turns >= turns && Date.now() - queue.inFlight.at < 120000) return;
     const next = queue.items.shift();
@@ -303,6 +314,11 @@ export class SessionSource {
     });
   }
   async updateQueue(request) {
+    if (request.itemId?.startsWith('ac-native-')) {
+      const mirror=this.threads.get(request.sessionId)?.mirror;
+      if (!mirror) throw queueError('session/queue-item-not-found',request.itemId,'请重新打开对话');
+      return mirror.change(request.itemId, request.action);
+    }
     const id = request.sessionId,
       queue = this.queues.get(id),
       index = queue?.items.findIndex((q) => q.id === request.itemId) ?? -1;
@@ -410,6 +426,7 @@ export class SessionSource {
             }
           }).catch(() => runtime.close());
         }
+        if (kind==='dshFile') this.fileListeners?.get(data.id)?.(data.closed);
         if (kind === 'dshInteraction') {
           const id = this.rowIds.get(data.key);
           if (id) this.changed(id);
@@ -435,6 +452,8 @@ export class SessionSource {
               }
               if (data.received) thread.received = true;
               thread.live = data.live ?? thread.received;
+              thread.mirror.update(thread,data);
+              if (thread.live) this.recovery?.observe(id,conversation.turns);
               if (data.features) thread.rollback = data.features.rollback === true;
               if (thread.received && (data.patch?.reset || data.patch?.order || data.patch?.turns?.some(t => t.head || t.turn))) {
                 const row = this.rows.get(id)?.row;
@@ -461,6 +480,7 @@ export class SessionSource {
       },
       () => {
         if (runtime !== this.runtime) return;
+        for(const close of this.fileListeners?.values() || []) close(true);
         this.runtime = this.ready = undefined;
         this.discovered = false;
         this.notifyIndex(true);
@@ -569,6 +589,7 @@ export class SessionSource {
         this.attachments.delete(id);
       }
     this.rows = next;
+    this.recovery?.check();
     this.notifyIndex();
     if (this.archives.reconcile(devices, changes)) changed = true;
     this.announceRows(changes);
@@ -583,7 +604,8 @@ export class SessionSource {
   async rewind(id, input) {
     const thread = this.threads.get(id);
     if (!thread?.live || !thread.rollback || this.recovering) throw Error('当前会话未连接或不支持撤回');
-    if (this.rewinding.has(id) || this.forks.has(id) || this.delivering.has(id) || this.queues.get(id)?.items.length ||
+    if (thread?.mirror?.ready) await thread.mirror.refresh();
+    if (thread?.mirror?.rows.length || thread?.mirror?.busy || this.rewinding.has(id) || this.forks.has(id) || this.delivering.has(id) || this.queues.get(id)?.items.length ||
         this.remoteRunning(id) || thread.history.conversation.interactions.length)
       throw Error('请先停止当前任务并处理排队消息和待确认的问题');
     const { turn, tail, preview } = thread.history.rewindPoint(input.messageId);
@@ -667,6 +689,7 @@ export class SessionSource {
       if (this.insightCache.size > 64) this.insightCache.delete(this.insightCache.keys().next().value);
     }
     clearTimeout(thread.timer);
+    thread.mirror?.close();
     thread.closed = true;
     for (const notify of thread.listeners) notify([]);
     void this.runtime?.call('unwatch', { key: thread.history.row.id }).catch(() => {});
@@ -676,7 +699,7 @@ export class SessionSource {
     if (!row) throw Error('该会话已离线或已移除');
     let thread = this.threads.get(id);
     if (!thread) {
-      thread = { history: new History(row), listeners: new Set(), users: 0, closed: false };
+      thread = { mirror: new SessionMirror(this,id), history: new History(row), listeners: new Set(), users: 0, closed: false };
       const cached = this.insightCache.get(id);
       if (cached) thread.history.contextSamples = cached.contextSamples;
       this.threads.set(id, thread);
@@ -724,7 +747,7 @@ export class SessionSource {
           const summary = this.rows.get(id).summary;
           yield this.images.project(id, thread.history.opening(request, {
             ...summary,
-            projections: { ...summary.projections, values: { ...summary.projections.values, inbox: this.inbox(id) } },
+            projections: { ...summary.projections, values: { ...summary.projections.values, ...thread.mirror.values, inbox: this.inbox(id) } },
           }));
         } else if (overflow) throw Error('会话积压过多，请重新打开以同步');
         else if (opened && queue.length) {
@@ -764,6 +787,7 @@ export class SessionSource {
               await this.media.restore(request.address.sessionId, mediaItems(page.turns));
               if (h.generation !== generation) return;
               for (const t of page.turns) h.older.set(t.turn_id, t);
+              thread.mirror.update(thread,{paged:true});
               h.olderHasMore = page.has_more && page.turns.some((t) => t.ordinal < first.ordinal);
               h.project();
             })
@@ -785,6 +809,7 @@ export class SessionSource {
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('找不到该会话');
     if (action === 'cancel') {
+      this.recovery?.forget(id);
       await this.call('stop', { key: row.id });
       return { accepted: true };
     }
@@ -798,7 +823,13 @@ export class SessionSource {
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
     if (request.mode === 'steer' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
     request = { ...request, submittedAt: Date.now(), ...(request.mode !== 'steer' && { agentOptions: this.controls.get(id) }) };
-    if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length)) {
+    if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length || this.threads.get(id)?.mirror?.rows.length)) {
+      const mirror=this.threads.get(id)?.mirror;
+      if (mirror?.canQueue(request)) {
+        const sent = mirror.enqueue(request);
+        this.receipts.set(key,sent);
+        try { return await sent; } catch(error) { this.receipts.delete(key); throw error; }
+      }
       const queued = { accepted: true };
       this.receipts.set(key, queued);
       this.enqueue(id, request);
@@ -849,8 +880,9 @@ export class SessionSource {
       undo = history?.expect(request.requestId, text, blocks);
       const selection = this.selections.get(id);
       const hint = mentionContext(text, row.cwd);
-      await this.call(steer ? 'steer' : 'send', {
+      const ack=await this.call(steer ? 'steer' : 'send', {
         key: row.id,
+        ...(!steer && this.recovery && {trackOrigin:true}),
         text,
         ...(hint && { mentionContext: hint }),
         messageId: request.requestId,
@@ -862,9 +894,12 @@ export class SessionSource {
           ...(selection && { model: selection.model, effort: selection.reasoningEffort }),
         },
       });
+      if (!steer && ack?.origin) this.recovery?.remember(id,ack.origin);
       if (!steer && request.agentOptions && request.agentOptions === this.controls.get(id)) {
         const { permission, mode } = request.agentOptions;
         this.controls.set(id, { permission, mode });
+        const thread=this.threads.get(id);
+        if (thread) thread.mirror.update(thread,{});
       }
       reservation.commit();
       this.touch(id, request.submittedAt);
@@ -880,6 +915,7 @@ export class SessionSource {
     }
   }
   close() {
+    for(const close of this.fileListeners?.values() || []) close(true);
     this.media.close();
     this.disposed = true;
     this.notifyIndex(true);
@@ -903,6 +939,8 @@ export function apply(ctx) {
   });
   const nativePrompt = installMentions(ctx, source);
   installWorkspace(ctx, source);
+  installSessionEndpoints(ctx,source);
+  installRecovery(ctx,source);
   ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {
     forgeEndpoint(forgeCtx, new RemoteForge(forgeCtx, source));
   });

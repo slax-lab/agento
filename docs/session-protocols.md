@@ -1,39 +1,41 @@
-# Remote session progress and recovery
+# Native session features in DSH
 
 **English** · [简体中文](session-protocols.zh-CN.md) · [Developer guide](README.md)
 
-Checked on 2026-12-14 with Agent Connect 0.4.66, DSH 0.3.0-rc.1, Codex CLI 0.177.4 and Kimi Code 2.9.0. This describes remote conversations imported into DSH. Availability depends on the host, account and model.
+Checked on 2026-12-14 with Agent Connect 0.4.67, DSH 0.3.0-rc.1, Codex CLI 0.177.4 and Kimi Code Web 2.9.0. These features cover Codex app-server sessions and remote Kimi Code sessions. A local Kimi ACP session can have a different set of capabilities.
 
-## Where to find a plan
+## Read the numbers below the input
 
-| Feature | Current behavior | Limit |
-| --- | --- | --- |
-| Kimi Code tasks | Open `/ac-agents` to see the main agent’s latest `todo.items` snapshot. Reconnect and undo can replace or clear the list. | We fetch child histories on demand. We do not subscribe to separate child plans with `agent_ids`. |
-| Codex steps | The same panel displays the latest `turn/plan/updated` list when received. | The plugin does not retain per-turn snapshots or show `explanation`. A `plan` item and its `item/plan/delta` text cannot restore step completion. |
-| Plan mode | When Kimi advertises `plan_mode`, use `/ac-plan` for the next prompt. | Kimi mode changes are not synchronized in both directions. The Codex adapter can send `collaborationMode`, but its on-demand DSH path advertises `plan: false`. Neither uses DSH plan review. |
-| DSH Timeline | The Timeline section in Context Insights shows events derived from the transcript. | Imported chats lack `plugin:timeline/*` records and the native `timeline` projection for task trees, annotations and periodic reports. |
+DSH renders the readings through its own performance and context controls. Its compact layout displays fewer fields. A new or historical session may have no readings yet.
 
-The [phone information panel](../apps/mobile/src/mobile/info.tsx) uses the same list as the [DSH activity panel](../apps/dsh-plugin/src/tools.jsx). Step counts come from provider events.
+| Reading | How it is calculated |
+| --- | --- |
+| tok/s | Total measured output tokens divided by their generation time. Codex needs a live stream with multiple text chunks and the matching usage notification. Kimi prefers recorded step timing and can estimate from the first response item to step end. Time spent running tools is excluded. |
+| Tokens | Codex provides cumulative input and output. Cached and reasoning tokens are already included. Kimi uses the turn total when present and otherwise sums the steps. |
+| Cache hit | Cache reads divided by all input, including cache writes. |
+| Context | The last known context size divided by capacity. A context size is independent of cumulative token spend. |
 
-## Recovery
+The [session stats adapter](../apps/dsh-plugin/src/session-stats.mjs) publishes `sessionStats`, `tokenUsage` and `contextPressure`. Historical counts depend on the provider, the cached session and previously recorded usage. Loading older pages can fill missing Kimi totals. Switching accounts never combines their usage records. A missing timing sample or unknown window size leaves the corresponding reading blank.
 
-DSH’s `@deepseek-ai/dsh-session-auto-resume` tracks native `session/event` events. On host startup it checks for interrupted work and either asks or sends a continuation according to policy. A user stop ends the turn. Recovery requires the DSH host to be running.
+## Session controls
 
-Agent Connect substitutes the session controller only at the [web gateway](../apps/dsh-plugin/cordis.patch.yml). The [host adapter](../apps/dsh-plugin/src/host.mjs) streams remote events to the UI without creating native recovery markers. A native DSH session that mentions an agent can qualify independently of its delegated tasks. While the host runs, the adapter retries runtime connections with backoff and restores read subscriptions without replaying writes. Codex can reattach to a still-running turn started here. Viewing a plan does not claim a writer.
+| Entry point | What it does |
+| --- | --- |
+| `/ac-agents` | Shows Codex plans by turn, progress explanations, Kimi to-do lists, child progress when available and background tasks. The optional DSH Timeline plugin can read these snapshots as task trees. An empty list clears progress. |
+| `/ac-plan`, `/ac-swarm`, `/ac-goal` | Uses Codex collaboration modes or Kimi profile controls as advertised. Codex applies mode selection with the next message. Kimi confirms configuration through the session API. DSH can display submitted plan documents and provider goals. |
+| Queue | The DSH inbox merges provider and local pending messages. Plain messages can use the provider queue. Attachments, handoffs and per-message settings stay in the desktop queue. Queue changes are checked against fresh state. |
+| `/ac-native` | Opens provider tools on demand. Codex supports event and realtime history, attachment metadata, voice and plugin lists and search on supported hosts. Kimi offers wait, continue, context usage, per-turn file versions and worktree operations when available. Search is scoped to the device and visible sessions. Kimi servers may disable indexing. |
+| `/ac-mcp` | Lists configured services. A service requesting login can return a browser authorization link. Kimi also supports completing or cancelling the pending flow. |
+| Workspace | On remote Codex, an open file can use `fs/watch` until the viewer closes. A change triggers an updated stat. Other providers keep their existing file access. |
 
-## Selected gaps in native protocols
+## Restart and ownership
 
-These methods or fields appear in the checked schemas. Experimental or local APIs may be unavailable remotely.
+Opening a Codex conversation does not resume it. Reading its goal, queue, skills, token usage or history does not require a writer. On reconnect the plugin reopens the read stream. It never replays a previous prompt.
 
-| Area | Codex | Kimi Code |
-| --- | --- | --- |
-| Queue and interruption | The DSH queue is maintained by the plugin. Missing `thread/queue/*` and `thread/queue/changed` synchronization. | Prompt submission and steering work. Missing `GET …/prompts` queue sync, `:wait` and `:continue`. |
-| Planning and collaboration | DSH does not expose native plan mode, goal controls, skill discovery or `thread/prepareApprovedPlan`. | Missing `swarm_mode`, `goal_control` and child-specific live subscriptions. The plugin coordinates cross-device dispatch. |
-| History and files | Missing native `thread/search`, `thread/attachment/*` management, `fs/watch` and `fs/changed`. Images use native image input. | Git diffs are available. Gaps include `file-history/changes`, `file-history/content`, `context/summary`, `context/items` and worktree retry and recreation. |
-| Other | Realtime voice, experimental `thread/timeline/list` for ordinary and realtime history, interactive process input and terminal resizing. | MCP status is available. OAuth management, the plugin marketplace and session export are missing. |
+If the host has `@deepseek-ai/dsh-session-auto-resume` enabled, the [recovery adapter](../apps/dsh-plugin/src/session-recovery.mjs) can add pending submissions to its decision list. It saves only accepted identifiers. A restart requires an exact match with the latest remote turn and no active work or queued prompts. Kimi can continue a failed or interrupted turn, excluding a known user cancellation. Codex offers an explicit follow-up for a failed turn only. A decision is required even when DSH automatically restores local work. The plugin cannot restart DSH itself.
 
-## Evidence
+## Boundaries and evidence
 
-- Inspected the installed [Timeline](https://www.npmjs.com/package/%40deepseek-ai/dsh-timeline), recovery and plan components alongside the [DSH session documentation](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/session.zh.md).
-- Checked the experimental JSON Schema and [Codex app-server reference](https://developers.openai.com/codex/app-server/). The isolated server with a test model endpoint did not advertise `update_plan`. [Protocol fixtures](../packages/core/tests/codex-actions.test.ts) cover snapshot routing, replacement and clearing in the [Codex adapter](../packages/core/src/codex.ts). The UI test used simulated steps.
-- Checked Kimi Web’s `/openapi.json` and `/asyncapi.json`. A test model invoked `TodoList` on an isolated Kimi server. A live subscription and a fresh subscription both received the two-step snapshot handled by the [Kimi adapter](../packages/core/src/kimi.ts).
+- The plugin projects remote tasks for display. Timeline annotations, editing and scheduled reports remain local to DSH. A provider can omit earlier plans, token samples or child events.
+- Codex background process IDs do not supply an interactive terminal handle. Live audio, taking over an existing PTY and writing arbitrary attachment payloads are outside the adapter. Kimi diagnostic export and marketplace installation are also outside it.
+- The adapters use the [Codex app-server protocol](https://developers.openai.com/codex/app-server/), the connected Kimi server's OpenAPI and AsyncAPI definitions, and [DSH session APIs](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/session.zh.md). See [protocol tests](../packages/core/tests/native-session.test.ts) and [DSH adapter tests](../apps/dsh-plugin/tests/dsh-native-session.test.ts).

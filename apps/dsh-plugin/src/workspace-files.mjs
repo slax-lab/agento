@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode']);
 const owns = (v) => typeof v === 'string' && v.startsWith('agent-connect-');
@@ -72,11 +72,42 @@ export function fileResult(method, path, bytes, options = {}) {
 
 // No polling loop on a sleeping device. Refreshing/reopening a tab always
 // reads the current file. Keep the observation stream open until the tab exits.
-async function* changes(signal) {
-  if (signal.aborted) return;
-  yield { kind: 'ready' };
-  if (!signal.aborted)
-    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+async function* changes(source,row,path,signal) {
+  const id=randomUUID();
+  let dirty=false, closed=false, wake;
+  const notify=(end=false)=>{closed ||= end;dirty=true;wake?.();};
+  const abort=()=>notify(true);
+  source.fileListeners??=new Map();
+  source.fileListeners.set(id,notify);
+  signal.addEventListener('abort',abort,{once:true});
+  const request={key:row.id,path,id};
+  try {
+    let watching=false;
+    if (row.provider==='codex') {
+      try {await source.call('studio',{action:'watchFile',...request});watching=true;}
+      catch { /* Older devices have only read support. */ }
+    }
+    if (signal.aborted) return;
+    yield {kind:'ready'};
+    while (!closed && !signal.aborted) {
+      if (!dirty) await new Promise(resolve=>{wake=resolve;});
+      if (closed || signal.aborted || !watching) return;
+      dirty=false;
+      try {
+        const file=await source.call('studio',{action:'artifact',key:row.id,path});
+        if (file.path!==path || closed) return;
+        yield {kind:'change',change:fileResult('stat',path,Buffer.from(file.dataBase64,'base64'))};
+      } catch(error) {
+        if (/ENOENT|no such file/i.test(error.message)) yield {kind:'change',change:{absolutePath:path,absent:true}};
+        else throw error;
+      }
+    }
+  } finally {
+    source.fileListeners.delete(id);
+    signal.removeEventListener('abort',abort);
+    if (row.provider==='codex' && !source.disposed && !source.recovering)
+      await source.call('studio',{action:'unwatchFile',...request}).catch(()=>{});
+  }
 }
 
 async function directory(source, id, row, root, path, signal) {
@@ -133,7 +164,7 @@ export function workspaceCall(source, original, method, id, ...args) {
     );
   }
   if (!['codex', 'kimi'].includes(row.provider)) throw Error('此设备未提供项目文件访问');
-  if (method === 'changes') return changes(signal);
+  if (method === 'changes') return changes(source,row,path,signal);
   if (method === 'search') return search(source, id, row, root, args[0], signal);
   if (method === 'list') return directory(source, id, row, root, path, signal);
   if (!['read', 'readBytes', 'stat'].includes(method)) throw Error('不支持该文件操作');

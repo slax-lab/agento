@@ -328,6 +328,20 @@ export class Usage {
       throw e;
     }
   }
+  // Use the existing primary-key index, never scan usage for unrelated
+  // devices or fetch old transcripts just to paint the bottom bar.
+  session(row) {
+    this.open();
+    const provider = row.provider.replace(/-local$/, '');
+    const prefix = provider + '/' + row.remoteId + '/';
+    const records = [];
+    for (const entry of this.db.prepare('SELECT json FROM records WHERE id>=? AND id<?').iterate(prefix, prefix.slice(0,-1)+'0')) {
+      const r = JSON.parse(Buffer.from(entry.json));
+      if (r.agentID !== row.deviceId || r.session !== row.remoteId || r.provider !== provider || !valid(r)) continue;
+      records.push({turn:r.id.slice(prefix.length),timestamp:r.timestamp,input:r.input,output:r.output,cached:r.cached,write:r.cacheWrite});
+    }
+    return records;
+  }
   map({ provider, raw, target }) {
     if (![provider, raw, target].every((s) => typeof s === 'string' && s.length <= 500))
       throw Error('无效模型映射');

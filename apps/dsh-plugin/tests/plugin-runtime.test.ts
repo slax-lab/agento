@@ -155,3 +155,20 @@ test('usage snapshots do not double count local and remote totals, model mapping
     store.close();
   }
 });
+
+test('session meter queries only exact device and session accounting records', async t => {
+  const dir = await home(t), store=new Storage(dir);
+  const usage = new Usage(dir, store);
+  const r = {provider:'kimi',session:'c',agentID:'mine',kind:'event',model:'m',total:26,input:21,output:5,cached:10};
+  try {
+    usage.receive('usageRecords',{records:[
+      {...r,id:'kimi/c/t1'},
+      {...r,id:'kimi/c/t2',agentID:'other'},
+      {...r,id:'kimi/c2/t1',session:'c2'},
+    ]});
+    usage.flush();
+    const rows=usage.session({provider:'kimi',remoteId:'c',deviceId:'mine'});
+    assert.deepEqual(rows.map(row=>row.turn),['t1']);
+    assert.equal(rows[0].cached,10);
+  } finally { usage.close(); }
+});

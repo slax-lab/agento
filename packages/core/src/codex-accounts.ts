@@ -195,6 +195,10 @@ export class CodexAccounts {
   childHistory = this.route(c => c.childHistory);
   parentHistory = this.route(c => c.parentHistory);
   older = this.route(c => c.older);
+  canQueue = this.route(c => c.canQueue);
+  watchFiles = this.route(c => c.watchFiles);
+  native = this.route(c => c.native);
+  controls = this.route(c => c.controls);
   capabilities = this.route(c => c.capabilities);
   setRead = this.route(c => c.setRead);
   deferRead = this.route(c => c.deferRead);

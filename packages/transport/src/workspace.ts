@@ -30,15 +30,19 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
       const c = entry.conversation;
       // A second reader joins an existing provider stream. Replay settings
       // before the first turns frame so the phone paints the right model.
-      if (c.model || c.effort || c.permission)
-        onFrame({ type: 'model', session_id: session, agent_id: 'main', model: c.model, effort: c.effort, permission: c.permission });
+      if (c.model || c.effort || c.permission || c.planMode != null || c.swarm != null)
+        onFrame({ type: 'model', session_id: session, agent_id: 'main', model: c.model, effort: c.effort, permission: c.permission, plan_mode: c.planMode, swarm_mode: c.swarm, tower_mode: c.tower, profile_revision: c.profileRevision });
       if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, turns: c.turns, has_more: c.hasMore });
       // task.list replaces a single owner's tasks. Flattening all owners into
       // "main" loses child tasks and can conflate two unrelated task IDs.
       for (const task of [...(c.endedTasks || [])].reverse().concat(c.tasks || []))
         onFrame({ ...task, type: 'task', session_id: session, agent_id: task.agent_id || 'main' });
       for (const frame of c.interactions) onFrame(frame);
-      if (c.plan) onFrame({ type: 'plan', session_id: session, entries: c.plan });
+      if (c.usage) onFrame({type:'usage', session_id:session,usage:c.usage});
+      if (c.context) onFrame({type:'context',session_id:session,context_tokens:c.context.used,max_context_tokens:c.context.total,estimated:c.context.estimated});
+      if (c.plan) onFrame({ type: 'plan', session_id: session, turn_id: c.planTurn, entries: c.plan, explanation: c.planTurn && c.plans?.[c.planTurn]?.explanation });
+      for (const [agent_id, plan] of Object.entries(c.childPlans || {}))
+        onFrame({ type: 'plan', session_id: session, agent_id, entries: plan.entries });
       if (c.goal) onFrame({ type: 'goal', session_id: session, goal: c.goal });
     }
     const current = entry;

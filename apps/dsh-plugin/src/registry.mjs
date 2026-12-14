@@ -3,6 +3,8 @@
 // Only rewrite these namespace/lookup pairs. Other Agent and Session consumers
 // must continue resolving through DSH's own identities.
 const routes = [
+  ['commands', 'agent', 'agentConnectCommandOwner', 'agentConnectCommands'],
+  ['goals', 'agent', 'agentConnectGoalOwner', 'agentConnectGoals'],
   ['forgePanel', 'session', 'agentConnectForgeSession', 'agentConnectForgePanel'],
   ['workspaceFiles', 'workspaceFileScope', 'agentConnectFileScope', 'agentConnectFiles'],
   ['terminal', 'agent', 'agentConnectTerminalOwner', 'terminalController'],
@@ -16,6 +18,8 @@ export function forgeRegistry(original, terminalOwner) {
       ...local,
       get(key) {
         const d = local.get(key);
+        if (d?.namespace==='sessionAutoResume' && d.service==='sessionAutoResume' &&
+            (key==='sessionAutoResume/watch' || key==='sessionAutoResume/decide')) return {...d,service:'agentConnectRecovery'};
         if (key === 'skills/list' && d?.service === 'sessionSkillCatalog')
           return { ...d, service: 'agentConnectSkills' };
         const route = routes.find(([namespace]) => namespace === d?.namespace);

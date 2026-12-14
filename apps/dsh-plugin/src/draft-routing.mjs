@@ -102,6 +102,7 @@ export async function dispatchDraft(ctx, source, input) {
   const hint = mentionContext(prompt, cwd);
   const result = await source.call('dshDispatch', {
     source: draftId,
+    ...(source.recovery && { trackOrigin: true }),
     deviceId,
     cwd,
     requestKey,
@@ -120,6 +121,7 @@ export async function dispatchDraft(ctx, source, input) {
   if (!source.rows.has(id)) source.updateIndex(await source.call('index'));
   if (source.rows.get(id)?.row.deviceId !== deviceId)
     throw Error('尚未找到所选 Agent 创建的会话，请刷新远程会话列表');
+  if (result.origin) source.recovery?.remember(id, result.origin);
   if (input.model) source.selections.set(id, {
     model: input.model, ...(input.effort && { reasoningEffort: input.effort }),
   });

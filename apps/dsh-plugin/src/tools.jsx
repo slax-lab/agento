@@ -1,3 +1,4 @@
+import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
@@ -317,6 +318,7 @@ function Activity({ sid, run, quote }) {
           目标<div className="ac-prose">{d.goal.objective || info(d.goal)}</div>
         </article>
       )}
+      {d?.plans?.[d.planTurn]?.explanation && <div className="ac-prose">{d.plans[d.planTurn].explanation}</div>}
       {!!d?.plan?.length && (
         <strong>任务计划 · {d.plan.filter(p => p.status === 'completed').length}/{d.plan.length}</strong>
       )}
@@ -334,6 +336,7 @@ function Activity({ sid, run, quote }) {
           </div>
           <small>{[a.model, a.effort, a.role].filter(Boolean).join(' · ')}</small>
           <div className="ac-prose">{a.prompt}</div>
+          {d.childPlans?.[a.id]?.entries?.map((s,i)=><div key={i}>{text(s.status)} · {s.step}</div>)}
           {a.message && <div className="ac-prose">{info(a.message)}</div>}
           <div className="ac-bar">
             <button onClick={() => setChild(a.id)}>查看记录</button>
@@ -552,7 +555,7 @@ function Handoff({ run, cap }) {
     </>
   );
 }
-function Controls({ cap, run, sid }) {
+function Controls({ cap, run, sid, open, ctx }) {
   const [c, set] = useState(cap.controls || {}),
     [target, type] = useState('uncommittedChanges'),
     [arg, setArg] = useState('');
@@ -570,7 +573,7 @@ function Controls({ cap, run, sid }) {
     if (el) {
       el.scrollIntoView({ block: 'center' });
       el.focus();
-      if (field === 'mcpStatus' && !servers) el.click();
+      if ((field === 'mcpStatus' && !servers) || field==='native') el.click();
     } else setDone('当前 Agent 不支持这条命令');
   });
   const can = (key) => cap.actions?.includes(key);
@@ -586,7 +589,7 @@ function Controls({ cap, run, sid }) {
       {cap.readOnly && <small>{cap.readOnly}</small>}
       {[
         ['permission', '权限', cap.permissions],
-        ['mode', '模式', cap.modes],
+        ['mode', '模式', cap.plan ? cap.modes?.filter(m=>!['plan','default'].includes(m.id)) : cap.modes],
         ['skillName', '技能', cap.skills],
       ].map(([key, label, options]) =>
         options?.length ? (
@@ -609,29 +612,38 @@ function Controls({ cap, run, sid }) {
           <input
             data-ac-field="plan"
             type="checkbox"
-            checked={!!c.plan}
+            checked={c.plan ?? !!cap.planMode}
             onChange={(e) => change('plan', e.target.checked)}
           />
-          下一条使用计划模式
+          计划模式
         </label>
       )}
+      {cap.swarm && <label><input type="checkbox" data-ac-field="swarm" checked={c.swarm ?? !!cap.swarmMode}
+        onChange={e=>change('swarm',e.target.checked)} />Agent 集群</label>}
+      {cap.tower && <label><input type="checkbox" checked={c.tower ?? !!cap.towerMode}
+        onChange={e=>change('tower',e.target.checked)} />Tower 模式</label>}
       {cap.goal && (
         <input
           data-ac-field="goal"
           value={c.goal || ''}
           onChange={(e) => change('goal', e.target.value)}
-          placeholder={cap.goalValue?.objective || '下一条设置持续目标'}
+          placeholder={cap.goalValue?.objective || '设置持续目标'}
         />
       )}
       <button
         className="ac-primary"
         onClick={async () => {
-          if (await run('controls', c)) setDone('已应用。技能、计划和目标只随下一条消息发送。');
+          if (await run('controls', c)) setDone(cap.nativeActions?.includes('configure') ? '设置已保存，技能随下一条消息发送。' : '已保存，下次发送时生效。');
         }}
       >
         应用到对话
       </button>
       {done && <small>{done}</small>}
+      <NativePanel key={sid} {...{cap,run,sid,Confirm,openSession:open}} insert={async text=>{
+        const input=ctx.conversation.input.for(ctx.sessions.binding(sid).ctx);
+        if (input.insertQuote(text)) input.focus();
+        else {await navigator.clipboard.writeText(text);setDone('已复制执行提示，请粘贴到输入框');}
+      }} />
       <button data-ac-field="mcpStatus" onClick={async () => show(await run('mcpStatus'))}>
         查看 MCP 服务
       </button>
@@ -643,6 +655,8 @@ function Controls({ cap, run, sid }) {
           {servers.servers.map((s) => (
             <div key={s.name}>
               {s.name} · {s.status} · {s.tools} 个工具
+              {['需要登录','登录已过期'].includes(s.status) && (cap.provider?.startsWith('codex') || cap.nativeActions?.includes('oauth')) &&
+                <Authorize {...{run,sid}} name={s.name} />}
             </div>
           ))}
         </>
@@ -814,9 +828,11 @@ export function registerStudio(ctx, rewindState) {
     ...[
       ['permissions', '权限与模式', 'permission'],
       ['plan', '计划模式', 'plan'],
+      ['swarm', 'Agent 集群', 'swarm'],
       ['goal', '持续目标', 'goal'],
       ['review', '代码审查', 'review'],
       ['mcp', 'MCP 服务', 'mcpStatus'],
+      ['native', '远端会话工具', 'native'],
     ].map(([name, label, field]) => [name, label, 'ac-controls', { field }]),
   ];
   for (const [name, label, kind, params] of commands) {

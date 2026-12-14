@@ -162,7 +162,14 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       const name = item.name || item.title || (item.type === 'system' ? '系统 · ' + item.kind : item.type);
       const input = item.input_text ?? item.input ?? item.text ?? item.body ?? item.instruction ?? '';
       const image = viewedImage(item);
-      const call = image
+      let markdown;
+      if (item.type==='plan' && item.status!=='running') markdown=item.text;
+      if (name==='ExitPlanMode' && item.status!=='running') {
+        try { markdown=(typeof input==='string' ? JSON.parse(input) : input)?.plan; } catch { /* Incomplete KAP call. */ }
+      }
+      const call = typeof markdown==='string' && markdown.trim()
+        ? {name:'exit_plan_mode',arguments:JSON.stringify({plan:/^#\s+\S/.test(markdown.trim())?markdown:'# 执行计划\n\n'+markdown})}
+        : image
         ? { name: 'read_image', arguments: JSON.stringify({ file_path: image.path }) }
         : { name, arguments: text(input) };
       add((image ? 'image:' : 'c:') + id, 'tool/call', { ...step, callId: id, ...call }, itemTime(item));

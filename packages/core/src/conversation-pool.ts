@@ -6,6 +6,25 @@ export class ConversationPool {
   private entries = new Map<string, PooledConversation>();
   private retained = new Set<string>();
   private waiters = new Map<string, Set<() => void>>();
+  private discovery = new WeakMap<PooledConversation, Promise<unknown>>();
+  private catalogs = new WeakMap<PooledConversation, { until: number; value: Promise<AgentCapabilities> }>();
+  async controls(entry: PooledConversation) {
+    const current = this.catalogs.get(entry);
+    if (current && current.until > Date.now()) return current.value;
+    if (!entry.client.controls) {
+      await this.discovery.get(entry);
+      return entry.capabilities;
+    }
+    const value = entry.client.controls(entry.device, entry.session, entry.cwd).then(caps => {
+      if (this.entries.get(entry.key) !== entry) throw Error('会话已切换');
+      entry.capabilities = { ...caps, ...(entry.capabilities.readOnly && { readOnly:entry.capabilities.readOnly }) };
+      this.changed(entry); this.notify(entry.key);
+      return entry.capabilities;
+    });
+    this.catalogs.set(entry,{value,until:Date.now()+30000});
+    void value.catch(() => { if (this.catalogs.get(entry)?.value === value) this.catalogs.delete(entry); });
+    return value;
+  }
   private observers = new Map<string, Set<() => void>>();
   private notify(key: string) {
     const waiters = this.waiters.get(key), observers = this.observers.get(key);
@@ -48,7 +67,8 @@ export class ConversationPool {
       if (frame.type === 'turns') current.loaded = true;
       this.changed(current, frame); this.notify(key);
     }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
-    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); this.notify(key); } }).catch(() => {});
+    const discovery = client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current && !this.catalogs.has(current)) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); this.notify(key); } }).catch(() => {});
+    if (discovery) this.discovery.set(current,discovery);
     this.trim(key); return current;
   }
   private trim(selected: string) {

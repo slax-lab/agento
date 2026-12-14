@@ -895,6 +895,14 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
       attachments: [],
     },
   });
+  const tracked: unknown[]=[];
+  source.recovery={remember:(...args:unknown[])=>tracked.push(args)};
+  source.call=async (_:string,p:any)=>{
+    assert.equal(p.trackOrigin,true);
+    return {conversationId:row.id,origin:'first-prompt'};
+  };
+  await dispatchDraft(ctx,source,{...input,requestKey:'next'});
+  assert.deepEqual(tracked,[[key,'first-prompt']]);
   source.index.devices[0].status = 'offline';
   await assert.rejects(dispatchDraft(ctx, source, input), /离线/);
   assert.equal(callLog.length, 1);
@@ -1383,4 +1391,12 @@ test('Kimi forks use the daemon turn_number, publish the returned child and coal
     await assert.rejects(source.fork(id, { turn: '13' }), /已完成/);
     await assert.rejects(source.fork(id, { turn: 'missing' }), /已完成/);
   } finally { lease.done(); source.close(); }
+});
+
+test('DSH can label the current custom model while the remote model catalog is empty',()=>{
+  const source={selections:new Map()};
+  const f=describe(source,'s',{provider:'codex',models:[],model:'test-model',online:true,approvals:[]});
+  assert.equal(f.catalog.groups[0].models[0].id,'test-model');
+  assert.deepEqual(f.catalog.routableProviders,[]);
+  assert.equal(f.selectable,false);
 });

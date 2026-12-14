@@ -1,3 +1,4 @@
+import { kimiActions, kimiNative, kimiProfile, profileChange, type NativeRequest } from './session-native';
 import { projectPath, projectFolders } from './project-folders';
 import { codexWindow, retainCodexText, superseded } from './codex-history';
 import { fileBytes, mediaSuffix } from './media';
@@ -16,7 +17,9 @@ export type Item = { item_id: string; type: string; text?: string; name?: string
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
 /** What the host reports as in effect for the conversation, so menus show real values instead of "default". */
 export type ActiveSettings = { model?: string; effort?: string; permission?: string };
-export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; endedTasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
+export type PlanStep = { step: string; status: string };
+export type Progress = { entries: PlanStep[]; explanation?: string; at?: number };
+export type Conversation = { planMode?: boolean; swarm?: boolean; tower?: boolean; profileRevision?: number; planTurn?: string; plans?: Record<string,Progress>; childPlans?: Record<string, Progress>; queueRevision?: number; model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; endedTasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
@@ -150,13 +153,23 @@ export function retainReplies(turns: Turn[], prior: Turn[], codex = false) {
   });
 }
 export function reduceFrame(state: Conversation, frame: Frame): Conversation {
+  if (frame.type === 'profile.reset') return { ...state, profileRevision: undefined };
+  if (frame.type === 'queue.changed') return { ...state, queueRevision: (state.queueRevision || 0) + 1 };
   if ((frame.type === 'model' && (!frame.agent_id || frame.agent_id === 'main')) || (frame.type === 'agent' && frame.agent_id === 'main')) {
     // Kimi `agent` frames carry the session's model, thinking level and permission mode; Codex
     // reports the same through `model` frames built from thread/resume.
     const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
     const model = text(frame.model), effort = text(frame.thinking?.effort ?? frame.thinking ?? frame.effort), permission = text(frame.permission_mode ?? frame.permission);
     const live = frame.type === 'agent' ? { ...(typeof frame.status === 'string' ? { status: frame.status } : {}), ...(typeof frame.compacting === 'boolean' ? { compacting: frame.compacting } : {}) } : {};
-    if (model || effort || permission || Object.keys(live).length) return { ...state, ...live, ...(model && state.model && model !== state.model ? { effort: undefined } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
+    const rev = Number.isSafeInteger(frame.profile_revision) ? frame.profile_revision : undefined;
+    if (rev != null && state.profileRevision != null && rev < state.profileRevision) return { ...state, ...live };
+    const settings = {
+      ...(rev != null && { profileRevision: rev }),
+      ...(typeof frame.plan_mode === 'boolean' && { planMode: frame.plan_mode }),
+      ...(typeof frame.swarm_mode === 'boolean' && { swarm: frame.swarm_mode }),
+      ...(typeof frame.tower_mode === 'boolean' && { tower: frame.tower_mode }),
+    };
+    if (model || effort || permission || Object.keys(live).length || Object.keys(settings).length) return { ...state, ...live, ...settings, ...(model && state.model && model !== state.model ? { effort: undefined } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
   }
   // Kimi re-sends pending interactions after every accepted subscription; ones
   // that ended while disconnected get no frame, so the reset clears them first.
@@ -178,11 +191,35 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     if (frame.step && Number.isInteger(frame.step.index)) { const steps = [...(turn.steps || [])]; steps[frame.step.index - 1] = frame.step; next.steps = steps; }
     return next;
   }) };
-  if (frame.type === 'todo') return { ...state, plan: (frame.items || []).map((i: any) => ({ step: i.title, status: i.status === 'done' ? 'completed' : i.status })) };
+  if (frame.type === 'todo' || frame.type === 'plan') {
+    const raw = frame.type === 'todo' ? frame.items : frame.entries;
+    if (!Array.isArray(raw)) return state;
+    const entries: PlanStep[] = raw.flatMap(i => {
+      const step = i?.step ?? i?.title;
+      return typeof step === 'string' && step.trim() ? [{ step, status: i.status === 'done' ? 'completed' : i.status }] : [];
+    });
+    const progress = { entries, ...(typeof frame.explanation === 'string' && { explanation: frame.explanation }),
+      at: Date.parse(frame.event_created_at) || Date.now() };
+    if (frame.agent_id && frame.agent_id !== 'main') {
+      const childPlans = Object.fromEntries([...Object.entries(state.childPlans || {}).filter(([id]) => id !== frame.agent_id),
+        [frame.agent_id,progress]].slice(-32));
+      return { ...state, childPlans };
+    }
+    const turn = frame.turn_id || (frame.type === 'todo' ? 'main' : undefined);
+    if (!turn) return { ...state, plan: entries };
+    const plans = Object.fromEntries([...Object.entries(state.plans || {}).filter(([id]) => id !== turn), [turn, progress]].slice(-48));
+    const current = state.turns.at(-1);
+    if (frame.turn_id && current && current.turn_id !== turn && state.turns.some(t => t.turn_id === turn)) return { ...state, plans };
+    return { ...state, plan: entries, planTurn: turn, plans };
+  }
   if (frame.type === 'context') return { ...state, context: contextUsage(frame.context_tokens, frame.max_context_tokens, frame.estimated), usage: { ...state.usage, contextTokens: frame.context_tokens, maxContextTokens: frame.max_context_tokens } };
-  if (frame.type === 'plan') return { ...state, plan: frame.entries };
   if (frame.type === 'goal' || frame.type === 'goal.updated') return { ...state, goal: frame.goal };
-  if (frame.type === 'usage' || frame.type === 'usage.updated') return { ...state, usage: frame.usage, ...(frame.usage?.last ? { context: codexContext(frame.usage) } : {}) };
+  if (frame.type === 'usage' || frame.type === 'usage.updated') {
+    const sample=frame.sample;
+    const turns=sample ? state.turns.map(t=>t.turn_id===frame.turn_id ?
+      {...t,decodeSamples:{...t.decodeSamples,[sample.total]:sample}}:t) : state.turns;
+    return { ...state, turns, usage: frame.usage, ...(frame.usage?.last ? { context: codexContext(frame.usage) } : {}) };
+  }
   if (frame.type === 'turns.failed') return { ...state, error: frame.msg || '无法加载会话' };
   // Latest aggregated unified diff for a turn (Codex turn/diff/updated).
   if (frame.type === 'turn.diff') return { ...state, diffs: { ...state.diffs, [frame.turn_id]: frame.diff || '' } };
@@ -190,11 +227,15 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   if (frame.type === 'turns') {
     const codex = frame.provider === 'codex';
     if (codex && !frame.turns.length && state.turns.length) return state;
-    const incoming = retainReplies(frame.turns, state.turns, codex);
+    const samples=new Map(state.turns.filter(t=>t.decodeSamples).map(t=>[t.turn_id,t.decodeSamples]));
+    const incoming = retainReplies(frame.turns, state.turns, codex).map(t => samples.has(t.turn_id) && !t.decodeSamples ?
+      {...t,decodeSamples:samples.get(t.turn_id)} : t);
     const turns = codex && frame.history_replay !== false ? codexWindow(incoming, state.turns, frame.has_more) : incoming;
     const merged = frame.history_replay === false ? [...new Map([...state.turns, ...turns].map(t => [t.turn_id, t])).values()] : turns;
     const settled = codex ? merged.map((t, i) => i < merged.length - 1 ? superseded(t) : t) : merged;
-    return { ...state, turns: settled, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
+    const active = settled.at(-1)?.turn_id;
+    const snapshot = codex && active ? state.plans?.[active] : undefined;
+    return { ...state, ...(codex && state.planTurn && active && state.planTurn !== active ? { plan: snapshot?.entries, planTurn: active } : {}), turns: settled, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
   }
   if (frame.type === 'turns.removed') return { ...state, turns: state.turns.filter(t => !(frame.turn_ids || []).includes(t.turn_id)) };
   if (frame.type === 'turn.started' || frame.type === 'turn.ended') {
@@ -211,9 +252,11 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
       : frame.turn.items?.length ? frame.turn.items : old?.items || [];
     const earlier = state.turns.filter(t => t !== old).map(t =>
       codex && t.ordinal < ordinal ? superseded(t) : t);
-    const next = { ...frame.turn, ordinal, items };
+    const next = { ...frame.turn, ordinal, items, ...(old?.decodeSamples && {decodeSamples:old.decodeSamples}) };
     const received = codex && old && frame.type === 'turn.ended' ? retainCodexText(next, old) : keepReply(next, old);
-    return { ...state, turns: [...earlier, received].sort((a, b) => a.ordinal - b.ordinal) };
+    const turns = [...earlier, received].sort((a, b) => a.ordinal - b.ordinal);
+    return { ...state, ...(codex && state.planTurn && turns.at(-1) === received && state.planTurn !== received.turn_id
+      ? { plan: state.plans?.[received.turn_id]?.entries, planTurn: received.turn_id } : {}), turns };
   }
   if (!frame.type?.startsWith('item.')) return state;
   return { ...state, turns: state.turns.map(turn => {
@@ -414,7 +457,17 @@ export class KimiClient {
   }
   async send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
     const content = await this.promptContent(device, text, options);
-    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(options?.plan != null ? { plan_mode: options.plan } : {}), ...(options?.goal ? { goal_objective: options.goal } : {}), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
+    const config = profileChange(options || {});
+    let configured = false;
+    if (Object.keys(config).length) {
+      const api = await this.schema(device);
+      // KAP 2.9 accepts legacy prompt keys but silently ignores plan and goal.
+      if (Object.keys(kimiProfile(api)).length) {
+        await this.native(device, session, '', { op: 'configure', options });
+        configured = true;
+      } else if (options?.swarm != null || options?.tower != null || /^2\.(9|\d{2,})\./.test(api.info?.version || '')) throw Error('当前 Kimi 版本未提供所选模式');
+    }
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(!configured && config), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
   }
   async quota(device: string) {
     return readAccountQuota(this.request(this.path(device, '/api/v1/oauth/usage')).then(kimiQuota),
@@ -484,11 +537,19 @@ export class KimiClient {
     if (response.status !== 200) throw new Error(`Kimi 工件读取失败（HTTP ${response.status}）${response.errorMessage ? '：' + response.errorMessage : ''}`);
     return checkedArtifact(response);
   }
+  async native(device: string, session: string, _cwd: string, action: NativeRequest) {
+    return kimiNative(await this.schema(device), (path, data) => this.request(this.path(device, path), data), session, action);
+  }
+  async goal(device:string, session:string, objective?:string) {
+    return this.native(device,session,'',objective ? { op:'configure',options:{goal:objective} } : {op:'clearGoal'});
+  }
   async capabilities(device: string, session: string): Promise<AgentCapabilities> {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.listModels(device), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceFiles: !!api.paths?.['/api/v1/workspace/fs:list']?.post, workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? models.value : [] };
+    const profile = kimiProfile(api), actions = kimiActions(api);
+    const config = Object.keys(profile).length || /^2\.(9|\d{2,})\./.test(api.info?.version || '') ? profile : prompt;
+    return { nativeActions:actions, nativeQueue:actions.includes('queue'), goalControl:!!profile.goal_control, swarm:!!profile.swarm_mode, tower:!!profile.tower_mode, permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!config?.plan_mode, goal: !!config?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceFiles: !!api.paths?.['/api/v1/workspace/fs:list']?.post, workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? models.value : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -718,6 +779,13 @@ export class KimiClient {
         };
         const drop = () => { if (closed) return; try { ws.close(); } catch { /* reconnect anyway */ } reconnect(); };
         const transmit = (data: string) => { if (closed) return false; try { ws.send(data); lastSent = Date.now(); return true; } catch { drop(); return false; } };
+        // Additional KAP subscriptions share the socket but never the main transcript.
+        const children = new Set<string>();
+        const followChild = (id?: string) => {
+          if (!session || !id || id === 'main' || children.has(id) || children.size >= 16) return;
+          children.add(id);
+          transmit(JSON.stringify({ type: 'subscribe', session_id: session, agent_ids: [id], request_id: this.io.uuid() }));
+        };
         const subscribe = () => { if (!session || closed || stopped) return; subscribeId = this.io.uuid(); transmit(JSON.stringify({ type: 'subscribe', session_id: session, request_id: subscribeId })); };
         // Proof the connection works, not just that it opened: a subscription
         // snapshot, or the first ping that arrives ~10 s after connecting.
@@ -744,7 +812,7 @@ export class KimiClient {
           if (frame.type === 'response') {
             if (!session || frame.request_id !== subscribeId) return;
             subscribeId = '';
-            if (frame.code === 0) { this.taskPorts.set(portKey,port); subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
+            if (frame.code === 0) { emit({ type: 'profile.reset', session_id: session }); this.taskPorts.set(portKey,port); subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
             const message = frame.msg || '订阅失败';
             // Permanent errors are reported once; others retry on this socket like the official client.
             if (permanentSubscribeCodes.has(frame.code)) { onStatus(frame.code === 40401 ? '会话不存在或已删除' : message); emit({ type: 'turns.failed', session_id: session, code: frame.code, msg: frame.code === 40401 ? '会话不存在或已删除' : message }); return; }
@@ -752,6 +820,15 @@ export class KimiClient {
             const delay = subscribeRetries >= 8 ? 30000 : Math.min(4000, 250 * 2 ** subscribeRetries);
             subscribeRetries++; clearTimeout(subscribeTimer); subscribeTimer = setTimeout(subscribe, delay);
             return;
+          }
+          if (session && frame.session_id && frame.session_id !== session) return;
+          if (session && frame.agent_id && frame.agent_id !== 'main') {
+            if (children.has(frame.agent_id) && ['todo','task','task.list','interaction'].includes(frame.type)) emit(frame);
+            return;
+          }
+          if (session && (frame.type === 'task.list' || frame.type === 'task')) {
+            for (const task of frame.type === 'task.list' ? frame.tasks || [] : [frame])
+              if (task.status !== 'ended') followChild(task.child_agent_id);
           }
           if (frame.type === 'turns') { proven(); onStatus('已连接'); }
           emit(frame);

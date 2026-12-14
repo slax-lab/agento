@@ -1,3 +1,4 @@
+import { applyControls, sessionOperation } from './native-operations.mjs';
 import { sessionId, visibleUserText } from './history.mjs';
 import { taskPlan, dispatchGroup } from './task-group.mjs';
 import { draftTargets } from './draft-routing.mjs';
@@ -111,26 +112,8 @@ export async function runTool(source, input) {
     if (!valid(input.messageId, 128)) throw Error('无效的消息');
     return source.rewind(id, input);
   }
-  if (action === 'controls') {
-    const { permission, mode, skillName, plan, goal } = input;
-    const f = await call({ action: 'capabilities', key: row.id });
-    if (
-      (permission && !f.permissions?.some((p) => p.id === permission)) ||
-      (mode && !f.modes.some((m) => m.id === mode)) ||
-      (skillName && !f.skills.some((s) => s.name === skillName)) ||
-      (plan && !f.plan) ||
-      (goal && (!f.goal || !valid(goal, 12000)))
-    )
-      throw Error('当前 Agent 不支持这个选项');
-    source.controls.set(id, {
-      permission: permission || undefined,
-      mode: mode || undefined,
-      skillName: skillName || undefined,
-      plan: plan || undefined,
-      goal: goal?.trim() || undefined,
-    });
-    return {};
-  }
+  if (action === 'controls') return applyControls(source,id,input);
+  if (action === 'native') return sessionOperation(source,id,input);
   if (action === 'transcript') {
     const { thread, done } = source.acquire(id);
     try {

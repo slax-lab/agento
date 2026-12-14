@@ -102,7 +102,16 @@ export function describe(source, id, f) {
     : f.model || models[0]?.id || f.provider;
   const effort = pref?.model === model ? pref.reasoningEffort : f.effort;
   const selected = { provider: modelProvider(provider, models.find(m => m.id === model)), model, ...(effort && { reasoningEffort: effort }) };
+  // A configured model can be active while absent from model/list. Let
+  // DSH label the live selection, without adding an unverified send target.
   const groups = catalogGroups(provider, f.provider, models);
+  const routableProviders = groups.map(g => g.id);
+  if (f.model && f.model === model && !models.some(m=>m.id===model)) {
+    const current = groups.find(g=>g.id===provider);
+    const item = {id:model,name:model};
+    if (current) current.models.unshift(item);
+    else groups.unshift({id:provider,name:f.provider,models:[item]});
+  }
   return {
     selected,
     ...(origin && { origin }),
@@ -115,7 +124,7 @@ export function describe(source, id, f) {
       default: selected,
       groups,
       failures: [],
-      routableProviders: groups.map(g => g.id),
+      routableProviders,
     },
     approvals: f.online && !f.readOnly ? f.approvals.map((a) => ({ ...a, key: approvalKey(id, a) })) : [],
   };

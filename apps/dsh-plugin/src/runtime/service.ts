@@ -495,10 +495,12 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
-          let conversationId = row.id;
+          let conversationId = row.id, origin: string | undefined;
           if (firstSend) {
             const text = !preferences.dispatchSessions?.[row.id]?.remoteTools && internal && typeof a.mentionContext === 'string' ? a.mentionContext + prompt : prompt;
-            const sent = await command('send', { key: row.id, text, messageId: record.id, options: firstSend });
+            const sent = await command('send', { key: row.id, text, messageId: record.id, options: firstSend,
+              trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
+            origin = sent?.origin;
             conversationId = sent?.key || row.id;
           } else {
             const entry = await pool.ready(open(row.id));
@@ -507,7 +509,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (conversationId !== row.id) dispatchJournal.update(record.id, { taskId: conversationId });
           if (dispatchJournal.rows.find(r => r.id === record.id)?.status === 'submitting') dispatchJournal.update(record.id, { status: 'accepted' });
           await persistDispatch();
-          return { taskId: conversationId, conversationId, deviceId, accepted: true };
+          return { taskId: conversationId, conversationId, deviceId, accepted: true, ...(origin && {origin}) };
         } catch (error) {
           const current = dispatchJournal.rows.find(r => r.id === record.id);
           if (current && !['completed', 'failed', 'stopped'].includes(current.status)) dispatchJournal.update(record.id, { status: 'unknown', error: error instanceof Error ? error.message : String(error) });
@@ -721,7 +723,9 @@ async function command(method: string, p: any) {
     case 'create': return createConversation(p);
     case 'send': {
       const entry = await pool.ready(open(p.key)), options: SendOptions = p.options || {};
-      if (options.goal && !entry.capabilities.goal || options.plan && !entry.capabilities.plan || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
+      if (options.goal && !entry.capabilities.goal || options.plan != null && !entry.capabilities.plan ||
+        options.swarm != null && !entry.capabilities.swarm || options.tower != null && !entry.capabilities.tower ||
+        options.mode && !entry.capabilities.modes.some(m => m.id === options.mode) || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
       if (options.permission && !entry.capabilities.permissions?.some(v => v.id === options.permission)) throw new Error('当前 Agent 不支持所选权限');
       for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
       let text = p.text;
@@ -741,6 +745,8 @@ async function command(method: string, p: any) {
         const created = hub.upsert(device, result.session); textDispatch.moved(p.key, created.id);
         return { key: created.id };
       }
+      if (p.trackOrigin && (result?.turn?.id || result?.prompt_id))
+        return {origin:result.turn?.id || result.prompt_id};
       return null;
     }
     case 'stop': {

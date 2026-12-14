@@ -1,3 +1,5 @@
+import { DecodeClock } from './decode-clock';
+import { codexNative, type NativeRequest } from './session-native';
 import { projectPath, projectFolders } from './project-folders';
 import { replayCodexEvents } from './codex-history';
 import { remoteTool } from './remote-tools';
@@ -97,6 +99,7 @@ export function codexItem(item: any): Item {
 export function codexModels(rows: any[]): ModelOption[] {
   return (Array.isArray(rows) ? rows : []).filter(m => m && !m.hidden && (m.model || m.id)).map(m => {
     const efforts: string[] = (Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : []).map((e: any) => typeof e === 'string' ? e : e?.reasoningEffort).filter((e: unknown): e is string => typeof e === 'string' && !!e);
+    if (!efforts.length && typeof m.defaultReasoningEffort === 'string' && m.defaultReasoningEffort) efforts.push(m.defaultReasoningEffort);
     return { id: m.model || m.id, ...(m.isDefault === true && { isDefault: true }), name: m.displayName || m.model || m.id, ...(efforts.length ? { efforts, ...(efforts.includes(m.defaultReasoningEffort) ? { defaultEffort: m.defaultReasoningEffort } : {}) } : {}), thinking: efforts.length ? 'always' as const : 'none' as const };
   });
 }
@@ -205,7 +208,7 @@ export class CodexClient {
   private threadModels = new Map<string, string>();
   /** Settings `thread/start` reported, shown until the thread has a rollout to resume. */
   /** Open watchers by thread, so overrides that took effect with `turn/start` show up (Codex sends no notification for them). */
-  private settingsWatchers = new Map<string, (settings: { model?: string; effort?: string; permission?: string }) => void>();
+  private settingsWatchers = new Map<string, (settings: { model?: string; effort?: string; permission?: string; plan_mode?: boolean }) => void>();
   private startedSettings = new Map<string, { model?: string; effort?: string; permission?: string }>();
   private activeTurns = new Map<string, string>();
   private subscriptions?: Map<string, CodexSubscriptions>;
@@ -757,13 +760,13 @@ export class CodexClient {
     if (options?.permission === codexFullAccess) { extra.approvalPolicy = 'never'; extra.sandboxPolicy = { type: 'dangerFullAccess' }; }
     else if (options?.permission) extra.approvalPolicy = options.permission;
     if (options?.plan != null || options?.mode) {
-      const models = await stream.rpc('model/list', {}), model = options.model || this.threadModels.get(this.threadKey(device, threadId)) || models.data?.find((m: any) => m.isDefault)?.model || models.data?.[0]?.model;
+      const models = await this.listModels(stream), model = options.model || this.threadModels.get(this.threadKey(device, threadId)) || models.find(m => m.isDefault)?.id || models[0]?.id;
       if (!model) throw new Error('无法确定计划模式使用的模型');
-      const listed = models.data?.find((m: any) => m.model === model);
-      extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: options?.effort || listed?.defaultReasoningEffort || 'medium', developer_instructions: null } };
+      const listed = models.find(m => m.id === model);
+      extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: options?.effort || listed?.defaultEffort || 'medium', developer_instructions: null } };
     }
     const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(this.threadKey(device, threadId)); if (options?.model) this.threadModels.set(this.threadKey(device, threadId), options.model);
-    if (options?.model || options?.effort || options?.permission) this.settingsWatchers.get(this.threadKey(device, threadId))?.({ model: options.model, effort: options.effort, permission: options.permission });
+    if (options && (options.model || options.effort || options.permission || extra.collaborationMode)) this.settingsWatchers.get(this.threadKey(device, threadId))?.({ model: options.model, effort: options.effort, permission: options.permission, ...(extra.collaborationMode && {plan_mode: extra.collaborationMode.mode === 'plan'}) });
     return result;
   }
   async quota(device: string) {
@@ -878,16 +881,45 @@ export class CodexClient {
     if (meta.sizeBytes > 8 * 1024 * 1024) throw Error('文件超过 8 MB 预览上限');
     return checkedArtifact(await stream.rpc('fs/readFile', { path }));
   }
+  canQueue(device:string,session:string) {
+    return this.holdsThread(session,device);
+  }
+  async watchFiles(device:string,cwd:string,path:string,watchId:string,changed:()=>void,disconnected:()=>void) {
+    const {stream,meta}=await this.workspacePath(device,cwd,path);
+    if (meta.isDirectory) throw Error('只能监听项目文件');
+    const off=stream.subscribe(m=>{
+      if (m.method==='fs/changed' && m.params?.watchId===watchId && m.params.changedPaths?.includes(path)) changed();
+    });
+    const closed=stream.subscribeClose(disconnected);
+    try { await this.optional(device,'fs/watch',{path,watchId},10000,stream); }
+    catch (e) { off();closed();throw e; }
+    return async ()=>{
+      off();closed();
+      if (!stream.isClosed) await stream.rpc('fs/unwatch',{watchId},5000);
+    };
+  }
+  async native(device: string, session: string, cwd: string, action: NativeRequest) {
+    if(action.op==='accountTotals') {
+      return codexUsageSplit(await this.optional(device,'account/usage/read',{threadId:session},6000),session);
+    }
+    if (action.op === 'enqueue' && this.subscriptions && !this.holdsThread(session,device))
+      throw Error('当前 Codex 任务由其他窗口运行，无法加入此队列');
+    return codexNative((method, params) => this.optional(device, method, params), session, cwd, action);
+  }
   async capabilities(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
     const stream = await this.stream(device);
     if (this.subscriptions) {
-      // The DSH composer needs only the model catalog. Skills, collaboration
-      // modes and goals belong to the standalone client's controls.
+      // Keep discovery off the history and first-send path. The DSH controls
+      // and skill catalog request the full snapshot on demand.
       return { ...this.attachmentCapabilities, skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
         plan: false, goal: false, workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
+    return this.controls(device, session, cwd);
+  }
+  async controls(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
+    const stream = await this.stream(device);
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), this.listModels(stream), stream.rpc('thread/goal/get', { threadId: session })]);
-    return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], ...this.attachmentCapabilities, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
+    return { goalControl: goal.status === 'fulfilled', permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], ...this.attachmentCapabilities, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? models.value : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
@@ -1109,6 +1141,7 @@ export class CodexClient {
         stopReading?.(); unsubscribe?.(); unclose?.();
         for (const [id, request] of this.approvals) if (request.device === device && threadOf(request.params) === session) this.approvals.delete(id);
         unclose = stream.subscribeClose(error => { if (!stopped) { stopReading?.(); onStatus(error.message); unsubscribe?.(); schedule(error); } });
+        const clock=new DecodeClock();
         const queued: any[] = []; let loading = !!session;
         const handle = (message: any) => {
           if (stopped) return;
@@ -1137,12 +1170,14 @@ export class CodexClient {
           if (loading) { queued.push(message); return; }
           const base = { session_id: session, agent_id: 'main' };
           const notice = (id: string, name: string, text: string, detail = '', turn = p.turnId || latestTurn) => { if (turn) onFrame({ ...base, type: 'item.started', turn_id: turn, item: codexNotice(id, name, text, detail) }); };
-          if (method === 'turn/plan/updated') onFrame({ ...base, type: 'plan', entries: p.plan || [], explanation: p.explanation });
+          if (method === 'thread/queue/changed') onFrame({ ...base, type: 'queue.changed' });
+          if (method === 'turn/plan/updated') onFrame({ ...base, type: 'plan', turn_id: p.turnId, entries: p.plan || [], explanation: p.explanation });
           if (method === 'thread/goal/updated') onFrame({ ...base, type: 'goal', goal: p.goal });
           if (method === 'thread/goal/cleared') onFrame({ ...base, type: 'goal', goal: null });
-          if (method === 'thread/tokenUsage/updated') onFrame({ ...base, type: 'usage', usage: p.tokenUsage });
+          const sample=clock.observe(method,p,Date.now());
+          if (method === 'thread/tokenUsage/updated') onFrame({ ...base, type: 'usage', usage: p.tokenUsage, turn_id:p.turnId, ...(sample && {sample}) });
           if (method === 'turn/diff/updated' && p.turnId) onFrame({ ...base, type: 'turn.diff', turn_id: p.turnId, diff: typeof p.diff === 'string' ? p.diff : '' });
-          if (method === 'thread/settings/updated' && p.threadSettings) { const t = p.threadSettings; if (typeof t.model === 'string') this.threadModels.set(key, t.model); onFrame({ ...base, type: 'model', ...(typeof t.model === 'string' ? { model: t.model } : {}), ...(typeof t.effort === 'string' ? { effort: t.effort } : {}), ...(codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) ? { permission: codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) } : {}) }); }
+          if (method === 'thread/settings/updated' && p.threadSettings) { const t = p.threadSettings; if (typeof t.model === 'string') this.threadModels.set(key, t.model); onFrame({ ...base, type: 'model', ...(t.collaborationMode?.mode && { plan_mode: t.collaborationMode.mode === 'plan' }), ...(typeof t.model === 'string' ? { model: t.model } : {}), ...(typeof t.effort === 'string' ? { effort: t.effort } : {}), ...(codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) ? { permission: codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) } : {}) }); }
           if (method === 'model/rerouted') { onFrame({ ...base, type: 'model', model: p.toModel }); notice('reroute:' + p.turnId, '模型切换', `${p.fromModel} → ${p.toModel}`, p.reason === 'highRiskCyberActivity' ? '因安全策略改用其他模型' : String(p.reason || '')); }
           if (method === 'item/commandExecution/terminalInteraction' && p.itemId) onFrame({ ...base, type:'item.updated',
             turn_id:p.turnId, item_id:p.itemId, set:{ process_id:p.processId, terminal_interaction:true } });
@@ -1205,7 +1240,7 @@ export class CodexClient {
           const model = settings?.model || latest?.model || this.threadModels.get(key);
           if (typeof model === 'string' && model) {
             this.threadModels.set(key, model);
-            reportSettings({ model, effort: settings?.effort || settings?.reasoningEffort ||
+            reportSettings({ model, ...(settings?.collaborationMode?.mode && {plan_mode:settings.collaborationMode.mode === 'plan'}), effort: settings?.effort || settings?.reasoningEffort ||
               (latest?.model === model ? latest.reasoningEffort : undefined) });
           }
           const turns: Turn[] = page.data.slice().reverse().map(codexTurn);

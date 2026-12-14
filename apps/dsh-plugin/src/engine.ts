@@ -45,6 +45,8 @@ function features(key: string) {
     provider: row.provider,
     online: device.status === 'online',
     readOnly: caps?.readOnly,
+    nativeWriter: row.provider==='kimi' || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
+    nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
     rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && entry.client.revert && !caps?.readOnly &&
       (entry.client.canRevert?.(entry.device, entry.session) ?? caps?.rollback)),
     models,
@@ -67,6 +69,7 @@ function features(key: string) {
 }
 // Only explicit desktop operations are accepted by the engine. All lookups
 // stay within the selected device, including multi-account Codex routing.
+const fileWatches = new Map<string,{key:string; stop:()=>Promise<void>}>();
 const archiveUpdates = new Map<string, number>();
 async function studio(p: any): Promise<any> {
   const { action, key } = p;
@@ -187,6 +190,36 @@ async function studio(p: any): Promise<any> {
     }
   }
   if (device.access !== 'ready') throw Error('设备未配对');
+  if (action==='watchFile' || action==='unwatchFile') {
+    const watch=fileWatches.get(p.id);
+    if (action==='unwatchFile') {
+      if (watch?.key===key) {fileWatches.delete(p.id);await watch?.stop();}
+      return null;
+    }
+    const client=clients[row.provider];
+    if (device.status!=='online' || !client.watchFiles || watch || fileWatches.size>=128 ||
+        !row.cwd || row.cwd==='/' || !p.path?.startsWith(row.cwd.replace(/\/$/,'')+'/') || /(^|\/)\.\.(\/|$)/.test(p.path))
+      throw Error('该项目无法监听此文件');
+    const signal=(closed:boolean)=>emit('dshFile',{id:p.id,closed});
+    const stop=await client.watchFiles(device.remoteId,row.cwd,p.path,p.id,()=>signal(false),()=>signal(true));
+    fileWatches.set(p.id,{key,stop});
+    return null;
+  }
+  if (action === 'native') {
+    if (device.status !== 'online') throw Error('设备离线');
+    const client = clients[row.provider];
+    if (!client.native) throw Error('该设备未提供原生会话接口');
+    const request = p.request;
+    if (request.op === 'enqueue' && row.provider === 'kimi') {
+      if (!request.id || !request.text?.trim()) throw Error('排队消息无效');
+      const result = await client.send(device.remoteId,row.remoteId,request.text,request.id);
+      hub.userSent(key,Date.now());
+      return result;
+    }
+    const result = await client.native(device.remoteId, row.remoteId, row.cwd, request);
+    if (request.op === 'enqueue') hub.userSent(key,Date.now());
+    return result;
+  }
   if (action === 'directory') {
     const client = clients[row.provider] as any;
     if (device.status !== 'online' || !client.directory) throw Error('设备离线或未提供文件目录');
@@ -255,6 +288,12 @@ async function studio(p: any): Promise<any> {
       cursor,
       running: e.conversation.turns.at(-1)?.status === 'running',
       plan: e.conversation.plan,
+      plans: e.conversation.plans,
+      planTurn: e.conversation.planTurn,
+      childPlans: e.conversation.childPlans,
+      latest: e.conversation.turns.at(-1)?.turn_id,
+      outcome: e.conversation.turns.at(-1)?.outcome,
+      turnNumbers: e.conversation.turns.map(t=>t.turn_number).filter(Number.isInteger).reverse(),
       goal: e.conversation.goal,
     };
   }
@@ -262,8 +301,15 @@ async function studio(p: any): Promise<any> {
     return (clients[row.provider] as any).parentHistory(device.remoteId, row.remoteId, p.cursor);
   if (action === 'capabilities') {
     const entry = await pool.ready(open(key));
+    const caps = await pool.controls(entry);
     return {
-      ...entry.capabilities,
+      ...caps,
+      turnNumbers:entry.conversation.turns.map(t=>t.turn_number).filter(Number.isSafeInteger).reverse(),
+      latest:entry.conversation.turns.at(-1)?.turn_id,
+      proposal:entry.conversation.turns.at(-1)?.items.find(i=>i.type==='plan' && i.status==='ended' && i.text)?.item_id,
+      planMode:entry.conversation.planMode,
+      swarmMode:entry.conversation.swarm,
+      towerMode:entry.conversation.tower,
       actions: (await command('deviceOptions', { id: device.id })).actions,
       deviceId: row.deviceId,
       cwd: row.cwd,
@@ -274,7 +320,7 @@ async function studio(p: any): Promise<any> {
   }
   if (action === 'goal') {
     const e = await pool.ready(open(key));
-    if (!e.client.goal || !e.capabilities.goal) throw Error('当前 Agent 不支持持续目标');
+    if (!e.client.goal || !(await pool.controls(e)).goal) throw Error('当前 Agent 不支持持续目标');
     return e.client.goal(e.device, e.session, p.objective || undefined);
   }
   if (action === 'handoffPreview' || action === 'mcpStatus') return command(action, { key });
@@ -362,6 +408,9 @@ async function dispatch(method: string, params: any) {
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
+    if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
+      params.options.goal || params.options.skillName || params.options.permission || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
+      await pool.controls(entry);
     if (method === 'send' && params.options && !params.options.skillName) {
       const name = /^\/([\w.:-]+)(?:\s|$)/.exec(params.text || '')?.[1];
       if (name && (await pool.ready(entry)).capabilities.skills.some((s) => s.name === name))
@@ -555,6 +604,10 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
       if (stopping || !commands.has(method) || method === 'shutdown') throw Error('不支持的操作');
       const p = structuredClone(params);
       try {
+        if (method==='studio' && p.action==='recordedUsage') {
+          const row=hub.session(p.key);
+          return hub.device(row.deviceId).access==='ready' ? env.usage.session(row) : [];
+        }
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
         if (method === 'phoneState') return env.phoneInfo();
@@ -570,6 +623,8 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
       try {
         for (const watch of watches.values()) watch.close();
         watches.clear();
+        await Promise.allSettled(Array.from(fileWatches.values(),w=>w.stop()));
+        fileWatches.clear();
         await command('shutdown', {});
       } finally {
         env.close();
