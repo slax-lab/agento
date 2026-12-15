@@ -6,6 +6,7 @@ import {
   closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, readVisual, visualDocument,
 } from '../src/visual-document.mjs';
 import { visualizeMarkdown } from '../src/visualize.mjs';
+import { PreviewCache } from '../src/visual-cache.mjs';
 
 const sid = 'agent-connect-fork';
 const row = { id: 'branch', cwd: '/work', provider: 'codex', deviceId: 'device', title: 'Fork' };
@@ -91,6 +92,85 @@ test('remote previews read only through the owning workspace, including offline 
   const html = visualDocument('<script>init()</script>', 'body{}');
   assert.ok(html.indexOf("default-src 'none'") < html.indexOf('init()'));
   assert.match(html, /frame-src 'none'/);
+});
+
+function previews() {
+  const saved = new Map<string, any>();
+  const store = {
+    async read(key: string) { return structuredClone(saved.get(key)); },
+    async write(key: string, value: any) {
+      if (value) saved.set(key, structuredClone(value));
+      else saved.delete(key);
+    },
+    close() {},
+  };
+  const source = { html: '<h1>original</h1>', count: 0, error: '' };
+  const files = { async readBytes() {
+    source.count++;
+    if (source.error) throw Error(source.error);
+    return { ok: true, value: { offset: 0, eof: true, data: new TextEncoder().encode(source.html) } };
+  } };
+  const open = () => new PreviewCache(files, store);
+  const read = (cache: PreviewCache, force = false, session = sid, signal = new AbortController().signal) =>
+    cache.read(session, '/work/first-question.html', force, signal);
+  return { open, read, source };
+}
+
+test('HTML and opt-in widget state survive remount and restart, isolated by session and file contents', async () => {
+  const { open, read, source } = previews();
+  const cache = open();
+  const a = new AbortController();
+  const one = read(cache, false, sid, a.signal), two = read(cache);
+  a.abort();
+  const [{ doc }, other] = await Promise.all([one, two]);
+  assert.equal(doc, other.doc);
+  const state = JSON.stringify({ privateContent: { entry: 'hub' } });
+  cache.save(doc, state);
+  assert.equal((await read(cache)).doc.state, state);
+  cache.close();
+  const restored = open();
+  assert.equal((await read(restored)).doc.state, state);
+  assert.equal(source.count, 1);
+  assert.equal((await read(restored, false, sid + '-other')).doc.state, null);
+  assert.equal((await read(restored, true)).doc.state, state);
+  source.html = '<h1>new version</h1>';
+  const changed = await read(restored, true);
+  assert.equal(changed.doc.html, source.html);
+  assert.equal(changed.doc.state, null);
+  assert.equal(source.count, 4);
+  restored.close();
+});
+
+test('offline previews keep their last copy, an access denial never falls back to cached HTML', async () => {
+  const { open, read, source } = previews();
+  const cache = open();
+  await read(cache);
+  source.error = '设备离线';
+  assert.equal((await read(cache, true)).offline, true);
+  source.error = 'permission denied';
+  await assert.rejects(read(cache, true), /permission denied/);
+  await assert.rejects(read(cache), /permission denied/);
+  cache.close();
+});
+
+test('widget state comes only from its frame and cannot inject script markup into another preview', async () => {
+  const { open, read } = previews();
+  const cache = open();
+  const { doc } = await read(cache);
+  const frame = { contentWindow: {} };
+  const send = (source: object, state: string) =>
+    handleVisualMessage(null, frame, { source, data: { type: 'ac-visual-state', state } }, (s: string) => cache.save(doc, s));
+  send({}, '{}');
+  send(frame.contentWindow, 'invalid');
+  send(frame.contentWindow, JSON.stringify('x'.repeat(33000)));
+  assert.equal(doc.state, null);
+  const state = JSON.stringify({ privateContent: '</script><script>attack()</script>' });
+  send(frame.contentWindow, state);
+  assert.equal(doc.state, state);
+  const html = visualDocument(doc.html, '', doc.state);
+  assert.equal(html.match(/<script>/g)?.length, 1);
+  assert.match(html, /setWidgetState/);
+  cache.close();
 });
 
 function visualFixture() {

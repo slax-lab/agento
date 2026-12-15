@@ -211,7 +211,8 @@ export class RelayWorkspace {
       if (frame.type === 'session') return this.hub.observeSession(d.id, frame);
       if (frame.session_id !== s.remoteId) return;
       this.hub.observeLiveMessage(key, frame);
-      if (frame.type === 'item.started' || frame.type === 'turn.started') this.hub.observePrompt(key, frame);
+      if (frame.type === 'item.started' || frame.type === 'turn.started' || frame.type === 'turns' || frame.type === 'turn.ended')
+        this.hub.observePrompt(key, frame);
       if (frame.type === 'turn.ended' || frame.type === 'read_state') this.hub.observeReading(key, frame);
       r.conversation = reduceFrame(r.conversation, frame);
       if (frame.type === 'turns') {

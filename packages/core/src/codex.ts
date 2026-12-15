@@ -34,7 +34,10 @@ function pendingFlag(status:any) {
   return status?.activeFlags?.includes('waitingOnUserInput') ? 'question' : status?.activeFlags?.includes('waitingOnApproval') ? 'approval' : undefined;
 }
 export function codexSession(thread: any): Session {
-  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), ...(pendingFlag(thread.status) && { pending_interaction:pendingFlag(thread.status) }), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
+  // thread/list recency survives missed device notifications. updatedAt also
+  // advances on replies and metadata writes and is used for reconciliation.
+  const recency = unixTime(thread.recencyAt);
+  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), ...(recency && { user_message_at: recency }), ...(pendingFlag(thread.status) && { pending_interaction:pendingFlag(thread.status) }), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
 // Legacy approvals (execCommandApproval, applyPatchApproval) name the thread `conversationId`.
 const threadOf = (p: any): string | undefined => p?.threadId ?? p?.conversationId;
@@ -45,7 +48,8 @@ export function codexItem(item: any): Item {
     const images = embeddedImages(item);
     const text = (item.content || []).filter((c: any) => !(images.length && c.type === 'image')).map((c: any) =>
       c.text || (/image/i.test(c.type) ? '[图片]' : /audio/i.test(c.type) ? '[音频]' : c.name || '')).join('\n');
-    return { ...base, type: 'user_message', text, ...(images.length && { images }) };
+    return { ...base, type: 'user_message', text, ...(images.length && { images }),
+      ...(item.startedAtMs > 0 && Number.isSafeInteger(item.startedAtMs) && { created_at: item.startedAtMs }) };
   }
   if (item.type === 'agentMessage' && item.questions?.length) {
     return { ...base, type: 'assistant_message', text: item.text || '', phase: item.phase, delivery: item.delivery, questions: item.questions };
@@ -1148,8 +1152,18 @@ export class CodexClient {
           const p = message.params || {}, method = message.method;
           // Device-wide notifications can identify a user send without
           // loading, resuming or claiming the thread.
-          if (!session && method === 'item/started' && p.threadId && p.item?.type === 'userMessage')
-            onFrame({ type: 'item.started', session_id: p.threadId, turn_id: p.turnId, item: { type: 'user_message', item_id: p.item.id } });
+          if (!session && p.threadId && p.item?.type === 'userMessage' &&
+              (method === 'item/started' || (method === 'item/completed' && p.item.startedAtMs > 0)))
+            onFrame({ type: 'item.started', session_id: p.threadId, turn_id: p.turnId, item: {
+              type: 'user_message', item_id: p.item.id, created_at: p.item.startedAtMs,
+            } });
+          if (!session && p.threadId && (method === 'turn/started' || method === 'turn/completed')) {
+            const user = p.turn?.items?.findLast((item: any) => item.type === 'userMessage');
+            if (user && (user.startedAtMs > 0 || p.turn.startedAt > 0))
+              onFrame({ type: 'item.started', session_id: p.threadId, turn_id: p.turn.id, item: {
+                type: 'user_message', item_id: user.id, created_at: user.startedAtMs || p.turn.startedAt,
+              } });
+          }
           if (!session && method === 'thread/status/changed' && p.threadId && p.status)
             onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status)});
           if (method === 'thread/started' && p.thread && !subagent(p.thread) && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });

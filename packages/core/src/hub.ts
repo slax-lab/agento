@@ -247,15 +247,21 @@ export class AgentHub {
     if (!this.accounts.get(device.provider)?.authorized) { device.error = '需要完成设备验证与配对'; this.emit(); return; }
     this.loadingDevices.add(id); device.loading = true; device.error = undefined; this.emit();
     try {
-      // A receipt or completion can arrive on the live socket while the list is in flight.
-      const versions = new Map([...this.sessions].filter(([,s]) => s.deviceId === id).map(([key,s]) => [key,s.readVersion]));
+      // A rename or read receipt can land while this list request is in flight.
+      const versions = new Map([...this.sessions].filter(([,s]) => s.deviceId === id));
       const page = await this.adapters[device.provider]!.sessions(device.remoteId, cursor);
       if (generation !== this.generations.get(device.provider) || this.devices.get(id) !== device || device.access !== 'ready' || !this.listable(id)) return;
       for (const session of page.items) {
         const key = identity(device.provider, device.remoteId, session.id);
         const current = this.sessions.get(key);
-        const newer = current && versions.get(key) !== current.readVersion;
-        this.upsert(device, newer ? { ...session, unread: current.unread, manualUnread: current.manualUnread } : session, false);
+        const before = versions.get(key);
+        const newer = current && before?.readVersion !== current.readVersion;
+        const renamed = current && before && before.title !== current.title;
+        this.upsert(device, newer || renamed ? {
+          ...session,
+          ...(newer && { unread: current.unread, manualUnread: current.manualUnread }),
+          ...(renamed && { title: current.title }),
+        } : session, false);
       }
       if (!cursor) {
         const codex = device.provider === 'codex' || device.provider === 'codex-local';
@@ -315,15 +321,41 @@ export class AgentHub {
     const changed = (finished && session.unread === undefined) || value.unread !== previous?.unread
       || value.manualUnread !== previous?.manualUnread;
     value.readVersion = changed ? (previous?.readVersion ?? 0) + 1 : previous?.readVersion;
-    value.userMessageAt = previous?.userMessageAt || previous?.updatedAt || value.updatedAt;
+    const prior = previous?.userMessageAt || previous?.updatedAt;
+    // Kimi's unselected device socket sends session.updated, not turn items.
+    // A new last_prompt identifies the send. The following idle event can
+    // carry a newer updated_at with the same prompt and must not promote it.
+    const changedPrompt = device.provider === 'kimi' && previous && value.preview &&
+      value.preview !== previous.preview && (previous.preview || value.isRunning) &&
+      Date.parse(value.updatedAt) >= Date.parse(previous.updatedAt);
+    const sent = Date.parse(session.user_message_at ?? (changedPrompt ? value.updatedAt : ''));
+    value.userMessageAt = Number.isFinite(sent) && (!prior || sent > Date.parse(prior))
+      ? new Date(sent).toISOString() : prior || value.updatedAt;
     if (previous && (Object.keys(value) as (keyof HubSession)[]).every(key => value[key] === previous[key])) return previous;
     this.sessions.set(id, value); if (emit) this.emit(); return value;
   }
   // A device and multiple chat readers may receive the same event. Remember
-  // identities only, never the text. History snapshots are not live sends.
+  // identities only, never the text. A reconnect can recover a missed prompt
+  // from a dated turn. Never use the receipt time of a reply or replay.
   private seenPrompts = new Set<string>();
   observePrompt(id: string, frame: Frame) {
-    if (frame.history_replay || !this.sessions.has(id)) return;
+    if (!this.sessions.has(id) || (frame.agent_id && frame.agent_id !== 'main')) return;
+    if (frame.type === 'turns' || frame.type === 'turn.ended') {
+      const turns = frame.type === 'turns' ? frame.turns : [frame.turn];
+      for (let index = (turns?.length ?? 0) - 1; index >= 0; index--) {
+        const t = turns[index];
+        if (!t || t.kind === 'system') continue;
+        const user = t.items?.findLast((i: Item) => i.type === 'user_message' &&
+          (!i.origin || ['user', 'skill', 'plugin_command'].includes(i.origin.kind)));
+        if (!user) continue;
+        const raw = user.created_at ?? user.started_at ?? t.started_at;
+        const at = typeof raw === 'number' ? (raw < 1e12 ? raw * 1000 : raw) : Date.parse(raw);
+        if (Number.isFinite(at) && at <= Date.now()) this.userSent(id, at);
+        return;
+      }
+      return;
+    }
+    if (frame.history_replay) return;
     const turn = frame.type === 'turn.started' ? frame.turn : undefined;
     const item: Item | undefined = frame.type === 'item.started' ? frame.item
       : turn?.items?.find((i: Item) => i.type === 'user_message');
@@ -374,6 +406,13 @@ export class AgentHub {
     else this.upsert(device, session);
   }
   remove(id: string) { if (this.sessions.delete(id)) this.emit(); }
+  setTitle(id: string, title: string) {
+    const row = this.session(id);
+    if (row.title !== title) {
+      this.sessions.set(id, { ...row, title });
+      this.emit();
+    }
+  }
   // Hosts only announce new conversations, never deletions, so the first page
   // of each listing reconciles them. A row missing from a complete list has
   // been deleted or archived on the host. For providers whose list is sorted

@@ -15,9 +15,13 @@ export async function readVisual(files, sid, path, signal) {
   return new TextDecoder('utf-8', { fatal: true }).decode(data);
 }
 
-// The sandbox may resize or dismiss its own preview. It has no file or host APIs.
-export function handleVisualMessage(dialog, frame, event) {
+// The sandbox may resize, dismiss or save state for its own preview only.
+export function handleVisualMessage(dialog, frame, event, saveState) {
   if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+  if (event.data?.type === 'ac-visual-state') {
+    saveState?.(event.data.state);
+    return;
+  }
   if (event.data?.type === 'ac-visual-dismiss') {
     closeVisual(dialog);
     return;
@@ -53,12 +57,23 @@ export function onBackdrop(event) {
   return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
-export function visualDocument(html, style) {
+export function visualDocument(html, style, state = null) {
+  // The state is untrusted JSON. Never allow a literal closing script tag.
+  const saved = JSON.stringify(state ?? 'null').replaceAll('<', '\\u003c');
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-src 'none'";
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>${style}</style>
 <script>
+window.openai = {
+  widgetState: JSON.parse(${saved}),
+  async setWidgetState(value) {
+    const state = JSON.stringify(value);
+    if (!state || state.length > 32768) return;
+    this.widgetState = value;
+    parent.postMessage({type:'ac-visual-state',state},'*');
+  }
+};
 addEventListener('keydown',event=>{
   if(event.isTrusted && event.key==='Escape' && !event.isComposing && !event.repeat)
     parent.postMessage({type:'ac-visual-dismiss'},'*');

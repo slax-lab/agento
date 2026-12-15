@@ -11,7 +11,7 @@ import { type AgentCapabilities, type SendOptions, type DeviceOptions, type Sess
 type FileUpload = { name: string; data: string; boundary: string; mime: string };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
-export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
+export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };

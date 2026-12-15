@@ -145,7 +145,8 @@ const pool = new ConversationPool((entry, frame) => {
       if (records.length) emit('usageRecords', { records });
     }
   }
-  if (frame?.type === 'item.started' || frame?.type === 'turn.started') hub.observePrompt(entry.key, frame);
+  if (frame?.type === 'item.started' || frame?.type === 'turn.started' || frame?.type === 'turns' || frame?.type === 'turn.ended')
+    hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
   if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
@@ -184,7 +185,7 @@ const relay = new RelayHost({
 });
 const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), rows => { emit('quotas', { rows }); relayWorkspace.broadcast('quotas', { rows }); });
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
-  if ((frame.type === 'item.started' || frame.type === 'turn.started') && frame.session_id)
+  if ((frame.type === 'item.started' || frame.type === 'turn.started' || frame.type === 'turn.ended') && frame.session_id)
     hub.observePrompt(JSON.stringify([device.provider, device.remoteId, frame.session_id]), frame);
   if (frame.session_id && (!frame.agent_id || frame.agent_id === 'main')) {
     const key = JSON.stringify([device.provider, device.remoteId, frame.session_id]);
@@ -585,7 +586,7 @@ async function command(method: string, p: any) {
       const direct = branchProvider && (action === 'fork' || action === 'rename');
       if (!client.sessionAction || (!direct && !(deviceOptionCache.get(d.id) || await deviceOptions(d.id)).actions.includes(action)))
         throw new Error('该 Agent 未提供此操作');
-      let value = p.value;
+      let value = action === 'rename' ? required(p.value, 'title', 200).trim() : p.value;
       if (row.isRunning && action !== 'rename') {
         if (action !== 'fork' || !client.lastCompletedTurn) throw new Error('请先停止当前任务，再管理此会话');
         // Sidebar forks may have no open reader. Do not resume the source or
@@ -602,8 +603,11 @@ async function command(method: string, p: any) {
           updated_at: result.updated_at || new Date().toISOString() });
       }
       if (action === 'archive' || action === 'delete') { pool.close(row.id); hub.remove(row.id); void platformCall('conversationCacheRemove', { keys: [row.id] }).catch(() => {}); }
+      else if (action === 'rename') {
+        hub.setTitle(row.id, value);
+        desktopSnapshots.flush();
+      }
       else if (result) return hub.upsert(d, result);
-      else if (action === 'rename') hub.upsert(d, { id: row.remoteId, title: required(p.value, 'title', 200), cwd: row.cwd, updated_at: row.updatedAt, unread: row.unread });
       return null;
     }
     case 'createWorkspace': {

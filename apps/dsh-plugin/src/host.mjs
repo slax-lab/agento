@@ -218,7 +218,7 @@ export class SessionSource {
   // Prompts sent while the remote turn runs wait here, shown through DSH's
   // inbox projection, and go out one per turn once the Agent is idle.
   queues = new Map();
-  inboxSeqs = new Map();
+  projectionSeqs = new Map();
   projectionListeners = new Set();
   reading = new AgentReading(this);
   threads = new Map();
@@ -278,10 +278,42 @@ export class SessionSource {
   publishProjection(id,changes) {
     if (!changes.length) return;
     const cursor = this.threads.get(id)?.history.cursor ?? 0;
-    const seq = Math.max((this.inboxSeqs.get(id) ?? -1) + 1, cursor + 1);
-    this.inboxSeqs.set(id, seq);
+    const seq = Math.max((this.projectionSeqs.get(id) ?? -1) + 1, cursor + 1);
+    this.projectionSeqs.set(id, seq);
     const frame = { type: 'projection', sessionId: id, seq, changes };
     for (const fn of this.projectionListeners) fn(frame);
+    return seq;
+  }
+  async rename(id, value) {
+    const entry = this.rows.get(id);
+    const title = value?.trim();
+    try {
+      if (!entry) throw Error('会话已移除或已归档');
+      if (!title || title.length > 200) throw Error('请输入 1 至 200 个字符的会话名称');
+      const prior = this.projectionSeqs.get(id);
+      await this.call('sessionAction', { key: entry.row.id, action: 'rename', value: title });
+      const current = this.rows.get(id);
+      if (!current) throw Error('会话列表已变化，请刷新');
+      // An open DSH session ignores cached titles and equal sequence numbers.
+      // The title changes independently of the transcript's event cursor.
+      const { projections } = current.summary;
+      const applied = this.projectionSeqs.get(id);
+      if (applied !== undefined && applied !== prior && projections.values.title === title)
+        return { title, seq: applied };
+      if (projections.values.title !== title) {
+        current.row = { ...current.row, title };
+        current.summary = { ...current.summary, projections: {
+          ...projections, values: { ...projections.values, title },
+        } };
+        this.ctx.emit('api-session/added', current.summary);
+      }
+      return { title, seq: this.publishProjection(id, [{ key: 'title', val: title }]) };
+    } catch (error) {
+      const reason = error?.message || '设备未响应，请检查连接后重试';
+      throw Object.assign(Error('重命名失败：' + reason), {
+        name: 'RemoteError', isDSHRemoteError: true, code: 'gateway/bad-request', details: {},
+      });
+    }
   }
   enqueue(id, request) {
     let queue = this.queues.get(id);
@@ -523,6 +555,8 @@ export class SessionSource {
       if (!old) this.rowIds.set(row.id, id);
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       const previous = old?.summary;
+      if (previous && previous.projections.values.title !== title)
+        this.publishProjection(id, [{ key: 'title', val: title }]);
       // Bootstrap from the provider once. Subsequent provider activity can
       // change every second without the user having sent anything.
       const updatedAt = Math.max(previous?.updatedAt ?? stamp(row.userMessageAt || row.updatedAt),
@@ -577,9 +611,9 @@ export class SessionSource {
         changed = true;
         this.reading.update(id);
         this.rowIds.delete(this.rows.get(id).row.id);
-        this.inboxSeqs.delete(id);
         if (!this.archives.pending.has(id) && !this.archives.rows.has(id)) changes.set(id, this.rows.get(id).summary);
         this.release(id);
+        this.projectionSeqs.delete(id);
         this.insightCache.delete(id);
         this.controls.delete(id);
         this.selections.delete(id);
@@ -680,6 +714,8 @@ export class SessionSource {
     const thread = this.threads.get(id);
     if (!thread) return;
     this.threads.delete(id);
+    if (!this.disposed && thread.history.cursor >= 0)
+      this.projectionSeqs.set(id, Math.max(this.projectionSeqs.get(id) ?? -1, thread.history.cursor));
     // The overview may retain a bounded set of observations, never transcripts
     // or a live reader. Session removal and host shutdown discard them.
     const { conversation, contextSamples } = thread.history;
@@ -1018,12 +1054,7 @@ export function apply(ctx) {
       return original({ workspaceId: workspace.workspaceId, ...(request.agentPreset && { agentPreset: request.agentPreset }) }, ...args);
     },
     fork: routed((r) => source.fork(r.sessionId, { atSeq: r.atSeq })),
-    rename: routed(async (r) => {
-      const row = source.rows.get(r.sessionId)?.row;
-      if (!row) return unsupported();
-      await source.call('sessionAction', { key: row.id, action: 'rename', value: r.title });
-      return { title: r.title, seq: Math.max(0, source.threads.get(r.sessionId)?.history.cursor ?? 0) };
-    }),
+    rename: routed(r => source.rename(r.sessionId, r.title)),
     updateQueue: routed((r) => source.updateQueue(r)),
     control: (original, signal) => {
       source.warm();

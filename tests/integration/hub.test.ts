@@ -2,10 +2,87 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentHub, type HubAdapter, type HubSnapshot } from '@agento/core/hub';
 import type { Session } from '@agento/core/kimi';
+import { codexSession } from '@agento/core/codex';
 const session = (id: string, updated: string): Session => ({ id, title: id, updated_at: updated });
 function adapter(overrides: Partial<HubAdapter> = {}): HubAdapter {
   return { restore: async () => true, authorized: true, devices: async () => ({ devices: [{ device_id: 'same-device', alias: 'Mac', status: 'online', pairing: 'paired' }] }), sessions: async () => ({ items: [session('same-session', '2026-11-27T01:00:00Z')], has_more: false }), ...overrides };
 }
+test('Codex listing recency repairs missed sends without following a later completion or regressing after reconnect', async () => {
+  const t = 1780000000;
+  const thread = (id: string, recencyAt: number | null, updatedAt: number) =>
+    codexSession({ id, updatedAt, recencyAt, status: { type: 'idle' } });
+  const hub = new AgentHub({ codex: adapter({ sessions: async () => ({
+    items: [thread('old', t, t + 600), thread('new', t + 30, t + 40)], has_more: false,
+  }) }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  const d = hub.snapshot().devices[0];
+  const top = () => hub.snapshot().sessions[0].remoteId;
+  assert.equal(top(), 'new');
+  const sent = hub.upsert(d, thread('old', t + 90, t + 601));
+  assert.equal(top(), 'old');
+  hub.upsert(d, thread('new', t + 30, t + 999));
+  hub.upsert(d, thread('new', null, t + 1000));
+  assert.equal(top(), 'old');
+  hub.userSent(sent.id, (t + 90) * 1000 + 791);
+  await hub.refresh();
+  assert.equal(hub.session(sent.id).userMessageAt, new Date((t + 90) * 1000 + 791).toISOString());
+});
+
+test('Kimi device-only session events promote a new prompt once and catch up on changed listings', async () => {
+  const row = { ...session('first', '2026-11-27T10:00:00Z'), last_prompt: 'old' };
+  const hub = new AgentHub({ kimi: adapter({ sessions: async () => ({ items: [row], has_more: false }) }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  const device = hub.snapshot().devices[0];
+  const second = hub.upsert(device, session('second', '2026-11-27T11:00:00Z'));
+  const changed = { ...row, updated_at: '2026-11-27T12:00:00Z', last_prompt: 'from another device', activity: 'turn' };
+  const event = (s: Session) => hub.observeSession(device.id, { type: 'session', change: 'updated', session: s });
+  event(changed);
+  const first = hub.snapshot().sessions[0];
+  assert.equal(first.remoteId, 'first');
+  hub.userSent(second.id, Date.parse('2026-11-27T12:00:01Z'));
+  event({ ...changed, updated_at: '2026-11-27T12:00:02Z' });
+  event({ ...changed, activity: 'idle', updated_at: '2026-11-27T12:00:03Z' });
+  assert.equal(hub.snapshot().sessions[0].id, second.id);
+  assert.equal(hub.session(first.id).userMessageAt, first.userMessageAt);
+  row.updated_at = '2026-11-27T12:01:00Z';
+  row.last_prompt = 'sent while disconnected';
+  await hub.loadDevice(device.id);
+  assert.equal(hub.session(first.id).userMessageAt, '2026-11-27T12:01:00.000Z');
+});
+
+test('a dated user message in a recovered turn advances order, replay time and assistant output never do', async () => {
+  const hub = new AgentHub({ kimi: adapter() }, () => {});
+  await hub.restore(); await hub.refresh();
+  const id = hub.snapshot().sessions[0].id;
+  const at = '2026-11-29T01:00:00.000Z';
+  const user = { type: 'user_message', item_id: 'u', created_at: at };
+  const reply = { type: 'assistant_message', created_at: '2026-11-30T01:00:00Z' };
+  hub.observePrompt(id, { type: 'turns', history_replay: true, turns: [{ items: [user, reply] }] });
+  const current = hub.session(id);
+  assert.equal(current.userMessageAt, at);
+  hub.observePrompt(id, { type: 'turn.ended', turn: { items: [user, reply] } });
+  hub.observePrompt(id, { type: 'turns', turns: [{ items: [reply], started_at: reply.created_at }] });
+  hub.observePrompt(id, { type: 'turn.ended', turn: { items: [{ ...user, created_at: undefined }] } });
+  hub.observePrompt(id, { type: 'turns', agent_id: 'child', turns: [{ items: [{ ...user, created_at: reply.created_at }] }] });
+  assert.equal(hub.session(id), current);
+});
+
+test('rename preserves activity, preview and order through a stale concurrent listing', async () => {
+  let release!: () => void;
+  let wait = false;
+  const hub = new AgentHub({ codex: adapter({ sessions: async () => {
+    if (wait) await new Promise<void>(resolve => { release = resolve; });
+    return { items: [{ ...session('test', '2026-10-15T01:20:00Z'), activity: 'turn', last_prompt: 'hello' }], has_more: false };
+  } }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  const row = hub.snapshot().sessions[0];
+  wait = true;
+  const listing = hub.loadDevice(row.deviceId);
+  hub.setTitle(row.id, '新标题');
+  release(); await listing;
+  assert.deepEqual(hub.session(row.id), { ...row, title: '新标题' });
+});
+
 test('transient discovery does not erase a verified Codex row, explicit unpairing still removes it', async()=>{
   const device={device_id:'host',alias:'Mac',status:'online',pairing:'paired' as const};
   let n=0, reads=0;

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import frameStyles from './visual-frame.css';
-import { closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, readVisual, visualDocument } from './visual-document.mjs';
+import { closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, visualDocument } from './visual-document.mjs';
+import { PreviewCache } from './visual-cache.mjs';
 
 function IconButton({ label, path, onClick, action }) {
   return (
@@ -23,7 +24,7 @@ function previewError(error) {
   return message || '读取文件失败';
 }
 
-function Preview({ sid, path, files, sidebar, wide }) {
+function Preview({ sid, path, cache, sidebar, wide }) {
   const panel = useRef(null), frame = useRef(null);
   const backdropPress = useRef(false);
   const [visible, show] = useState(() => !window.IntersectionObserver);
@@ -45,22 +46,23 @@ function Preview({ sid, path, files, sidebar, wide }) {
     if (!visible) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let url;
-    readVisual(files, sid, path, signal).then(html => {
+    let url, preview;
+    cache.read(sid, path, revision > 0, signal).then(({ doc, offline }) => {
       if (signal.aborted) return;
-      url = URL.createObjectURL(new Blob([visualDocument(html, frameStyles)], { type: 'text/html' }));
-      setState({ url });
+      preview = doc;
+      url = URL.createObjectURL(new Blob([visualDocument(doc.html, frameStyles, doc.state)], { type: 'text/html' }));
+      setState({ url, offline });
     }).catch(error => {
       if (!signal.aborted) setState({ error: previewError(error) });
     });
-    const receive = event => handleVisualMessage(panel.current, frame.current, event);
+    const receive = event => handleVisualMessage(panel.current, frame.current, event, value => cache.save(preview, value));
     window.addEventListener('message', receive);
     return () => {
       controller.abort();
       window.removeEventListener('message', receive);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [sid, path, visible, revision, files]);
+  }, [sid, path, visible, revision, cache]);
 
   function reload() {
     setState({});
@@ -82,6 +84,7 @@ function Preview({ sid, path, files, sidebar, wide }) {
         }}>
         <div className="ac-visual-bar">
           <span title={path}>{name}</span>
+          {state.offline && <small>离线缓存</small>}
           <IconButton label="重新加载预览" path="M20 6v5h-5M20 11a8 8 0 1 0-1.8 6" onClick={reload} />
           {sidebar?.openResource && <IconButton label="在侧栏打开文件" path="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm9 0v16"
             onClick={() => { dismiss(); sidebar.openResource(previewAddress(sid, path)); }} />}
@@ -99,19 +102,20 @@ function Preview({ sid, path, files, sidebar, wide }) {
   );
 }
 
-function VisualFence({ code, meta, streaming, children, sid, files, sidebar }) {
+function VisualFence({ code, meta, streaming, children, sid, cache, sidebar }) {
   if (!sid?.startsWith('agent-connect-') || !/^\/(?!\/)[^\0\r\n\\]+\.html?$/i.test(code)) return children;
   if (streaming) return <div className="ac-visual-status">正在生成预览…</div>;
-  return <Preview key={sid + ':' + code} sid={sid} path={code} files={files} sidebar={sidebar} wide={meta === 'wide'} />;
+  return <Preview key={sid + ':' + code} sid={sid} path={code} cache={cache} sidebar={sidebar} wide={meta === 'wide'} />;
 }
 
 export function registerVisuals(ctx) {
-  const files = ctx.remote.workspaceFiles, sidebar = ctx.sidebarRight;
+  const cache = new PreviewCache(ctx.remote.workspaceFiles), sidebar = ctx.sidebarRight;
+  ctx.effect(() => () => cache.close());
   ctx.slots.inject('conversation.chat.markdown.fence', () =>
     ctx.slots.register({
       name: 'conversation.chat.markdown.fence',
       key: 'agent-connect-visualize',
       id: 'dsh-agent-connect/visualize',
-      inject: sid => ({ sid, files, sidebar }),
+      inject: sid => ({ sid, cache, sidebar }),
     }, VisualFence));
 }

@@ -908,6 +908,27 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   assert.equal(callLog.length, 1);
 });
 
+test('renaming an open session advances only the title projection even when the transcript has not moved', async () => {
+  const source = new SessionSource({ emit() {} }), id = sessionId(row.id);
+  source.updateIndex(snapshot);
+  source.threads.set(id, { history: { cursor: 2 ** 40 + 9 } });
+  const changes: any[] = [];
+  source.projectionListeners.add((frame: any) => changes.push(frame));
+  source.call = async () => null;
+  const first = await source.rename(id, ' First ');
+  assert.ok(first.seq! > 2 ** 40 + 9);
+  assert.equal(first.title, 'First');
+  source.call = async () => source.updateIndex({ ...snapshot, sessions: [{ ...row, title: 'Second' }] });
+  const second = await source.rename(id, 'Second');
+  assert.ok(second.seq! > first.seq!);
+  assert.deepEqual(changes.map(f => f.changes[0]), [{ key: 'title', val: 'First' }, { key: 'title', val: 'Second' }]);
+  assert.equal(source.rows.get(id).summary.updatedAt, Date.parse(row.updatedAt));
+  source.call = async () => { throw Error('设备离线'); };
+  await assert.rejects(source.rename(id, 'Third'), { isDSHRemoteError: true, message: '重命名失败：设备离线' });
+  assert.equal(source.rows.get(id).summary.projections.values.title, 'Second');
+  assert.equal(changes.length, 2);
+});
+
 test('DSH only promotes new user messages in DSH’s native workspace feed', async () => {
   const start = Date.now() - 8000;
   const a = sessionId(row.id), b = sessionId('kimi-2');
