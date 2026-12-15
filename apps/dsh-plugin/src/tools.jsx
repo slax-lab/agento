@@ -1,7 +1,11 @@
 import { registerActivity } from './agent-activity.jsx';
 import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives';
+import { phase, groupActivity } from './agent-activity.mjs';
+import {
+  Button, SegmentedControl, IconCheckCircleFillRegular, IconAgentsOutlineRegular,
+  IconChevronRightOutlineRegular, IconRefreshOutlineRegular, IconTerminalOutlineRegular, StateDot,
+} from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
 import { maxMembers } from './task-group.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
@@ -286,6 +290,60 @@ function Output({ sid, id }) {
     </>
   );
 }
+const phaseLabels = {
+  running: '进行中',
+  attention: '待处理',
+  done: '已完成',
+  failed: '失败',
+  waiting: '等待中',
+  canceled: '已取消',
+  inactive: '空闲',
+};
+
+function PlanSteps({ entries }) {
+  if (!entries?.length) return null;
+  return (
+    <ol className="ac-work-steps">
+      {entries.map((step, index) => {
+        const status = phase(step.status);
+        return (
+          <li key={index} data-phase={status}>
+            <span role="img" aria-label={phaseLabels[status]} title={phaseLabels[status]}>
+              {status === 'done' ? (
+                <IconCheckCircleFillRegular size={15} />
+              ) : status === 'running' ? (
+                <StateDot state="ongoing" size={15} />
+              ) : (
+                <span className="ac-step-mark">
+                  {['attention', 'failed'].includes(status) ? '!' : status === 'canceled' ? '×' : ''}
+                </span>
+              )}
+            </span>
+            {step.step || step.content || step.title}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function WorkItem({ Icon, title, description, status, children }) {
+  const [open, setOpen] = useState(false);
+  const state = phase(status);
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <Icon size={16} />
+        <span className="ac-work-name">{title}</span>
+        <span data-phase={state}>{labels[status] || phaseLabels[state]}</span>
+        <IconChevronRightOutlineRegular size={14} />
+        {description && <span className="ac-work-caption">{description}</span>}
+      </summary>
+      {open && <div className="ac-work-body">{children}</div>}
+    </details>
+  );
+}
+
 function Activity({ sid, run, quote }) {
   const [child, setChild] = useState(''),
     [watch, setWatch] = useState(''),
@@ -311,75 +369,143 @@ function Activity({ sid, run, quote }) {
         <Transcript {...{ sid, run, child, quote }} />
       </>
     );
-  return (
+  const plan = d?.plan ?? d?.plans?.[d.planTurn]?.entries ?? [];
+  const explanation = d?.plans?.[d.planTurn]?.explanation;
+  const { agents, tasks } = groupActivity(d?.children || [], d?.jobs || []);
+  const jobControls = (j, actions) => (
     <>
-      <Title name="子 Agent 与后台任务" query={query} />
-      {d?.goal && (
-        <article>
-          目标<div className="ac-prose">{d.goal.objective || info(d.goal)}</div>
-        </article>
-      )}
-      {d?.plans?.[d.planTurn]?.explanation && <div className="ac-prose">{d.plans[d.planTurn].explanation}</div>}
-      {!!d?.plan?.length && (
-        <strong>任务计划 · {d.plan.filter(p => p.status === 'completed').length}/{d.plan.length}</strong>
-      )}
-      {d?.plan?.map((p, i) => (
-        <div key={i}>
-          {text(p.status)} · {p.step || p.content || p.title}
-        </div>
-      ))}
-      {!!d?.children.length && <strong>子 Agent · {d.children.length}</strong>}
-      {d?.children.map((a) => (
-        <article key={a.id}>
-          <div className="ac-bar">
-            <strong>{a.path || (a.index != null ? '成员 ' + a.index : a.id.slice(-10))}</strong>
-            <small>{text(a.status)}</small>
-          </div>
-          <small>{[a.model, a.effort, a.role].filter(Boolean).join(' · ')}</small>
-          <div className="ac-prose">{a.prompt}</div>
-          {d.childPlans?.[a.id]?.entries?.map((s,i)=><div key={i}>{text(s.status)} · {s.step}</div>)}
-          {a.message && <div className="ac-prose">{info(a.message)}</div>}
-          <div className="ac-bar">
-            <button onClick={() => setChild(a.id)}>查看记录</button>
-            {a.message && <button onClick={() => quote(info(a.message))}>引用结果</button>}
-          </div>
-        </article>
-      ))}
-      <strong>任务 · {d?.jobs.length || 0}</strong>
-      {d?.note && <small>{d.note}</small>}
-      {d?.jobs.map((j) => (
-        <article key={j.id}>
-          <div className="ac-bar">
-            <strong>{j.kind === 'terminal' ? '终端' : j.kind === 'subagent' ? '子 Agent' : j.kind}</strong>
-            <small>
-              {j.background ? '后台 · ' : ''}
-              {text(j.status)} {j.cpu != null && ' · CPU ' + Number(j.cpu).toFixed(1) + '%'}
-            </small>
-          </div>
-          <code>{j.command || j.task}</code>
-          <small>{j.cwd}</small>
-          {!!j.message && <div className="ac-prose">{info(j.message)}</div>}
-          {j.active && (
-            <div className="ac-bar">
-              {!j.process && (
-                <button onClick={() => setWatch(watch === j.id ? '' : j.id)}>
-                  {watch === j.id ? '收起' : '查看输出'}
-                </button>
-              )}
-              {!j.process && !j.background && (
-                <button onClick={() => control(j, 'background')}>转入后台</button>
-              )}
-              <Confirm label="停止" onConfirm={() => control(j, 'stop')} />
-            </div>
-          )}
-          {j.active && watch === j.id && <Output sid={sid} id={j.id} />}
-        </article>
-      ))}
-      <div className="ac-bar">
-        {cursor && <button onClick={() => setCursor()}>首页</button>}
-        {d?.cursor && <button onClick={() => setCursor(d.cursor)}>下一页</button>}
+      <div className="ac-work-actions">
+        {actions}
+        {j?.active && (
+          <>
+            {!j.process && (
+              <button onClick={() => setWatch(watch === j.id ? '' : j.id)}>
+                {watch === j.id ? '收起输出' : '查看输出'}
+              </button>
+            )}
+            {!j.process && !j.background && (
+              <button onClick={() => control(j, 'background')}>转入后台</button>
+            )}
+            <Confirm label="停止" onConfirm={() => control(j, 'stop')} />
+          </>
+        )}
       </div>
+      {j?.active && watch === j.id && <Output sid={sid} id={j.id} />}
     </>
+  );
+  return (
+    <div className="ac-work">
+      <button
+        className="ac-work-refresh"
+        title="刷新"
+        aria-label="刷新任务"
+        disabled={query.busy}
+        onClick={() => query.load()}
+      >
+        <IconRefreshOutlineRegular size={16} />
+      </button>
+      <Status {...query} />
+      {d?.goal && (
+        <section>
+          <h3>目标</h3>
+          <div className="ac-prose">{d.goal.objective || info(d.goal)}</div>
+        </section>
+      )}
+      {(!!plan.length || explanation) && (
+        <section>
+          <h3>
+            任务计划{' '}
+            {!!plan.length && (
+              <span>
+                {plan.filter((p) => phase(p.status) === 'done').length}/{plan.length}
+              </span>
+            )}
+          </h3>
+          {explanation && <div className="ac-prose">{explanation}</div>}
+          <PlanSteps entries={plan} />
+        </section>
+      )}
+      {!!agents.length && (
+        <section>
+          <h3>
+            子 Agent <span>{agents.length}</span>
+          </h3>
+          {agents.map(({ child: a, jobs }, i) => {
+            const name = a.path || a.role || '成员 ' + (a.index ?? i + 1);
+            const entries = d.childPlans?.[a.id]?.entries;
+            const step = entries?.find((s) => phase(s.status) === 'running');
+            const meta = [a.role !== name && a.role, a.model, a.effort].filter(Boolean).join(' · ');
+            return (
+              <WorkItem
+                key={a.id}
+                Icon={IconAgentsOutlineRegular}
+                title={name}
+                status={a.status}
+                description={step?.step || a.prompt}
+              >
+                {meta && <small>{meta}</small>}
+                {a.prompt && <div className="ac-prose">{a.prompt}</div>}
+                <PlanSteps entries={entries} />
+                {a.message && <div className="ac-prose">{info(a.message)}</div>}
+                {jobControls(
+                  jobs.length === 1 ? jobs[0] : null,
+                  <>
+                    <button onClick={() => setChild(a.id)}>查看记录</button>
+                    {a.message && <button onClick={() => quote(info(a.message))}>引用结果</button>}
+                  </>,
+                )}
+                {jobs.map((j) => (
+                  <div key={j.id}>
+                    {(jobs.length > 1 || (j.command && j.command !== a.prompt)) && (
+                      <code>
+                        {j.command || j.task} · {text(j.status)}
+                      </code>
+                    )}
+                    {j.message && j.message !== a.message && (
+                      <div className="ac-prose">{info(j.message)}</div>
+                    )}
+                    {jobs.length > 1 && j.active && jobControls(j)}
+                  </div>
+                ))}
+              </WorkItem>
+            );
+          })}
+        </section>
+      )}
+      {(!!tasks.length || d?.note) && (
+        <section>
+          <h3>后台任务 {!!tasks.length && <span>{tasks.length}</span>}</h3>
+          {d.note && <small>{d.note}</small>}
+          {tasks.map((j) => (
+            <WorkItem
+              key={j.id}
+              Icon={IconTerminalOutlineRegular}
+              title={j.kind === 'terminal' ? '终端' : j.kind === 'subagent' ? '子 Agent' : j.kind || '任务'}
+              description={j.command || j.task}
+              status={j.status}
+            >
+              <code>{j.command || j.task}</code>
+              <small>
+                {[j.cwd, j.background && '后台', j.cpu != null && 'CPU ' + Number(j.cpu).toFixed(1) + '%']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </small>
+              {j.message && <div className="ac-prose">{info(j.message)}</div>}
+              {j.active && jobControls(j)}
+            </WorkItem>
+          ))}
+        </section>
+      )}
+      {d && !d.goal && !plan.length && !explanation && !agents.length && !tasks.length && !d.note && (
+        <div className="ac-work-empty">暂无计划或后台任务</div>
+      )}
+      {(cursor || d?.cursor) && (
+        <div className="ac-work-actions">
+          {cursor && <button onClick={() => setCursor()}>首页</button>}
+          {d?.cursor && <button onClick={() => setCursor(d.cursor)}>下一页</button>}
+        </div>
+      )}
+    </div>
   );
 }
 function Destination({ devices, value, choose }) {
@@ -774,7 +900,7 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
 
 const tabs = [
   ['ac-tasks', '任务调度'],
-  ['ac-activity', '子 Agent 与后台任务'],
+  ['ac-activity', '执行进度'],
   ['ac-history', '记录与引用'],
   ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],

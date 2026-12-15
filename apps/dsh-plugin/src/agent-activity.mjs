@@ -2,7 +2,7 @@ import { activity } from '@agento/core/activity';
 
 // Only provider-owned states. Never infer a running child or a plan from
 // free-form output, and don't expose task payloads in sidebar summaries.
-function phase(value) {
+export function phase(value) {
   switch (value) {
     case 'running': case 'working': case 'inProgress': case 'in_progress': case 'active': case 'started':
       return 'running';
@@ -60,4 +60,23 @@ export function currentActivity(value) {
   const tasks = value?.rows.filter(active) || [];
   const agents = tasks.filter(row => row.id.startsWith('agent/')).length;
   return { current, done, total: plan.length, agents, jobs: tasks.length - agents };
+}
+
+// Kimi reports both the child and its backing job. Keep every job control
+// reachable on the child, including multiple runs and incomplete snapshots.
+export function groupActivity(children, jobs) {
+  const agents = new Map(children.map(child => [child.id, { child, jobs: [] }]));
+  const tasks = [];
+  for (const job of jobs) {
+    const parent = job.child && agents.get(job.child);
+    if (parent) parent.jobs.push(job);
+    else tasks.push(job);
+  }
+  const byActivity = (a, b) => Number(b) - Number(a);
+  const ongoing = row => row.active || active({ status: phase(row.status) });
+  const busy = agent => ongoing(agent.child) || agent.jobs.some(ongoing);
+  return {
+    agents: [...agents.values()].sort((a, b) => byActivity(busy(a), busy(b))),
+    tasks: tasks.sort((a, b) => byActivity(ongoing(a), ongoing(b))),
+  };
 }

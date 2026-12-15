@@ -13,6 +13,7 @@ import { questionsFor } from './controls';
 import { RewindAction } from './rewind.jsx';
 import { watchCatalog, reconnect } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
+import activityStyles from './activity.css';
 import balanceStyles from './balance.css';
 import insightStyles from './insights.css';
 import { registerInsights } from './insights.jsx';
@@ -174,7 +175,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles + balanceStyles + insightStyles + visualStyles;
+    style.textContent = desktopStyles + activityStyles + balanceStyles + insightStyles + visualStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });

@@ -297,7 +297,7 @@
 .ac-tools textarea { resize:vertical }
 .ac-tools fieldset:disabled button, .ac-tools button:disabled { opacity:.5; cursor:default }
 .ac-tools :is(button,summary,select) { cursor:pointer }
-.ac-tools button:hover:not(:disabled), .ac-tools button[aria-pressed=true], .ac-tools .ac-answers button[aria-pressed=true] {
+.ac-tools button:hover:not(:disabled), .ac-tools button[aria-pressed=true] {
   background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent); color:var(--dsw-alias-state-business-primary)
 }
 .ac-tools .ac-primary { background:var(--dsw-alias-label-primary); color:var(--dsw-alias-settings-card-fill); border-radius:20px }
@@ -308,27 +308,6 @@
 .ac-tools details > summary { padding:8px 0 }
 .ac-days { display:flex; align-items:end; gap:3px; height:84px }
 .ac-days i { background:var(--dsw-alias-state-business-primary); opacity:.75; flex:1; border-radius:3px 3px 0 0 }
-.ac-tools.ac-question {
-  box-sizing:border-box; width:calc(100% - 32px); max-width:714px; margin:4px auto 8px; padding:10px 14px;
-  max-height:38vh; overflow:auto; user-select:text; gap:7px;
-  border:1px solid var(--dsw-alias-settings-card-stroke); border-radius:16px;
-  background:var(--dsw-alias-settings-card-fill); font-size:13px;
-}
-.ac-question strong { font-weight:500; line-height:1.55 }
-.ac-question .ac-question-head { display:flex; align-items:center; gap:10px; min-width:0 }
-.ac-question .ac-question-head small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.ac-question .ac-question-head button { margin-left:auto; background:transparent; color:var(--dsw-alias-label-secondary); font-size:12px; padding:1px 4px; border:0; flex:none }
-.ac-question-short { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-.ac-question-files { display:flex; gap:4px; flex-wrap:wrap }
-.ac-question .ac-question-files button { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; padding:2px 8px }
-.ac-question .ac-bar button { display:flex; align-items:center; min-height:28px; padding:3px 9px; border:0; border-radius:14px }
-.ac-question .ac-bar button[aria-label="添加附件"] { background:transparent; padding:4px }
-.ac-question .ac-answers:empty {display:none}
-.ac-answers { display:grid; gap:4px }
-.ac-tools .ac-answers button { display:flex; gap:10px; align-items:baseline; text-align:left; background:transparent; border:0 }
-.ac-answers kbd { background:color-mix(in srgb,currentColor 7%,transparent); border-radius:5px; padding:1px 6px; font:inherit; font-size:12px }
-.ac-question .ac-bar { justify-content:flex-end }
-.ac-question .ac-bar input:not([type=checkbox]) { border:none; background:transparent }
 .ac-toolbar { order:-50; justify-content:flex-start }
 .ac-toolbar {
   display: inline-flex;
@@ -835,36 +814,4 @@
 }
 @keyframes ac-reconnecting { to { transform: rotate(1turn); } }
 
-.ac-activity-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px));
-  max-width: var(--dsh-composer-card-max-width, 100%);
-  margin-inline: auto;
-  padding: 2px 10px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-}
-.ac-activity-line button {
-  display: flex;
-  gap: 8px;
-  min-width: 0;
-  padding: 4px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.ac-activity-line button:hover { text-decoration: underline; }
-.ac-activity-line .ac-active-step { flex: 1; }
-.ac-activity-line span, .ac-activity-line button:not(.ac-active-step) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ac-activity-line span:first-child, .ac-pending { flex: none; }
-.ac-pending, .ac-activity-line > span { color: var(--dsw-alias-brand-primary, #5888d5); }
-.ac-pending { white-space: nowrap; font-size: 11px; }
+.ac-pending { flex: none; color: var(--dsw-alias-state-business-primary); white-space: nowrap; font-size: 11px; }

@@ -1,4 +1,11 @@
 import React, { useRef, useState } from 'react';
+import {
+  IconCheckOutlineRegular,
+  IconChevronDownOutlineRegular,
+  IconChevronUpOutlineRegular,
+  IconQuestionOutlineRegular,
+  IconEditOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives';
 import { questionsFor } from './controls';
 
 export default function Question({ pending }) {
@@ -7,6 +14,7 @@ export default function Question({ pending }) {
     [answers, setAnswers] = useState({});
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [writing, setWriting] = useState(null);
   const [collapsed, setCollapsed] = useState(false);
   const [files, setFiles] = useState([]);
   const picker = useRef(null);
@@ -17,12 +25,15 @@ export default function Question({ pending }) {
   if (!q) return <div role="alert">没有可显示的问题，请在原客户端查看。</div>;
   const value = answers[q.id] || { ids: [], text: '' };
   const update = (change) => setAnswers({ ...answers, [q.id]: { ...value, ...change } });
-  const select = (id) =>
+  const custom = asyncQuestion && q.options.length > 0;
+  const select = (id) => {
+    if (!q.multi) setWriting(null);
     update(
       q.multi
         ? { ids: value.ids.includes(id) ? value.ids.filter((i) => i !== id) : [...value.ids, id] }
         : { ids: [id], text: '' },
     );
+  };
   const last = index === questions.length - 1;
   const complete = !!(value.ids.length || value.text.trim() || (last && files.length));
   function pick(event) {
@@ -61,7 +72,8 @@ export default function Question({ pending }) {
   }
   return (
     <section
-      className="ac-question ac-tools"
+      className="ac-question"
+      data-collapsed={collapsed}
       aria-label="问题"
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || busy || collapsed) return;
@@ -73,42 +85,65 @@ export default function Question({ pending }) {
       }}
     >
       <div className="ac-question-head">
-        <small>
-          待回答 {questions.length > 1 && index + 1 + ' / ' + questions.length} {q.multi && '· 可多选'}
-        </small>
-        {origin && (
-          <small>
-            {origin.agent} · {origin.local ? '本机' : '远程 ' + origin.device}
-          </small>
+        <span className="ac-question-label">
+          <IconQuestionOutlineRegular size={16} />
+          待回答
+        </span>
+        {questions.length > 1 && (
+          <span>
+            {index + 1} / {questions.length}
+          </span>
+        )}
+        {collapsed ? (
+          <span className="ac-question-short">{q.title}</span>
+        ) : (
+          origin && (
+            <span className="ac-question-origin">
+              {origin.agent} · {origin.local ? '本机' : '远程 ' + origin.device}
+            </span>
+          )
         )}
         {asyncQuestion && (
-          <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-            {collapsed ? '展开' : '收起'}
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}
+            aria-label={collapsed ? '展开问题' : '收起问题'}
+            title={collapsed ? '展开问题' : '收起问题'}
+          >
+            {collapsed ? (
+              <IconChevronUpOutlineRegular size={16} />
+            ) : (
+              <IconChevronDownOutlineRegular size={16} />
+            )}
           </button>
         )}
       </div>
-      {collapsed ? (
-        <span className="ac-question-short">{q.title}</span>
-      ) : (
+      {!collapsed && (
         <>
-          <strong>{q.title}</strong>
-          {q.body && <div>{q.body}</div>}
-          <div className="ac-answers">
-            {q.options.map((o, i) => (
-              <button
-                type="button"
-                key={o.id}
-                disabled={busy}
-                aria-pressed={value.ids.includes(o.id)}
-                onClick={() => select(o.id)}
-              >
-                <kbd>{value.ids.includes(o.id) ? '✓' : i + 1}</kbd>
-                <span>
-                  {o.label}
-                  {o.description && <small>{o.description}</small>}
-                </span>
-              </button>
-            ))}
+          <div className="ac-question-body" key={q.id}>
+            <strong>{q.title}</strong>
+            {q.multi && <span className="ac-multi">可多选</span>}
+            {q.body && q.body !== q.title && <div className="ac-question-note">{q.body}</div>}
+            <div className="ac-answers">
+              {q.options.map((o, i) => (
+                <button
+                  type="button"
+                  key={o.id}
+                  disabled={busy}
+                  aria-pressed={value.ids.includes(o.id)}
+                  onClick={() => select(o.id)}
+                >
+                  <kbd aria-hidden="true">
+                    {value.ids.includes(o.id) ? <IconCheckOutlineRegular size={14} /> : i + 1}
+                  </kbd>
+                  <span>
+                    {o.label}
+                    {o.description && <small>{o.description}</small>}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
           {files.length > 0 && (
             <div className="ac-question-files">
@@ -125,7 +160,7 @@ export default function Question({ pending }) {
               ))}
             </div>
           )}
-          <div className="ac-bar">
+          <div className="ac-question-footer">
             {pending.upload && last && (
               <>
                 <input ref={picker} type="file" multiple hidden onChange={pick} />
@@ -150,34 +185,49 @@ export default function Question({ pending }) {
                 </button>
               </>
             )}
-            {q.other && (
-              <input
-                type={q.secret ? 'password' : 'text'}
-                disabled={busy}
-                autoComplete="off"
-                placeholder={q.placeholder}
-                aria-label="自行填写回复"
-                value={value.text}
-                onChange={(e) => update({ text: e.target.value, ...(!q.multi && { ids: [] }) })}
-                onKeyDown={(e) => {
-                  if (!e.nativeEvent.isComposing && e.key === 'Enter') {
-                    e.preventDefault();
-                    submit(false);
+            {q.other &&
+              (custom && writing !== q.id && !value.text ? (
+                <button type="button" disabled={busy} onClick={() => setWriting(q.id)}>
+                  <IconEditOutlineRegular size={15} />
+                  自定义回复
+                </button>
+              ) : (
+                <input
+                  autoFocus={custom && writing === q.id}
+                  type={q.secret ? 'password' : 'text'}
+                  disabled={busy}
+                  autoComplete="off"
+                  placeholder={
+                    q.placeholder === '或自行填写回复' && (custom || !q.options.length)
+                      ? '填写回复'
+                      : q.placeholder
                   }
-                }}
-              />
-            )}
-            {!!index && (
-              <button disabled={busy} onClick={() => setIndex(index - 1)}>
-                上一题
+                  aria-label="自行填写回复"
+                  value={value.text}
+                  onChange={(e) => update({ text: e.target.value, ...(!q.multi && { ids: [] }) })}
+                  onKeyDown={(e) => {
+                    if (custom && !e.nativeEvent.isComposing && e.key === 'Escape' && !value.text)
+                      setWriting(null);
+                    if (!e.nativeEvent.isComposing && e.key === 'Enter') {
+                      e.preventDefault();
+                      submit(false);
+                    }
+                  }}
+                />
+              ))}
+            <div className="ac-question-actions">
+              {!!index && (
+                <button disabled={busy} onClick={() => setIndex(index - 1)}>
+                  上一题
+                </button>
+              )}
+              <button disabled={busy} onClick={() => submit(true)}>
+                跳过
               </button>
-            )}
-            <button disabled={busy} onClick={() => submit(true)}>
-              跳过
-            </button>
-            <button className="ac-primary" disabled={busy || !complete} onClick={() => submit(false)}>
-              {busy ? '提交中…' : last ? '发送' : '下一题'}
-            </button>
+              <button className="ac-primary" disabled={busy || !complete} onClick={() => submit(false)}>
+                {busy ? '提交中…' : last ? '发送' : '下一题'}
+              </button>
+            </div>
           </div>
           {error && <div role="alert">{error}</div>}
         </>

@@ -168,3 +168,20 @@ test('session activities show native progress and deduplicate the Kimi agent and
   assert.equal(attentionOf({ byId:{a:{projectionValues:{agentConnectPending:'question'}}} },'a'),'question');
   assert.equal(attentionOf({ byId:{a:{projectionValues:{agentConnectPending:'question',agentConnectOrigin:{online:false}}}} },'a'), undefined);
 });
+
+test('activity details keep controls on each child and preserve orphan and terminal jobs', async () => {
+  const { groupActivity } = await import('../src/agent-activity.mjs');
+  const children = [{ id: 'old', status: 'completed' }, { id: 'child', status: 'running' }];
+  const jobs = [
+    { id: 'j1', child: 'child', active: true },
+    { id: 'j2', child: 'child', active: false },
+    { id: 'j3', child: 'missing' },
+    { id: 'j4', kind: 'terminal', active: true },
+  ];
+  const { agents, tasks } = groupActivity(children, jobs);
+  assert.deepEqual(agents, [
+    { child: children[1], jobs: jobs.slice(0, 2) },
+    { child: children[0], jobs: [] },
+  ]);
+  assert.deepEqual(tasks, [jobs[3], jobs[2]]);
+});
