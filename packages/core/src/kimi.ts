@@ -339,6 +339,11 @@ export class KimiClient {
   private refreshing?: Promise<void>;
   private authGeneration = 0;
   private gates = new HostGates();
+  private liveChats = new Map<Socket, string>();
+  hasLiveConnection(device: string) {
+    for (const id of this.liveChats.values()) if (id === device) return true;
+    return false;
+  }
   private handshakeRefreshAt = 0;
   constructor(private io: Runtime) {}
   resetConnections(device?: string) { this.gates.reset(device); }
@@ -759,17 +764,22 @@ export class KimiClient {
         if (refresh) unopened = 0;
         const ws = socket = this.io.socket(REMOTE.replace('https:', 'wss:') + this.path(device, '/api/v1/ws'), token);
         let lastFrame = Date.now(), lastSent = Date.now(), opened = false, closed = false, healthy = false; const born = Date.now();
+        // Device pings can continue even when the initial session snapshot
+        // never arrives. Give that subscription its own deadline.
+        let waitingSince: number | undefined;
         let subscribeId = '', subscribeRetries = 0, subscribeTimer: ReturnType<typeof setTimeout> | undefined;
         // The host pings every 10 s and drops clients that send nothing for 20 s;
         // a client that hears nothing for 25 s should reconnect. Answer pings and
         // send a pong at least every 10 s ourselves.
         const watchdog = setInterval(() => {
+          if (waitingSince !== undefined && Date.now() - waitingSince >= 30000) { drop(); return; }
           if (Date.now() - lastFrame > 25000) { this.io.trace?.('connection', { provider: 'kimi', device, phase: 'watchdog', silent: Date.now() - lastFrame }); drop(); return; }
           if (opened && Date.now() - lastSent >= 10000) transmit('{"type":"pong"}');
         }, 5000);
         const portKey = JSON.stringify([device,session]);
         const port = new KimiTaskPort(session || '', () => this.io.uuid(), data => transmit(data));
         const cleanup = () => {
+          this.liveChats.delete(ws);
           if (this.taskPorts.get(portKey) === port) this.taskPorts.delete(portKey);
           port.close(); clearInterval(watchdog); clearTimeout(subscribeTimer);
         };
@@ -793,7 +803,7 @@ export class KimiClient {
           children.add(id);
           transmit(JSON.stringify({ type: 'subscribe', session_id: session, agent_ids: [id], request_id: this.io.uuid() }));
         };
-        const subscribe = () => { if (!session || closed || stopped) return; subscribeId = this.io.uuid(); transmit(JSON.stringify({ type: 'subscribe', session_id: session, request_id: subscribeId })); };
+        const subscribe = () => { if (!session || closed || stopped) return; waitingSince = Date.now(); subscribeId = this.io.uuid(); transmit(JSON.stringify({ type: 'subscribe', session_id: session, request_id: subscribeId })); };
         // Proof the connection works, not just that it opened: a subscription
         // snapshot, or the first ping that arrives ~10 s after connecting.
         const proven = () => { if (healthy) return; healthy = true; attempts = 0; this.gates.success(device); };
@@ -820,6 +830,7 @@ export class KimiClient {
             if (!session || frame.request_id !== subscribeId) return;
             subscribeId = '';
             if (frame.code === 0) { emit({ type: 'profile.reset', session_id: session }); this.taskPorts.set(portKey,port); subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
+            waitingSince = undefined;
             const message = frame.msg || '订阅失败';
             // Permanent errors are reported once; others retry on this socket like the official client.
             if (permanentSubscribeCodes.has(frame.code)) { onStatus(frame.code === 40401 ? '会话不存在或已删除' : message); emit({ type: 'turns.failed', session_id: session, code: frame.code, msg: frame.code === 40401 ? '会话不存在或已删除' : message }); return; }
@@ -837,7 +848,12 @@ export class KimiClient {
             for (const task of frame.type === 'task.list' ? frame.tasks || [] : [frame])
               if (task.status !== 'ended') followChild(task.child_agent_id);
           }
-          if (frame.type === 'turns') { proven(); onStatus('已连接'); }
+          if (frame.type === 'turns') {
+            waitingSince = undefined;
+            if (session) this.liveChats.set(ws, device);
+            proven();
+            onStatus('已连接');
+          }
           emit(frame);
         };
         const emit = (frame: Frame) => { try { onFrame(frame); } catch { /* a consumer error must not drop the connection */ } };

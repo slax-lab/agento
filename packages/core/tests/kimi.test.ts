@@ -248,7 +248,10 @@ test('pings alone prove the device connection; plain frames do not reset host ba
   assert.ok(gates.check('host').wait > 0, 'an ordinary frame does not clear the shared backoff');
   sockets[0].message({ type: 'turns', turns: [], has_more: false, agent_id: 'main' });
   assert.equal(gates.check('host').wait, 0);
+  assert.equal(client.hasLiveConnection('host'), true);
+  assert.equal(client.hasLiveConnection('other'), false);
   stop();
+  assert.equal(client.hasLiveConnection('host'), false);
 });
 
 test('repeated handshake failures force one token refresh; refresh outages are retryable, not fatal', async () => {
@@ -412,4 +415,22 @@ test('a Kimi fs dispatcher alone does not grant diff or file listing', async () 
   assert.equal(caps.workspaceFiles, false);
   assert.equal(caps.workspaceDiff, false);
   await assert.rejects(client.workspaceDiff('host', '/repo', 'sess'), /没有提供工作区改动/);
+});
+
+test('Kimi reconnects when pings continue but the subscribed session snapshot never arrives', async t => {
+  const { client, sockets } = socketFixture();
+  await client.restore();
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() });
+  const states: string[] = [];
+  t.after(client.watch('host','chat',()=>{},s=>states.push(s)));
+  await tick();
+  const socket = sockets[0];
+  socket.open();
+  socket.message({ type:'response', request_id:socket.sent[0].request_id, code:0 });
+  for (let n = 0; n < 6; n++) {
+    socket.message({ type:'ping' });
+    t.mock.timers.tick(5000);
+  }
+  assert.equal(socket.closed, 1);
+  assert.ok(states.at(-1)?.includes('重连'));
 });

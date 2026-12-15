@@ -1169,7 +1169,7 @@ export class CodexClient {
               } });
           }
           if (!session && method === 'thread/status/changed' && p.threadId && p.status)
-            onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status)});
+            onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status), pendingKind:pendingFlag(p.status)});
           if (method === 'thread/started' && p.thread && !subagent(p.thread) && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });
           // Read revisions belong to the device stream, not just the selected
           // thread. Apply them even during bootstrap so a subsequent read

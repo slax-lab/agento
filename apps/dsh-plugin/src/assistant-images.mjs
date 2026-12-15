@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { toolImage } from './media-history.mjs';
 import { posix } from 'node:path';
-import { artifactPath, artifactLimit } from '@agento/core/artifacts';
+import { artifactPath, artifactLimit, codexDeliveryPath } from '@agento/core/artifacts';
 
 const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 const supported = new Set(['codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'claude']);
@@ -27,14 +27,33 @@ function destination(raw, cwd) {
 
 // Leave code, ordinary links and actual web images alone. Inline Markdown
 // destinations include angle-quoted paths, escapes and a balanced () pair.
-export function imageParts(text, cwd) {
-  if (!text.includes('![')) return;
-  const pattern = /^(?: {0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[\t ]*$|(?![\s\S]))|(`+)[^`\n]*?\2|\\.|!\[([^\]\n]{0,512})\]\(\s*(?:<([^<>\n]+)>|((?:\\.|[^\\()\s]|\([^()\n]*\))+))(?:[ \t]+["'][^"'\n]*["'])?\s*\)/gm;
+export function imageParts(text, cwd, onLink) {
+  if (!text.includes(onLink ? '[' : '![')) return;
+  const pattern = /^(?: {0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[\t ]*$|(?![\s\S]))|(`+)[^`\n]*?\2|\\.|!?\[([^\]\n]{0,512})\]\(\s*(?:<([^<>\n]+)>|((?:\\.|[^\\()\s]|\([^()\n]*\))+))(?:[ \t]+["'][^"'\n]*["'])?\s*\)/gm;
   const parts = [];
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match[3] === undefined) continue;
-    const target = destination(match[4] ?? match[5], cwd);
+    const raw = match[4] ?? match[5];
+    const inline = match[0].startsWith('!');
+    if (!inline && !onLink) continue;
+    // A normal link is only a receipt. Do not fetch it on history replay.
+    if (onLink && raw.startsWith('/')) {
+      try {
+        const path = decodeURIComponent(raw.split(/[?#]/, 1)[0].replace(/\\([() ])/g, '$1'));
+        if (codexDeliveryPath(path) && !path.startsWith(cwd + '/')) {
+          onLink(path);
+          if (inline) {
+            if (last < match.index) parts.push(textBlock(text.slice(last, match.index)));
+            parts.push(textBlock(match[0].slice(1)));
+            last = match.index + match[0].length;
+          }
+          continue;
+        }
+      } catch { /* malformed URL */ }
+    }
+    if (!inline) continue;
+    const target = destination(raw, cwd);
     if (target === undefined) continue;
     if (last < match.index) parts.push(textBlock(text.slice(last, match.index)));
     parts.push({ target, alt: match[3], link: match[0].slice(1) });
@@ -45,13 +64,14 @@ export function imageParts(text, cwd) {
   return parts;
 }
 
-function toolDestination(path, row) {
+function toolDestination(path, row, native) {
   if (typeof path !== 'string' || path.includes('\\') || /[\x00-\x1f]/.test(path)) return;
   const mediaType = mime[posix.extname(path).slice(1).toLowerCase()];
   if (typeof mediaType !== 'string') return;
   try {
     return { path: artifactPath(row.cwd, path), mediaType };
   } catch {
+    if (native && row.provider === 'codex' && codexDeliveryPath(path)) return { path, mediaType, delivered: true };
     if (row.provider.startsWith('codex') && row.remoteId && path.startsWith('/') &&
         path.includes('/' + row.remoteId + '/') && !path.split('/').includes('..'))
       return { path, mediaType, sessionImage: true };
@@ -60,7 +80,68 @@ function toolDestination(path, row) {
 
 export class AssistantImages {
   pending = new Map();
+  deliveries = new Map();
   constructor(source) { this.source = source; }
+
+  forget(id) { this.deliveries.delete(id); }
+
+  scope(id, row, create = false) {
+    const scope = this.deliveries.get(id);
+    if (scope && scope.key === row.id && scope.device === row.deviceId && scope.cwd === row.cwd) return scope;
+    if (!create || row.provider !== 'codex') return;
+    const next = { key: row.id, device: row.deviceId, cwd: row.cwd, paths: new Set(), images: new Map(), reads: new Map() };
+    this.deliveries.set(id, next);
+    return next;
+  }
+
+  grant(id, row, path) {
+    const { paths } = this.scope(id, row, true);
+    paths.add(path);
+    if (paths.size > 2048) paths.delete(paths.values().next().value);
+  }
+
+  allows(id, row, path) {
+    return row.provider === 'codex' && this.scope(id, row)?.paths.has(path);
+  }
+
+  async read(id, row, path) {
+    const scope = this.scope(id, row);
+    if (!scope?.paths.has(path)) throw Error('文件不属于当前对话');
+    if (!scope.reads.has(path)) {
+      const read = this.source.call('codexFile', { key: row.id, path }).finally(() => scope.reads.delete(path));
+      scope.reads.set(path, read);
+    }
+    const file = await scope.reads.get(path);
+    const now = this.source.rows.get(id)?.row;
+    if (!now || scope !== this.scope(id, now) || !this.allows(id, now, path) || file.path !== path || this.source.disposed)
+      throw Error('文件来源已变化，请刷新');
+    return file;
+  }
+
+  // Outside-project imageView results can take multiple remote metadata
+  // round trips. Let DSH request bytes on display, without delaying text.
+  placeholder(id, row, key, target) {
+    const { images } = this.scope(id, row);
+    const attachmentId = randomUUID();
+    images.set(attachmentId, { key, target });
+    if (images.size > 512) images.delete(images.keys().next().value);
+    return { type: 'image', attachment: {
+      attachmentId, name: posix.basename(target.path), mediaType: target.mediaType, bytes: 0, width: 0, height: 0,
+    } };
+  }
+
+  async attachment(id, attachmentId) {
+    const row = this.source.rows.get(id)?.row;
+    const scope = row && this.scope(id, row);
+    const task = scope?.images.get(attachmentId);
+    if (!task || !this.allows(id, row, task.target.path)) return;
+    const { key, target } = task;
+    if (!this.pending.has(key))
+      this.pending.set(key, this.load(id, row, key, target).finally(() => this.pending.delete(key)));
+    const block = await this.pending.get(key);
+    if (scope !== this.scope(id, row)) throw Error('图片来源已改变');
+    return block.attachment;
+  }
 
   async load(id, row, key, target) {
     const { source } = this;
@@ -79,6 +160,7 @@ export class AssistantImages {
     }
     const { path, mediaType } = target;
     const file = target.inline ? { path, dataBase64: target.inline }
+      : target.delivered ? await this.read(id, row, path)
       : await source.call('studio', { action: 'artifact', key: row.id, path, ...(target.sessionImage && { sessionImage: true }) });
     current();
     if (file.path !== path || !file.dataBase64 || file.dataBase64.length > Math.ceil(artifactLimit / 3) * 4)
@@ -110,7 +192,8 @@ export class AssistantImages {
           path: String(v.name || 'image-' + i), mediaType: v.mime, inline: v.data,
         }));
         if (!targets.length) {
-          const target = toolDestination(tool.path, row);
+          const target = toolDestination(tool.path, row, tool.native);
+          if (target?.delivered) this.grant(id, row, target.path);
           if (target) targets.push(target);
         }
         const parts = targets.map(target => ({ target, link: tool.path }));
@@ -119,9 +202,11 @@ export class AssistantImages {
       }
       if (event?.type !== 'assistant/message') continue;
       const message = event.data.message;
-      if (!message?.content?.some(b => b.type === 'text' && b.text?.includes('!['))) continue;
-      const parts = message.content.flatMap(b => b.type === 'text' ? imageParts(b.text, row.cwd) || [b] : [b]);
-      if (parts.some(part => part.link)) changes.push({ index, record, event, message, parts });
+      const onLink = row.provider === 'codex' && message?.source?.kind === 'model'
+        ? path => this.grant(id, row, path) : undefined;
+      if (!message?.content?.some(b => b.type === 'text' && b.text?.includes(onLink ? '[' : '!['))) continue;
+      const parts = message.content.flatMap(b => b.type === 'text' ? imageParts(b.text, row.cwd, onLink) || [b] : [b]);
+      if (parts.some((part, i) => part !== message.content[i])) changes.push({ index, record, event, message, parts });
     }
     if (!changes.length) return frame;
     return this.resolve(id, row, frame, records, changes);
@@ -138,6 +223,10 @@ export class AssistantImages {
         const key = 'assistant-' + createHash('sha256').update(JSON.stringify(
           tool ? [id, message.id, 'tool', i, target.path] : [id, message.id, target.path],
         )).digest('hex');
+        if (target.delivered) {
+          content[i] = this.placeholder(id, row, key, target);
+          continue;
+        }
         jobs.push(async () => {
           if (!this.pending.has(key)) {
             const task = this.load(id, row, key, target).finally(() => this.pending.delete(key));

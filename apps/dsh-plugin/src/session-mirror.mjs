@@ -1,3 +1,4 @@
+import { agentActivity } from './agent-activity.mjs';
 import { SessionStats } from './session-stats.mjs';
 import { goalView } from './goal-view.mjs';
 import { sessionId } from './history.mjs';
@@ -151,6 +152,17 @@ export class SessionMirror {
         patch?.turns?.some((t) => t.turn || t.head || t.items?.some((i) => i.debug)))
     ) {
       for (const [key, value] of Object.entries(this.stats.read(thread.history))) set(key, value);
+    }
+    // Keep DSH's session panel and the composer on the same snapshot.
+    // Text appends do not affect jobs, questions or plan steps.
+    if (data.features) this.pending = data.features.approvals?.[0]?.kind;
+    if (this.activityLive !== thread.live || data.features || patch?.reset || patch?.meta || patch?.order ||
+        patch?.turns?.some(t => t.turn || t.head || t.items?.length)) {
+      this.activityLive = thread.live;
+      const view = agentActivity(c, thread.live);
+      const pending = thread.live && this.pending;
+      if (pending || view.plan.length || view.rows.length || this.values.agentConnectActivity)
+        set('agentConnectActivity', { ...view, ...(pending && { pending }) });
     }
     if (c.plans || c.plan || c.childPlans || this.values.timeline) {
       // Text deltas never require a new tree.

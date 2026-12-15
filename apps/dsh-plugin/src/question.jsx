@@ -74,7 +74,7 @@ export default function Question({ pending }) {
     >
       <div className="ac-question-head">
         <small>
-          问题 {questions.length > 1 && index + 1 + ' / ' + questions.length} {q.multi && '· 可多选'}
+          待回答 {questions.length > 1 && index + 1 + ' / ' + questions.length} {q.multi && '· 可多选'}
         </small>
         {origin && (
           <small>

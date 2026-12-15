@@ -1454,3 +1454,37 @@ test('reconnecting blocks only a selected remote composer and respects another o
   assert.equal(blockComposer(blocks, 'one', reason), undefined);
   assert.equal(held.get('one'), foreign);
 });
+
+test('a features recheck clears a stale Kimi send guard but never overwrites a newer disconnect', async () => {
+  const routes = new Map<string, (req: Request) => Promise<Response>>();
+  const ctx = {
+    effect: (setup: () => unknown) => setup(),
+    connection: { fetch: { register: (r: any) => routes.set(r.path, r.fetch) } },
+  };
+  const thread = { live:false, linkRevision:0, watch:Promise.resolve(), mirror:{update(){}} };
+  let changes = 0, flushes = 0, race = false;
+  const source = {
+    start: async () => {}, selections: new Map(),
+    rows: new Map([['s',{row:{id:'kimi-chat'}}]]), threads:new Map([['s',thread]]),
+    acquire: () => ({ thread, done() {} }),
+    changed() { changes++; }, flushQueue() { flushes++; },
+    async call() {
+      if (race) thread.linkRevision++;
+      return { provider:'kimi', models:[], online:true, reconnecting:false, approvals:[] };
+    },
+  };
+  bindDesktop(ctx, source);
+  const check = async () => {
+    const response = await routes.get('/api/agent-connect/features')!(new Request('http://localhost/?sessionId=s'));
+    assert.equal((await response.json()).ok,true);
+  };
+  await check();
+  assert.equal(thread.live,true);
+  await check();
+  thread.live=false;
+  race=true;
+  await check();
+  assert.equal(thread.live,false);
+  assert.equal(changes,1);
+  assert.equal(flushes,1);
+});

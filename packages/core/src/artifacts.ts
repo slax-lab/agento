@@ -12,3 +12,12 @@ export function checkedArtifact(value: ArtifactFile): ArtifactFile {
   if (typeof value.dataBase64 !== 'string' || value.dataBase64.length > Math.ceil(artifactLimit / 3) * 4) throw new Error('工件超过 8 MB 预览上限');
   return value;
 }
+
+// A file can be delivered from outside the project. This only checks the
+// shape of a path. The host must also match the exact file to its session.
+export function codexDeliveryPath(path: unknown): path is string {
+  if (typeof path !== 'string' || path.length > 4096 || /[\\\x00-\x1f\x7f]/.test(path)) return false;
+  if (!/^\/(?:Users|home|Volumes|mnt|media|private\/tmp|private\/var\/folders|tmp)\/[^/]+\//.test(path)) return false;
+  if (!/\.(?:png|jpe?g|webp|gif|html?|zip|md|pdf|pptx|docx|xlsx|txt|csv)$/i.test(path)) return false;
+  return path.split('/').slice(1).every(part => part && !part.startsWith('.'));
+}

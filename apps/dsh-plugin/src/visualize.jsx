@@ -108,7 +108,39 @@ function VisualFence({ code, meta, streaming, children, sid, cache, sidebar }) {
   return <Preview key={sid + ':' + code} sid={sid} path={code} cache={cache} sidebar={sidebar} wide={meta === 'wide'} />;
 }
 
+function DownloadArchive({ sid, absolutePath, files, actions }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!sid?.startsWith('agent-connect-') || !/\.zip$/i.test(absolutePath)) return null;
+  async function download() {
+    setBusy(true);
+    setError('');
+    try {
+      const mediaType = 'application/zip';
+      await actions.save({
+        name: absolutePath.split('/').at(-1), url: previewAddress(sid, absolutePath), mediaType,
+        async read(signal) {
+          const result = await files.readBytes(sid, absolutePath, {}, signal);
+          if (!result.ok) throw Error(result.error?.message || '读取文件失败');
+          if (!result.value.eof || result.value.offset !== 0) throw Error('文件读取不完整');
+          return new Blob([new Uint8Array(result.value.data)], { type: mediaType });
+        },
+      }, 'download');
+    } catch (e) { setError(previewError(e)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <button type="button" disabled={busy} onClick={download}>{busy ? '正在下载…' : '下载 ZIP'}</button>
+    {error && <small role="alert">{error}</small>}
+  </>;
+}
+
 export function registerVisuals(ctx) {
+  ctx.inject(['fileActions'], c => c.slots.inject('sidebar.right.tab.document.unpreviewable', () =>
+    c.slots.register({
+      name: 'sidebar.right.tab.document.unpreviewable', id: 'agent-connect-archive',
+      inject: sid => ({ sid, files: c.remote.workspaceFiles, actions: c.fileActions }),
+    }, DownloadArchive)));
   const cache = new PreviewCache(ctx.remote.workspaceFiles), sidebar = ctx.sidebarRight;
   ctx.effect(() => () => cache.close());
   ctx.slots.inject('conversation.chat.markdown.fence', () =>

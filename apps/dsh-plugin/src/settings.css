@@ -834,3 +834,37 @@
   .ac-reconnect > span { animation: ac-reconnecting 1s linear infinite; }
 }
 @keyframes ac-reconnecting { to { transform: rotate(1turn); } }
+
+.ac-activity-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px));
+  max-width: var(--dsh-composer-card-max-width, 100%);
+  margin-inline: auto;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.ac-activity-line button {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ac-activity-line button:hover { text-decoration: underline; }
+.ac-activity-line .ac-active-step { flex: 1; }
+.ac-activity-line span, .ac-activity-line button:not(.ac-active-step) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-activity-line span:first-child, .ac-pending { flex: none; }
+.ac-pending, .ac-activity-line > span { color: var(--dsw-alias-brand-primary, #5888d5); }
+.ac-pending { white-space: nowrap; font-size: 11px; }

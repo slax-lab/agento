@@ -547,3 +547,28 @@ test('remote recovery bypasses failed list backoff, survives discovery and publi
   assert.equal(device().loading, false);
   assert.equal(device().error, undefined);
 });
+
+test('a retryable Kimi directory failure cannot invalidate a proven session or restore it from cache', async () => {
+  let fail = false, live = true;
+  const hub = new AgentHub({kimi:adapter({
+    hasLiveConnection: id => live && id === 'same-device',
+    devices: async () => {
+      if (fail) throw Error('Device tunnel response timeout');
+      return {devices:[{device_id:'same-device',alias:'Mac',status:'online',platform:'mac'}]};
+    },
+  })}, () => {});
+  await hub.restore(); await hub.refresh();
+  const row = hub.snapshot().sessions[0];
+  fail = true;
+  await hub.refresh();
+  assert.equal(hub.online(row.deviceId),true);
+  live = false;
+  await hub.refresh();
+  assert.equal(hub.online(row.deviceId),false);
+  live = true;
+  const frame = {type:'turns',session_id:row.remoteId};
+  hub.observeLiveMessage(row.id,{...frame,history_replay:true});
+  assert.equal(hub.online(row.deviceId),false);
+  hub.observeLiveMessage(row.id,frame);
+  assert.equal(hub.online(row.deviceId),true);
+});

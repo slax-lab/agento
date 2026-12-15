@@ -29,7 +29,7 @@ export type HubAdapter = {
   readonly listsOffline?: boolean;
 };
 export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
-export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -58,7 +58,9 @@ export const byUserMessage = (a: HubSession, b: HubSession) =>
 export function sessionMetadata(device: HubDevice, session: Session): HubSession {
   const id = identity(device.provider, device.remoteId, session.id);
   const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
-  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
+  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
+    ...(session.pending_interaction === 'question' || session.pending_interaction === 'approval'
+      ? { pendingKind: session.pending_interaction } : {}), cached: false };
 }
 
 export class AgentHub {
@@ -331,7 +333,8 @@ export class AgentHub {
     if (!session || session.remoteId !== frame.session_id || frame.history_replay) return;
     const d = this.devices.get(session.deviceId);
     if (!d || d.status === 'online' || d.access !== 'ready' || (d.provider !== 'kimi' && d.provider !== 'codex')) return;
-    if (!['turn.started', 'item.started', 'item.delta', 'item.ended', 'turn.ended'].includes(frame.type)) return;
+    const snapshot = d.provider === 'kimi' && d.status === 'unknown' && frame.type === 'turns';
+    if (!snapshot && !['turn.started', 'item.started', 'item.delta', 'item.ended', 'turn.ended'].includes(frame.type)) return;
     if (!this.adapters[d.provider]?.hasLiveConnection?.(d.remoteId)) return;
     this.devices.set(d.id, { ...d, status: 'online', offlineCache: false, error: undefined });
     this.emit();
@@ -409,10 +412,11 @@ export class AgentHub {
     this.sessions.set(id, { ...row, userMessageAt: new Date(at).toISOString() });
     this.emit();
   }
-  activity(id: string, running: boolean, attention?: boolean) {
+  activity(id: string, running: boolean, attention?: boolean, kind?: 'question' | 'approval') {
     const value = this.sessions.get(id); if (!value) return;
-    if (value.isRunning === running && (attention == null || value.needsAttention === attention)) return;
-    this.sessions.set(id, { ...value, isRunning: running, needsAttention: attention ?? value.needsAttention });
+    const pendingKind = attention === false ? undefined : kind ?? value.pendingKind;
+    if (value.isRunning === running && (attention == null || value.needsAttention === attention) && value.pendingKind === pendingKind) return;
+    this.sessions.set(id, { ...value, isRunning: running, needsAttention: attention ?? value.needsAttention, pendingKind });
     this.emit();
   }
   dropArchived(device: HubDevice, rows: HubSession[]) {

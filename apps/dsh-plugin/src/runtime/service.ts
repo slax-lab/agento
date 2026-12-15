@@ -149,7 +149,7 @@ const pool = new ConversationPool((entry, frame) => {
     hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
+  if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
 }, 32);
 // Startup snapshots hide Codex until its account store is restored. They must
 // not replace the on-disk session index while a slow login is still loading.
@@ -194,7 +194,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
     if (!frame.history_replay && frame.type === 'turn.ended') hub.activity(key, false, false);
   }
   if (frame.type === 'threadStatus') {
-    hub.activity(JSON.stringify([device.provider,device.remoteId,frame.session_id]), frame.running, frame.pending);
+    hub.activity(JSON.stringify([device.provider,device.remoteId,frame.session_id]), frame.running, frame.pending, frame.pendingKind);
   }
   if (frame.type === 'session') hub.observeSession(device.id, frame);
 }, device => {

@@ -1,11 +1,16 @@
+import { attentionOf } from './agent-activity.mjs';
+import { pendingLabel } from './agent-activity.jsx';
 import { trackFork } from './fork-progress.mjs';
 import React, { useMemo, useSyncExternalStore } from 'react';
 import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
-function OfflineMark({ sessionId, useSessions, useShowRowMarks }) {
+function OfflineMark({ sessionId, useSessions, useSessionStatus, useShowRowMarks }) {
   const visible = useShowRowMarks(value => value);
+  const attention = useSessions(list => sessionId.startsWith('agent-connect-') && attentionOf(list, sessionId));
+  const nativePending = useSessionStatus(status => !!status.get(sessionId)?.pendingInteraction);
+  if (attention && !nativePending) return <span className="ac-pending">{pendingLabel(attention)}</span>;
   if (!visible || !sessionId.startsWith('agent-connect-')) return null;
   return <SessionOffline sessionId={sessionId} useSessions={useSessions} />;
 }

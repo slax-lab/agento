@@ -1,3 +1,4 @@
+import { registerActivity } from './agent-activity.jsx';
 import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -779,6 +780,7 @@ const tabs = [
   ['ac-controls', '对话工具'],
 ];
 export function registerStudio(ctx, rewindState) {
+  registerActivity(ctx, sid => openPane(ctx, sid, 'ac-activity'));
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
   const available = s => !!s.sessionId;
   let suggestions;

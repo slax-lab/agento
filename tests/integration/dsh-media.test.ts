@@ -419,3 +419,58 @@ test('embedded tool results never fetch local paths, external URLs or trust prov
   assert.ok(!JSON.stringify(view).includes(base64));
   assert.ok(!JSON.stringify(view).includes('foreign'));
 });
+
+test('remote Codex file receipts follow the visible thread only, with lazy native screen captures', async () => {
+  const { workspaceCall } = await import('../../apps/dsh-plugin/src/workspace-files.mjs');
+  const { ctx, saved } = fixture();
+  const row = { provider:'codex', id:'key', deviceId:'remote', remoteId:'s', cwd:'/repo' };
+  const id = 'agent-connect-test', other = 'agent-connect-other';
+  const rows = new Map([[id,{row}], [other,{row:{...row, id:'k2'}}]]);
+  const base = '/Users/test/工作 目录/';
+  const png = base + 'image.png', html = base + '交付.html', archive = base + '演示包.zip';
+  const records = imageEvents(row, [
+    codexItem({ type:'imageView', id:'view', path:png }),
+    codexItem({ type:'imageView', id:'failed', status:'failed', path:base + 'bad.png' }),
+    codexItem({ type:'commandExecution', id:'cmd', aggregatedOutput:base + 'raw.png' }),
+    codexItem({ type:'userMessage', id:'u', content:[{type:'text', text:'[user](<' + base + 'user.zip>)'}] }),
+    codexItem({ type:'agentMessage', id:'a', text:[
+      '[查看](<' + html + '>)', '[下载](' + encodeURI(archive) + ')',
+      '[脚本](<' + base + 'run.command>)', '[隐藏](<' + base + '.keys/a.md>)',
+      '[上级](<' + base + '../other.txt>)', '[远程](https://example.com/a.zip)',
+      '`[code](<' + base + 'inline.zip>)`', '```md', '[block](<' + base + 'block.md>)', '```',
+    ].join('\n') }),
+  ]);
+  const reads: string[] = [];
+  const source: any = {rows,ctx,media:new MediaHistory(ctx,new Map()),
+    index:{devices:[{id:'remote', provider:'codex', status:'online', access:'ready'}]},
+    async call(method:string,p:any) {
+      assert.equal(method,'codexFile'); assert.equal(p.key,row.id);
+      reads.push(p.path); return {path:p.path,dataBase64:bytes.toString('base64')};
+    },
+  };
+  const images = source.images = new AssistantImages(source);
+  const view = await images.project(id,{records});
+  assert.deepEqual(reads,[]);
+  const ref = view.records.find((r:any)=>r.event.type==='tool/result').event.data.message.content[1].attachment;
+  assert.ok(ref.attachmentId);
+  assert.equal(await images.attachment(other,ref.attachmentId),undefined);
+  const [a,b] = await Promise.all([images.attachment(id,ref.attachmentId),images.attachment(id,ref.attachmentId)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(saved.get(a.attachmentId),bytes);
+  assert.deepEqual(reads,[png]);
+  const signal = new AbortController().signal;
+  const read = (path:string,sid=id) => workspaceCall(source,{},'readBytes',sid,path,{},signal);
+  assert.deepEqual(Buffer.from((await read(html)).data),bytes);
+  assert.deepEqual(Buffer.from((await read(archive)).data),bytes);
+  assert.throws(()=>read(archive,other));
+  for (const name of ['user.zip','raw.png','bad.png','inline.zip','block.md','other.zip','.keys/a.md','../other.txt','run.command'])
+    assert.throws(()=>read(base+name));
+  assert.throws(()=>workspaceCall(source,{},'list',id,base,signal));
+  assert.throws(()=>workspaceCall(source,{},'readBytes',id,'neighbor.png',{baseFile:html},signal));
+  assert.deepEqual(reads,[png,html,archive]);
+  const pending = read(archive);
+  images.forget(id);
+  await assert.rejects(pending,/来源已变化/);
+  assert.throws(()=>read(html));
+  assert.equal(await images.attachment(id,ref.attachmentId),undefined);
+});

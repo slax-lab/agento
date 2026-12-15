@@ -21,6 +21,7 @@ import { ChatSync } from '@agento/transport/sync';
 import { emptyConversation, type KimiClient } from '@agento/core/kimi';
 import { localAgentIDs } from '@agento/core/local-launch';
 
+import { codexDeliveryPath } from '@agento/core/artifacts';
 import { sessionMetadata } from '@agento/core/hub';
 import { activity } from '@agento/core/activity';
 import {
@@ -362,6 +363,17 @@ async function dispatch(method: string, params: any) {
   }
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
+  // Host-only operation. Never expose this as a renderer studio action.
+  if (method === 'codexFile') {
+    const row = hub.session(params.key), device = hub.device(row.deviceId);
+    const path = params.path;
+    if (row.provider !== 'codex' || device.provider !== 'codex' || device.status !== 'online' ||
+        device.access !== 'ready' || !codexDeliveryPath(path) || !clients.codex.readFile)
+      throw Error('无法访问该对话的交付文件');
+    // Check every ancestor (including the top-level directory) for links.
+    const file = await clients.codex.readFile(device.remoteId, row.remoteId, path, '/' + path.split('/')[1]);
+    return { ...file, path };
+  }
   if (method === 'kimiAttachment') {
     const row = hub.session(params.key),
       device = hub.device(row.deviceId);
@@ -594,6 +606,7 @@ const commands = new Set([
   'pair',
   'studio',
   'phoneState',
+  'codexFile',
   'kimiAttachment',
   'mapModel',
   'codexAccounts',

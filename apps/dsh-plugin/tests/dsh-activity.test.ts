@@ -151,3 +151,20 @@ test('late completion and live deltas keep a single correct final message in the
     ['hello world', 'final'],
   );
 });
+
+test('session activities show native progress and deduplicate the Kimi agent and its owning job', async () => {
+  const { agentActivity, currentActivity, attentionOf } = await import('../src/agent-activity.mjs');
+  const conversation = {
+    ...emptyConversation(), plan:[{step:'done',status:'completed'},{step:'now',status:'in_progress'}],
+    tasks:[{task_id:'t', status:'running', child_agent_id:'child'}, {task_id:'b',status:'running',command:'build'}],
+    childPlans:{child:{entries:[{step:'child step',status:'inProgress'}]}},
+    turns:[{items:[codexItem({ type:'subAgentActivity',id:'c',kind:'started',agentThreadId:'other',agentPath:'/child' })]}],
+  };
+  const active = agentActivity(conversation,true);
+  assert.equal(active.rows.length,3);
+  assert.ok(active.rows.some((r:any)=>r.text.includes('child step')));
+  assert.deepEqual(currentActivity(active),{done:1,total:2,current:{id:'step/1',status:'running',text:'now'},agents:2,jobs:1});
+  assert.deepEqual(agentActivity(conversation,false),{plan:[],rows:[]});
+  assert.equal(attentionOf({ byId:{a:{projectionValues:{agentConnectPending:'question'}}} },'a'),'question');
+  assert.equal(attentionOf({ byId:{a:{projectionValues:{agentConnectPending:'question',agentConnectOrigin:{online:false}}}} },'a'), undefined);
+});

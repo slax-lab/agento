@@ -21,8 +21,21 @@ export function bindDesktop(ctx, source) {
             const row = source.rows.get(id)?.row;
             if (!row) throw Error('该会话已移除或设备未配对');
             lease = source.acquire(id);
-            await lease.thread.watch;
+            const { thread } = lease;
+            const watch = thread.watch;
+            await watch;
+            const revision = thread.linkRevision;
             const f = await source.call('features', { key: row.id });
+            // A lost dshChat can leave the Host's send guard behind the
+            // engine. Never overwrite a newer subscription or status frame.
+            if (operation === 'features' && f.online && f.reconnecting === false &&
+                thread.live === false && thread.linkRevision === revision && thread.watch === watch &&
+                !thread.closed && !source.recovering && source.threads.get(id) === thread) {
+              thread.live = true;
+              thread.mirror.update(thread, { features: f });
+              source.changed(id);
+              source.flushQueue(id);
+            }
             let value;
             switch (operation) {
               case 'features':

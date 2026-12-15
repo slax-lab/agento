@@ -6,8 +6,23 @@ function Notice({ id, blocks, reason }) {
   return reason ? <div className="ac-reconnect" role="status"><span aria-hidden="true" />{reason}</div> : null;
 }
 
-function ChatNotice({ link, ...props }) {
+function ChatNotice({ chat, ...props }) {
+  const { link } = chat;
   const reason = useSyncExternalStore(link.subscribe, link.getSnapshot);
+  // The session-added notification can be lost while DSH reconnects.
+  // Only the visible, blocked composer needs a fallback check.
+  useEffect(() => {
+    if (!reason) return;
+    let stopped = false, delay = 1500;
+    async function check() {
+      await chat.refresh();
+      if (stopped || !link.getSnapshot()) return;
+      delay = Math.min(8000, delay * 2);
+      timer = setTimeout(check, delay);
+    }
+    let timer = setTimeout(check, delay);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [chat, link, reason]);
   return <Notice {...props} reason={reason} />;
 }
 
@@ -43,7 +58,7 @@ function DraftNotice({ draft, ...props }) {
 }
 
 export function ReconnectDock(props) {
-  if (props.link) return <ChatNotice {...props} />;
+  if (props.chat) return <ChatNotice {...props} />;
   if (props.draft) return <DraftNotice {...props} />;
   return null;
 }

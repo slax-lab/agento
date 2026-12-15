@@ -252,9 +252,14 @@ export class SessionSource {
     const { projections } = row.summary;
     // Mark this notification only. Future catalog updates must not keep
     // reopening a session that was rewound earlier.
-    this.ctx.emit('api-session/added', rewound ? {
-      ...row.summary, projections: { ...projections, values: { ...projections.values, agentConnectRewound: true } },
-    } : row.summary);
+    const live = this.threads.get(id)?.live;
+    this.ctx.emit('api-session/added', {
+      ...row.summary, projections: { ...projections, values: {
+        ...projections.values,
+        ...(rewound && { agentConnectRewound: true }),
+        ...(typeof live === 'boolean' && { agentConnectLive: live }),
+      } },
+    });
   }
   reconnecting(id) {
     const origin = this.rows.get(id)?.summary.projections?.values?.agentConnectOrigin;
@@ -459,8 +464,7 @@ export class SessionSource {
               if (!this.rows.has(id) || thread.closed) continue;
               thread.received = false;
               thread.live = false;
-              thread.watch = runtime.call('watch', { key:thread.history.row.id });
-              void thread.watch.catch(() => {});
+              this.watchThread(thread);
             }
           }).catch(() => runtime.close());
         }
@@ -489,6 +493,8 @@ export class SessionSource {
                 this.touch(id, promptChange(before, conversation.turns));
               }
               if (data.received) thread.received = true;
+              const wasLive = thread.live;
+              thread.linkRevision = (thread.linkRevision || 0) + 1;
               thread.live = data.live ?? thread.received;
               thread.mirror.update(thread,data);
               if (thread.live) this.recovery?.observe(id,conversation.turns);
@@ -498,7 +504,7 @@ export class SessionSource {
                 if (row?.unread) this.reading.update(id, row, thread.history);
               }
               this.flushQueue(id);
-              if (data.features) this.changed(id);
+              if (data.features || wasLive !== thread.live) this.changed(id);
               if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
                 for (const notify of thread.listeners) notify(frames);
             };
@@ -567,14 +573,16 @@ export class SessionSource {
       // change every second without the user having sent anything.
       const updatedAt = Math.max(previous?.updatedAt ?? stamp(row.userMessageAt || row.updatedAt),
         stamp(row.userMessageAt));
+      const pending = row.needsAttention ? row.pendingKind || 'pending' : null;
+      if (previous && previous.projections.values.agentConnectPending !== pending)
+        this.publishProjection(id, [{ key: 'agentConnectPending', val: pending }]);
       const cwd = row.cwd || '/';
       const running = device.status === 'online' && !!row.isRunning;
       const reader = this.threads.get(id);
       if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.runtime) {
         reader.received = false;
         reader.live = false;
-        reader.watch = this.runtime.call('watch',{key:row.id});
-        void reader.watch.catch(()=>{});
+        this.watchThread(reader);
       }
       if (!old || old.row.unread !== row.unread || old.row.readVersion !== row.readVersion)
         this.reading.update(id, row, reader?.received ? reader.history : undefined);
@@ -582,6 +590,7 @@ export class SessionSource {
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
           previous.cwd === cwd &&
           previous.running === running &&
+          old.row.needsAttention === row.needsAttention && old.row.pendingKind === row.pendingKind &&
           !!previous.projections.values.agentConnectOrigin.reconnecting === !!device.reconnecting &&
           previous.projections.values.agentConnectOrigin.online === deviceOnline(device)) {
         old.row = row;
@@ -607,6 +616,7 @@ export class SessionSource {
           values: {
             title,
             agentConnectOrigin: originOf(row, device),
+            agentConnectPending: pending,
             agentConnectRevision: this.revisions.get(id) || 0,
           },
         },
@@ -629,6 +639,7 @@ export class SessionSource {
         this.titles.delete(id);
         this.uploads.revoke(id);
         this.attachments.delete(id);
+        this.images.forget(id);
       }
     this.rows = next;
     this.recovery?.check();
@@ -661,6 +672,7 @@ export class SessionSource {
       this.release(id);
       this.insightCache.delete(id);
       this.attachments.delete(id);
+      this.images.forget(id);
       this.changed(id, true);
       return result;
     } finally {
@@ -738,16 +750,24 @@ export class SessionSource {
     for (const notify of thread.listeners) notify([]);
     void this.runtime?.call('unwatch', { key: thread.history.row.id }).catch(() => {});
   }
+  watchThread(thread) {
+    thread.watchFailed = false;
+    const watch = this.call('watch', { key: thread.history.row.id });
+    thread.watch = watch;
+    void watch.catch(() => { if (thread.watch === watch) thread.watchFailed = true; });
+  }
   acquire(id) {
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('该会话已离线或已移除');
     let thread = this.threads.get(id);
+    // Retry on a new lease, never reuse a rejected watch forever.
+    if (thread?.watchFailed) this.watchThread(thread);
     if (!thread) {
       thread = { mirror: new SessionMirror(this,id), history: new History(row), listeners: new Set(), users: 0, closed: false };
       const cached = this.insightCache.get(id);
       if (cached) thread.history.contextSamples = cached.contextSamples;
       this.threads.set(id, thread);
-      thread.watch = this.call('watch', { key: row.id });
+      this.watchThread(thread);
     }
     clearTimeout(thread.timer);
     thread.users++;
@@ -1070,7 +1090,8 @@ export function apply(ctx) {
       return withQueueFrames(original(signal), source, signal);
     },
     attachment: routed(async (r) => {
-      const ref = source.attachments.get(r.sessionId)?.get(r.attachment?.attachmentId);
+      const id = r.attachment?.attachmentId;
+      const ref = source.attachments.get(r.sessionId)?.get(id) ?? await source.images.attachment(r.sessionId, id);
       if (!ref) throw Error('这张图片不属于当前会话');
       return {
         attachment: ref,

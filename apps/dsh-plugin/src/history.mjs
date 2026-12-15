@@ -182,7 +182,13 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
           'tool/result',
           {
             ...step,
-            ...(image && { [toolImage]: image }),
+            ...(image && { [toolImage]: {
+              ...image,
+              native: row.provider === 'codex' && (
+                (item.name === '查看图片' && item.input_text === image.path) ||
+                (item.name === '生成图片' && item.output === image.path)
+              ),
+            } }),
             message: {
               id: id + '-result',
               role: 'tool',

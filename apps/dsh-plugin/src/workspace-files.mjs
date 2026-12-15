@@ -148,6 +148,18 @@ export function workspaceCall(source, original, method, id, ...args) {
   const { root, row, local } = scopeOf(source, id);
   const signal = args.at(-1);
   signal.throwIfAborted();
+  const external = args[0];
+  if (!local && row.provider === 'codex' && ['read', 'readBytes', 'stat', 'changes'].includes(method) &&
+      !args[1]?.baseFile && source.images?.allows(id, row, external)) {
+    // A delivered file is a single resource, never a new workspace or
+    // permission to enumerate, watch or load adjacent HTML assets.
+    if (method === 'changes') return (async function* () { yield { kind: 'ready' }; })();
+    return source.images.read(id, row, external).then(file => {
+      signal.throwIfAborted();
+      scopeOf(source, id);
+      return fileResult(method, external, Buffer.from(file.dataBase64, 'base64'), args[1]);
+    });
+  }
   const base =
     method === 'readBytes' && args[1]?.baseFile ? posix.dirname(locate(root, args[1].baseFile)) : root;
   const path = method === 'search' ? root : locate(root, args[0], base);

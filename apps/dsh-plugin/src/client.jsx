@@ -9,6 +9,7 @@ import { registerVisuals } from './visualize.jsx';
 import visualStyles from './visualize.css';
 import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
+import { questionsFor } from './controls';
 import { RewindAction } from './rewind.jsx';
 import { watchCatalog, reconnect } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
@@ -225,6 +226,9 @@ export function apply(ctx) {
         kind: a.kind === 'question' ? 'question' : 'approval',
         active: true,
         agentConnect: true,
+        // Other DSH composer selectors inspect the native question list
+        // even when our renderer ultimately owns this request.
+        ...(a.kind === 'question' && { questions: questionsFor(a.request) }),
         setChoice(choice) { p.choice = choice; },
         setFeedback(feedback) { p.feedback = feedback; },
         origin: value.origin,
@@ -266,10 +270,7 @@ export function apply(ctx) {
         },
       };
       request = p;
-      if (p.kind === 'question' && p.request?.asyncTurn) {
-        questions.set(p);
-        return;
-      }
+      if (p.kind === 'question' && p.request?.asyncTurn) questions.set(p);
       pending.set(p.key, p);
       remove = addPending(p, async () => {
         clear();
@@ -284,6 +285,7 @@ export function apply(ctx) {
       inflight = (async () => {
         do {
           dirty = false;
+          const revision = entry.linkRevision;
           const f = await invoke('features', id, {}, life.signal);
           if (life.signal.aborted) return;
           if (JSON.stringify(selection.getSnapshot()?.next) !== JSON.stringify(f.selected))
@@ -291,7 +293,7 @@ export function apply(ctx) {
           const previous = catalog.getSnapshot();
           if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
-          link.set(reconnectReason(f.origin, f.reconnecting));
+          if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
           entry.workspace = f.workspace;
           const canRewind = !!f.rollback && typeof binding.session.resync === 'function';
           if (rewind.getSnapshot() !== canRewind) rewind.set(canRewind);
@@ -301,7 +303,7 @@ export function apply(ctx) {
       })()
         .catch((e) => {
           if (life.signal.aborted) return;
-          link.set(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true));
+          // A failed catalog request tells us nothing about a live chat socket.
           entry.workspace = undefined;
           if (rewind.getSnapshot()) rewind.set(false);
           restrictGuide({});
@@ -309,6 +311,7 @@ export function apply(ctx) {
         })
         .finally(() => {
           inflight = undefined;
+          if (dirty && !life.signal.aborted) void refresh();
         });
       return inflight;
     }
@@ -336,6 +339,7 @@ export function apply(ctx) {
     );
     const entry = {
       binding,
+      linkRevision: 0,
       link,
       questions,
       rewind,
@@ -445,7 +449,11 @@ export function apply(ctx) {
     const entry = bindings.get(s.sessionId),
       revision = s.projections?.values?.agentConnectRevision;
     const origin = s.projections?.values?.agentConnectOrigin;
-    if (entry && origin?.online === false) entry.link.set(reconnectReason(origin, true));
+    const live = s.projections?.values?.agentConnectLive;
+    if (entry && origin && (origin.online === false || typeof live === 'boolean')) {
+      entry.linkRevision++;
+      entry.link.set(reconnectReason(origin, origin.online === false || !live));
+    }
     if (entry && (entry.revision !== revision || entry.online !== origin?.online)) {
       entry.online = origin?.online;
       entry.revision = revision;
@@ -544,7 +552,7 @@ export function apply(ctx) {
       inject: id => {
         const list = ctx.sessions.list;
         const binding = owned(id) && ctx.sessions.binding(id);
-        return { id, blocks: ctx.conversation.blocks, link: binding ? attach(binding).link : undefined,
+        return { id, blocks: ctx.conversation.blocks, chat: binding ? attach(binding) : undefined,
           draft: !owned(id) && list.getSnapshot().byId[id]?.blank ? draftOf(id) : undefined };
       },
     }, ReconnectDock),
@@ -568,7 +576,7 @@ export function apply(ctx) {
       {
         name: 'conversation.composer',
         priority: 2,
-        select: ({ pendingInteraction: p }) => (p?.agentConnect ? p : null),
+        select: ({ pendingInteraction: p }) => (p?.agentConnect && !p.request?.asyncTurn ? p : null),
       },
       Approval,
     ),
