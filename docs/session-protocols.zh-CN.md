@@ -2,7 +2,13 @@
 
 [English](session-protocols.md) · **简体中文** · [开发指南](README.zh-CN.md)
 
-2026 年 12 月 14 日核对了 Agent Connect 0.4.67、DSH 0.3.0-rc.1、Codex CLI 0.177.4 和 Kimi Code Web 2.9.0。下文适用于使用 app-server 的 Codex 和远程 Kimi Code。本机通过 ACP 启动的 Kimi 能力可能不同。
+2026 年 12 月 15 日核对了 Agent Connect 0.4.68、DSH 0.3.0-rc.1、Codex CLI 0.177.4 和 Kimi Code Web 2.9.0。下文适用于使用 app-server 的 Codex 和远程 Kimi Code。本机通过 ACP 启动的 Kimi 能力可能不同。
+
+## 交互预览
+
+Codex 回复中的 `visualize` 标记可以在原位置显示项目内的 HTML 图表和草图。打开历史或分叉对话也会解析已有标记。预览靠近可见区域时，插件才会通过该会话的工作区读取文件。可以放大、重新加载或在 DSH 侧栏打开文件。
+
+内嵌预览在独立的沙箱中运行，适合脚本和样式已包含在文件里的图表。预览不会加载外部库，也不会调用 Codex 的宿主工具。文件内容以设备上的当前版本为准，设备离线后可以重试。项目目录外的文件无法预览。
 
 ## 输入框下方的统计
 

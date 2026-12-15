@@ -3,6 +3,8 @@ import { registerNewConversation } from './draft-client.mjs';
 import { AgentAccess, AgentChoice } from './new-conversation.jsx';
 import { rpc } from './requests.jsx';
 import { guideRules } from './workspace-access.mjs';
+import { registerVisuals } from './visualize.jsx';
+import visualStyles from './visualize.css';
 import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
 import { RewindAction } from './rewind.jsx';
@@ -165,10 +167,11 @@ function registerImageNode(ctx) {
 }
 export function apply(ctx) {
   registerImageNode(ctx);
+  registerVisuals(ctx);
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles + balanceStyles + insightStyles;
+    style.textContent = desktopStyles + balanceStyles + insightStyles + visualStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });

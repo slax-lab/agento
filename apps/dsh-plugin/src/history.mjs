@@ -1,3 +1,4 @@
+import { visualizeMarkdown } from './visualize.mjs';
 import { mediaBlocks, toolImage } from './media-history.mjs';
 import { splitMedia, viewedImage } from '@agento/core/media';
 import { answeredQuestions, visibleReplies } from '@agento/core/questions';
@@ -124,8 +125,9 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       );
     } else if (item.type === 'assistant_message' || item.type === 'reasoning') {
       const reasoning = item.type === 'reasoning',
-        value = [item.text?.replace(/^::browser-complete\{title="([^"]+)"\}$/gm, '$1'), ...(item.questions || []).filter(q=>!item.text?.includes(q.title)).map(q =>
+        original = [item.text?.replace(/^::browser-complete\{title="([^"]+)"\}$/gm, '$1'), ...(item.questions || []).filter(q=>!item.text?.includes(q.title)).map(q =>
           [q.title, ...(q.options || []).map((v,i) => (i+1) + '. ' + v)].join('\n'))].filter(Boolean).join('\n\n');
+      const value = reasoning ? original : visualizeMarkdown(original, row.cwd, running && index === items.length - 1);
       if (!value) continue;
       // DSH settles one assistant message per (turn, step). Reusing a step
       // makes the client replace a prior answer or reject the next stream.
@@ -292,7 +294,8 @@ export class History {
     const part = patch.turns?.[0], last=tail?.items.at(-1);
     if (this.active && tail?.status==='running' && !patch.reset && !patch.order && !patch.diffs && !patch.meta &&
         patch.turns?.length===1 && part.id===tail.turn_id && !part.turn && !part.head && !part.items && part.append?.length===1 &&
-        part.append[0][0]===last?.item_id && part.append[0][1]==='text' && !last.questions && last.text === this.active.text + part.append[0][2] &&
+        part.append[0][0]===last?.item_id && part.append[0][1]==='text' && !last.questions && !part.append[0][2].includes('\uE200') &&
+        last.text === this.active.text + part.append[0][2] &&
         sessionId(JSON.stringify([this.row.id,tail.turn_id,last.item_id])) === this.active.id) {
       const time=Date.now(), delta=part.append[0][2];
       this.active.text=last.text;

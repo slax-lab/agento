@@ -1,0 +1,75 @@
+/* Codex supplies these tokens around fragments. They stay inside the frame. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#fff, #1e1e20);
+  --foreground: light-dark(#212226, #f2f2f3);
+  --muted: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  --muted-foreground: color-mix(in srgb, var(--foreground) 70%, var(--background));
+  --border: color-mix(in srgb, var(--foreground) 16%, var(--background));
+  --input: var(--border);
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --blue: light-dark(#2263c8, #87b7ff);
+  --green: light-dark(#007d63, #54d6ae);
+  --orange: light-dark(#bb5808, #ffad6d);
+  --purple: light-dark(#7950be, #bc9aff);
+  --red: light-dark(#c43146, #ff8997);
+  --yellow: light-dark(#96730b, #eccc54);
+  --destructive: var(--red);
+  --ring: var(--blue);
+  --viz-series-1: var(--blue);
+  --viz-series-2: var(--green);
+  --viz-series-3: var(--orange);
+  --viz-series-4: var(--purple);
+  --viz-series-5: var(--red);
+  --viz-series-6: var(--yellow);
+  --font-size-base: 14px;
+  font: var(--font-size-base)/1.5 system-ui,sans-serif;
+  background: var(--background);
+  color: var(--foreground);
+}
+body { margin: 0; display: flow-root; overflow-wrap: anywhere; padding: 12px; }
+:where(*, *::before, *::after) { box-sizing: border-box; }
+:where(h1, h2, h3, p) { margin: 0; }
+:where(h1, h2, h3) { font-weight: 550; }
+:where(input, select, button, textarea) { font: inherit; color: inherit; }
+:where(button:enabled, .cursor-interaction) { cursor: pointer; }
+:where(button:disabled) { opacity: .5; }
+:where(.btn, .nav-link, .form-control, .form-select) {
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  border-radius: 8px;
+}
+:where(.btn-ghost, .nav-link) { border-color: transparent; }
+:where(.btn:hover, .nav-link:hover) { background: var(--accent); }
+:where(.btn-primary, .btn[aria-pressed=true], .btn.is-selected) {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+:where(.nav-link[aria-selected=true]) { background: var(--muted); }
+:where(.btn-block, .form-control, .form-select, .form-range) { width: 100%; min-width: 0; }
+:where(.text-small) { font-size: 12px; }
+:where(.text-muted) { color: var(--muted-foreground); }
+:where(.text-destructive) { color: var(--destructive); }
+:where(.tabular-nums, .viz-stat-value) { font-variant-numeric: tabular-nums; }
+:where(.viz-stat-value) { font-size: 22px; font-weight: 550; }
+:where(.viz-grid) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); gap: 12px; }
+:where(.viz-controls, .viz-row, .nav-pills) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+:where(.card) { padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+:where(.table) { width: 100%; text-align: start; border-collapse: collapse; }
+:where(.table td,.table th) { border-bottom: 1px solid var(--border); padding: 6px; }
+:where(.table-responsive) { overflow-x: auto; }
+:where(.text-end) { text-align: end; }
+:where(.text-center) { text-align: center; }
+:where(.text-nowrap) { white-space: nowrap; }
+:where(.sr-only) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
