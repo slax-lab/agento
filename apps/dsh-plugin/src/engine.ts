@@ -44,6 +44,9 @@ function features(key: string) {
   return {
     provider: row.provider,
     online: device.status === 'online',
+    ...((row.provider === 'codex' || row.provider === 'kimi') && {
+      reconnecting: device.status !== 'online' || !entry?.loaded || entry.status !== '已连接',
+    }),
     readOnly: caps?.readOnly,
     nativeWriter: row.provider==='kimi' || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
     nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
@@ -374,6 +377,8 @@ async function dispatch(method: string, params: any) {
     return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId, image ? row.remoteId : undefined);
   }
   if (method === 'dshDispatch') {
+    const device = hub.findDevice(params.deviceId);
+    if (device?.reconnecting) throw Error(device.name + ' 设备重连中，消息尚未发送');
     // create_task validates against the selected device before creating anything.
     return aiTool(
       'create_task',
@@ -407,6 +412,8 @@ async function dispatch(method: string, params: any) {
       device = hub.device(row.deviceId);
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     const entry = open(params.key);
+    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'kimi') &&
+        (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
     if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
       params.options.goal || params.options.skillName || params.options.permission || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))

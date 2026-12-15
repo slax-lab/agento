@@ -9,7 +9,8 @@ export class BackgroundConnections {
   constructor(private client: (device: HubDevice) => ChatAgent,
     private frame: (device: HubDevice, frame: Frame) => void,
     private connected?: (device: HubDevice) => void,
-    private recheck?: () => void) {}
+    private recheck?: () => void,
+    private link?: (device: HubDevice, connected: boolean) => void) {}
   reconcile(devices: HubDevice[]) {
     const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && d.status === 'online');
     const allowed = new Set(ready.map(d => d.id));
@@ -18,14 +19,16 @@ export class BackgroundConnections {
       if (this.entries.has(device.id)) continue;
       const entry = { status: '正在连接', stop: undefined as (() => void) | undefined, check: undefined as ReturnType<typeof setTimeout> | undefined };
       this.entries.set(device.id, entry);
+      this.link?.(device, false);
       entry.stop = this.client(device).watch(device.remoteId, undefined,
         frame => { if (this.entries.get(device.id) === entry) this.frame(device, frame); },
         status => {
           if (this.entries.get(device.id) !== entry) return;
           const wasReady = entry.status === '已连接';
           entry.status = status;
-          // The notification socket is independent from chat and send. A
-          // reconnect is a reason to recheck discovery, never a write veto.
+          // The device stream gates new drafts. An existing conversation has
+          // its own subscription and can recover independently.
+          if (wasReady !== (status === '已连接')) this.link?.(device, !wasReady);
           if (status === '已连接') {
             clearTimeout(entry.check);
             if (!wasReady) this.connected?.(device);

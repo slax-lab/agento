@@ -202,7 +202,8 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
   // conversation, even momentarily, would be the wrong lifecycle here.
   if (!warmingEnabled) return;
   void deviceOptions(device.id).catch(() => {});
-}, () => { if (warmingEnabled) void hub.refresh(); });
+}, () => { if (warmingEnabled) void hub.refresh(); },
+(device, connected) => { if (warmingEnabled) hub.deviceLink(device.id, connected); });
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');

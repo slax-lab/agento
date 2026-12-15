@@ -149,6 +149,13 @@ export function retainReplies(turns: Turn[], prior: Turn[], codex = false) {
   const byId = new Map(prior.map(t => [t.turn_id, t]));
   return turns.map(t => {
     const old = byId.get(t.turn_id);
+    if (codex && old && t.items_complete === false && old.items.length) {
+      // A summary is a partial update. Keep the hydrated tools and intermediate
+      // messages until a complete item page for this turn replaces them.
+      const items = [...new Map([...old.items, ...t.items].map(i => [i.item_id, i])).values()];
+      const complete = old.items_complete && old.status === 'ended' && old.outcome === t.outcome;
+      return retainCodexText({ ...t, items, items_complete: !!complete }, old);
+    }
     return codex && old && old !== t ? retainCodexText(t, old) : keepReply(t, old);
   });
 }

@@ -12,6 +12,13 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
   const catalogs = draftCatalogs(rpc);
   const destinations = new Map();
   const workspaceListeners = new Set();
+  const linkListeners = new Set();
+  // DSH may retain a followed session's old projection while its journal is open.
+  // Deliver the device transition directly to mounted draft composers.
+  ctx.remote.$on('api-session/added', s => {
+    const origin = s.projections?.values?.agentConnectOrigin;
+    if (origin) for (const fn of linkListeners) fn(origin);
+  });
   const list = ctx.workspaces.list;
   let baseline, projected;
   if (list.subscribe) {
@@ -55,6 +62,11 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     const listeners = new Set();
     draft = {
       revision: 0,
+      watchLink(fn) {
+        linkListeners.add(fn);
+        return () => linkListeners.delete(fn);
+      },
+      readLink: (deviceId, signal) => rpc('targets', { deviceId }, signal),
       get: () => value,
       subscribe(fn) {
         listeners.add(fn);
@@ -254,5 +266,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     drafts.clear();
     destinations.clear();
     workspaceListeners.clear();
+    linkListeners.clear();
   });
+  return draftOf;
 }

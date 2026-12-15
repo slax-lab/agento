@@ -67,6 +67,7 @@ export class AgentHub {
   private sessions = new Map<string, HubSession>();
   private cursors = new Map<string, string>();
   private loadingDevices = new Set<string>();
+  private catchUp = new Set<string>();
   private failures = new Map<string, { attempts: number; retryAt: number }>();
   private emptyListings = new Set<string>();
   // Accounts whose last discovery failed for an unrecoverable reason (expired
@@ -191,6 +192,13 @@ export class AgentHub {
             if (reconnected || (access === 'ready' && account.id === 'codex' && this.failures.get(id)?.retryAt === Infinity))
               this.failures.delete(id);
             if (access !== 'ready' || d.status !== 'online') this.emptyListings.delete(id);
+            // A ready socket may have started a catch-up between discovery
+            // ticks. Keep its identity valid until access or presence changes.
+            if (prior?.access === 'ready' && access === 'ready' && prior.status === 'online' &&
+                d.status === 'online' && this.loadingDevices.has(id)) {
+              prior.name = d.alias || '我的 Mac';
+              continue;
+            }
             this.devices.set(id, { ...prior, id, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
               status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });
@@ -215,7 +223,7 @@ export class AgentHub {
             }
           }
           this.emit();
-          await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && this.listable(id) && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
+          await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && !this.devices.get(id)?.reconnecting && this.listable(id) && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
         } catch (e) {
           if (generation !== this.generations.get(account.id)) return;
           account.error = errorText(e);
@@ -240,6 +248,20 @@ export class AgentHub {
     await Promise.all(Array.from({ length: Math.min(3, ids.length) }, async () => { while (at < ids.length) await fn(ids[at++]); }));
   }
   private listable(id: string) { const device = this.devices.get(id); return !!device && (device.status === 'online' || !!this.adapters[device.provider]?.listsOffline); }
+  // Discovery says a host is present, not that its RPC channel is ready.
+  // A recovered socket must catch up even during a failed list's backoff.
+  deviceLink(id: string, connected: boolean) {
+    const device = this.devices.get(id);
+    if (!device || device.access !== 'ready' || device.status !== 'online' ||
+        (device.provider !== 'codex' && device.provider !== 'kimi') || device.reconnecting === !connected) return;
+    device.reconnecting = !connected;
+    this.emit();
+    if (connected && this.failures.get(id)?.retryAt !== Infinity) {
+      this.failures.delete(id);
+      if (this.loadingDevices.has(id)) this.catchUp.add(id);
+      else void this.loadDevice(id);
+    }
+  }
   async loadDevice(id: string, next = false) {
     const device = this.devices.get(id); if (!device || device.access !== 'ready' || !this.listable(id) || this.loadingDevices.has(id)) return;
     const generation = this.generations.get(device.provider);
@@ -271,6 +293,11 @@ export class AgentHub {
         if (!codex || page.items.length || (empty && this.emptyListings.has(id)))
           this.prune(device, page.items, !(page.has_more && page.next_page_token), codex);
         if (empty) this.emptyListings.add(id); else this.emptyListings.delete(id);
+        // Do not hold fresh rows behind a second, potentially slow archive RPC.
+        if (this.adapters[device.provider]!.archived) {
+          device.syncedAt = new Date().toISOString();
+          this.emit();
+        }
         const archived = await this.adapters[device.provider]!.archived?.(device.remoteId).catch(() => [] as string[]) || [];
         if (generation !== this.generations.get(device.provider) || this.devices.get(id) !== device || device.access !== 'ready' || !this.listable(id)) return;
         for (const remoteId of archived) { const key = identity(device.provider, device.remoteId, remoteId); if (!this.sessions.get(key)?.isRunning) this.sessions.delete(key); }
@@ -286,7 +313,14 @@ export class AgentHub {
         this.failures.set(id, { attempts, retryAt: fatal ? Infinity : Date.now() + Math.min(300000, 60000 * 2 ** Math.min(attempts - 1, 3)) });
       }
     }
-    finally { device.loading = false; this.loadingDevices.delete(id); this.emit(); }
+    finally {
+      device.loading = false;
+      this.loadingDevices.delete(id);
+      const catchUp = this.catchUp.delete(id);
+      this.emit();
+      if (catchUp && !this.devices.get(id)?.reconnecting && this.failures.get(id)?.retryAt !== Infinity)
+        void this.loadDevice(id);
+    }
   }
   async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
   online(id: string) { return this.devices.get(id)?.status === 'online'; }

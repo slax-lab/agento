@@ -1,4 +1,6 @@
 import { extend, recoverModelSeat } from './service-extension.mjs';
+import { ReconnectDock } from './reconnect.jsx';
+import { reconnectReason } from './reconnect.mjs';
 import { registerNewConversation } from './draft-client.mjs';
 import { AgentAccess, AgentChoice } from './new-conversation.jsx';
 import { rpc } from './requests.jsx';
@@ -187,6 +189,7 @@ export function apply(ctx) {
     existing?.release();
     const catalog = store({ value: null, status: 'idle', error: null }),
       selection = store(undefined),
+      link = store(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true)),
       questions = store(null),
       rewind = store(false);
     const life = new AbortController();
@@ -288,6 +291,7 @@ export function apply(ctx) {
           const previous = catalog.getSnapshot();
           if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
+          link.set(reconnectReason(f.origin, f.reconnecting));
           entry.workspace = f.workspace;
           const canRewind = !!f.rollback && typeof binding.session.resync === 'function';
           if (rewind.getSnapshot() !== canRewind) rewind.set(canRewind);
@@ -297,6 +301,7 @@ export function apply(ctx) {
       })()
         .catch((e) => {
           if (life.signal.aborted) return;
+          link.set(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true));
           entry.workspace = undefined;
           if (rewind.getSnapshot()) rewind.set(false);
           restrictGuide({});
@@ -331,6 +336,7 @@ export function apply(ctx) {
     );
     const entry = {
       binding,
+      link,
       questions,
       rewind,
       directory,
@@ -356,7 +362,7 @@ export function apply(ctx) {
       return {};
     },
   });
-  registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />, id => {
+  const draftOf = registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />, id => {
     const binding = ctx.sessions.binding(id);
     return binding ? attach(binding).directory : undefined;
   });
@@ -438,7 +444,10 @@ export function apply(ctx) {
   ctx.remote.$on('api-session/added', (s) => {
     const entry = bindings.get(s.sessionId),
       revision = s.projections?.values?.agentConnectRevision;
-    if (entry && entry.revision !== revision) {
+    const origin = s.projections?.values?.agentConnectOrigin;
+    if (entry && origin?.online === false) entry.link.set(reconnectReason(origin, true));
+    if (entry && (entry.revision !== revision || entry.online !== origin?.online)) {
+      entry.online = origin?.online;
       entry.revision = revision;
       if (s.projections?.values?.agentConnectRewound) {
         // A DSH follow reconnect cannot move its event cursor backwards.
@@ -526,6 +535,19 @@ export function apply(ctx) {
         );
       },
     ),
+  );
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register({
+      name: 'conversation.input.dock',
+      id: 'agent-connect-reconnect',
+      order: 30,
+      inject: id => {
+        const list = ctx.sessions.list;
+        const binding = owned(id) && ctx.sessions.binding(id);
+        return { id, blocks: ctx.conversation.blocks, link: binding ? attach(binding).link : undefined,
+          draft: !owned(id) && list.getSnapshot().byId[id]?.blank ? draftOf(id) : undefined };
+      },
+    }, ReconnectDock),
   );
   ctx.slots.inject('conversation.input.dock', () =>
     ctx.slots.register(

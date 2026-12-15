@@ -256,6 +256,12 @@ export class SessionSource {
       ...row.summary, projections: { ...projections, values: { ...projections.values, agentConnectRewound: true } },
     } : row.summary);
   }
+  reconnecting(id) {
+    const origin = this.rows.get(id)?.summary.projections?.values?.agentConnectOrigin;
+    if (origin?.local || !['codex', 'kimi'].includes(origin?.provider)) return false;
+    const live = this.threads.get(id)?.live;
+    return live === false || (live !== true && !!origin.reconnecting);
+  }
   remoteRunning(id) {
     const thread = this.threads.get(id);
     const turns = thread?.live ? thread.history.conversation.turns : undefined;
@@ -324,7 +330,7 @@ export class SessionSource {
   // One queued prompt per idle turn; the next waits for that turn to be seen.
   flushQueue(id) {
     const queue = this.queues.get(id);
-    if (!queue || queue.steering || this.recovering || !this.rows.get(id)?.summary.agentAvailable) return;
+    if (!queue || queue.steering || this.recovering || this.reconnecting(id) || !this.rows.get(id)?.summary.agentAvailable) return;
     // Seeing the turn run means the previous delivery has started.
     if (this.remoteRunning(id)) {
       queue.inFlight = null;
@@ -375,7 +381,7 @@ export class SessionSource {
         this.flushQueue(id);
         throw queueError('session/steer-unavailable', item.id, '当前无法插话，消息仍按队列处理');
       }
-      if (this.recovering || !this.rows.get(id)?.summary.agentAvailable)
+      if (this.recovering || this.reconnecting(id) || !this.rows.get(id)?.summary.agentAvailable)
         throw Error('设备正在重连，消息仍在队列中');
       queue.steering = item;
       try {
@@ -575,7 +581,9 @@ export class SessionSource {
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
           previous.cwd === cwd &&
-          previous.running === running && previous.projections.values.agentConnectOrigin.online === deviceOnline(device)) {
+          previous.running === running &&
+          !!previous.projections.values.agentConnectOrigin.reconnecting === !!device.reconnecting &&
+          previous.projections.values.agentConnectOrigin.online === deviceOnline(device)) {
         old.row = row;
         if (updatedAt > previous.updatedAt) {
           changed = true;
@@ -855,6 +863,7 @@ export class SessionSource {
     if (pending?.failed) throw Error(pending.failed + ' 请在排队区编辑重试或移除。');
     if (pending) return { accepted: true };
     if (this.receipts.has(key)) return this.receipts.get(key);
+    if (this.reconnecting(id)) throw Error(this.rows.get(id).summary.projections.values.agentConnectOrigin.device + ' 设备重连中，消息尚未发送');
     if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
     if (request.mode === 'steer' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };

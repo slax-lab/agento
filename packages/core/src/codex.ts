@@ -1,3 +1,4 @@
+import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
 import { codexNative, type NativeRequest } from './session-native';
 import { projectPath, projectFolders } from './project-folders';
@@ -564,7 +565,7 @@ export class CodexClient {
           this.liveStreams.add(stream); this.observeUsage(device, stream);
           let opened = false;
           stream.onDisconnect = error => { this.io.trace?.('connection', { device, phase: 'disconnected', message: error.message }); this.liveStreams.delete(stream); if (opened && this.connections.get(device) === promise) this.connections.delete(device); };
-          try { await stream.open(); opened = true; this.io.trace?.('connection', { device, phase: 'ready' }); return stream; }
+          try { await stream.open(); if (stream.isClosed || generation !== this.connectionGeneration) throw Error('Codex 连接已取消'); opened = true; this.io.trace?.('connection', { device, phase: 'ready' }); return stream; }
           catch (error) {
             stream.close(); this.liveStreams.delete(stream);
             if (attempt >= 1 || !(error instanceof Error) || !/initialize.*超时|Codex 连接中断|Codex 远程连接失败/.test(error.message)) throw error;
@@ -577,7 +578,9 @@ export class CodexClient {
   }
   async sessions(device: string, cursor?: string) {
     const before = new Map(this.readStates);
-    const page = await (await this.stream(device)).rpc('thread/list', { limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}) });
+    const page = await (await this.stream(device)).rpc('thread/list', {
+      limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}),
+    }, this.local ? undefined : 90000);
     if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
     const threads = page.data.filter((t: any) => !subagent(t));
     const writes: Promise<unknown>[] = [];
@@ -1124,6 +1127,7 @@ export class CodexClient {
     let stopped = false, connecting = false, unclose: (() => void) | undefined, unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setTimeout>, attempts = 0, ordinal = 0; const ordinals = new Map<string, number>();
     let unpark: (() => void) | undefined, latestTurn: string | undefined;
     let stopReading: (() => void) | undefined, restoreActive = false;
+    const details = session && this.subscriptions && !this.local ? new CodexDetails(session) : undefined;
     const reportSettings = (settings: { model?: string; effort?: string; permission?: string }) => { if (!stopped && session) onFrame({ session_id: session, agent_id: 'main', type: 'model', ...settings }); };
     if (session) this.settingsWatchers.set(key, reportSettings);
     // Watchers of one host share a gate: a fatal error parks every watcher until
@@ -1235,7 +1239,7 @@ export class CodexClient {
           }
           // Recent turns can contain large image/tool payloads. Keep bootstrap
           // bounded; older turns remain available through the native cursor.
-          const readPage = () => stream.rpc('thread/turns/list', { threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'full' });
+          const readPage = () => details?.recent(stream) ?? stream.rpc('thread/turns/list', { threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'full' });
           const receiptKey = device + ':' + session, before = this.readStates.get(receiptKey);
           const [page, metadata] = await Promise.all([
             fresh ? { data: [], nextCursor: null } : readPage(),
@@ -1282,7 +1286,15 @@ export class CodexClient {
               } else restoreActive = false;
               if (stopped) return;
             } else restoreActive = false;
-            const reader = new CodexHistoryReader(metadata?.updatedAt ?? 0, () => stream.isClosed || this.holdsThread(session, device), readPage, next => {
+            const paused = () => stopped || stream.isClosed || this.holdsThread(session, device);
+            const enrich = (data: any[]) => details?.hydrate(stream, data, paused, turn => {
+              const n = ordinals.get(turn.id);
+              if (n == null || paused()) return;
+              onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main',
+                turns: [codexTurn(turn, n)], has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
+            });
+            enrich(page.data);
+            const reader = new CodexHistoryReader(metadata?.updatedAt ?? 0, paused, readPage, next => {
               const recent: Turn[] = next.data.slice().reverse().map((t: any) => {
                 if (!ordinals.has(t.id)) ordinals.set(t.id, ++ordinal);
                 return codexTurn(t, ordinals.get(t.id)!);
@@ -1290,6 +1302,7 @@ export class CodexClient {
               const live = this.syncActive(key, recent);
               latestTurn = recent.at(-1)?.turn_id;
               onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
+              enrich(next.data);
               return !!live;
             });
             this.readers.set(key, reader);

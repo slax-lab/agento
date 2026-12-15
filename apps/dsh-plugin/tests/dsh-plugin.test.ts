@@ -1321,7 +1321,7 @@ test('a network error during steer stays visible, with no automatic replay or du
   assert.equal(source.inbox(id)['next-turn'][0].content[0].text, 'one');
 });
 
-test('a cached running tail is readable but cannot cause steering into a completed turn', async t => {
+test('a cached running tail cannot send, steer or queue until a live snapshot arrives', async t => {
   let event: any;
   const calls: string[] = [];
   const source = new SessionSource({ emit() {} }, ((notify: any) => {
@@ -1335,6 +1335,13 @@ test('a cached running tail is readable but cannot cause steering into a complet
   await lease.thread.watch;
   event('dshChat', { key: row.id, ...baseline([turn(0, 'old', 'partial', 'running')]), live: false });
   assert.equal(source.remoteRunning(id), false);
+  for (const mode of ['steer', 'queue']) {
+    await assert.rejects(source.write('prompt', { sessionId: id, requestId: 'new', mode,
+      content: [{ type: 'text', text: 'next' }] }), /Mac 设备重连中/);
+  }
+  assert.deepEqual(calls, ['boot', 'index', 'watch']);
+  assert.equal(source.queues.size, 0);
+  event('dshChat', { key: row.id, ...baseline([turn(0)]), live: true });
   await source.write('prompt', { sessionId: id, requestId: 'new', mode: 'steer', content: [{ type: 'text', text: 'next' }] });
   assert.deepEqual(calls, ['boot', 'index', 'watch', 'send']);
   lease.done();
@@ -1420,4 +1427,30 @@ test('DSH can label the current custom model while the remote model catalog is e
   assert.equal(f.catalog.groups[0].models[0].id,'test-model');
   assert.deepEqual(f.catalog.routableProviders,[]);
   assert.equal(f.selectable,false);
+});
+
+test('reconnecting blocks only a selected remote composer and respects another owner', async () => {
+  const { blockComposer, reconnectReason } = await import('../src/reconnect.mjs');
+  const origin = { device: 'm1', provider: 'codex', online: true, reconnecting: true };
+  const reason = reconnectReason(origin);
+  assert.equal(reason, 'm1 设备重连中');
+  assert.equal(reconnectReason(origin, false), undefined);
+  assert.equal(reconnectReason({ ...origin, provider: 'kimi' }, true), reason);
+  assert.equal(reconnectReason({ ...origin, local: true }), undefined);
+  assert.equal(reconnectReason({ ...origin, provider: 'deepseek' }), undefined);
+  assert.equal(reconnectReason({ ...origin, reconnecting: false, loading: true }), undefined);
+  const held = new Map<string, unknown>();
+  const blocks = { set: (id: string, lock: unknown) => held.set(id, lock),
+    storeFor: (id: string) => ({ getSnapshot: () => held.get(id) }) };
+  const release = blockComposer(blocks, 'one', reason);
+  assert.ok(held.get('one'));
+  assert.equal(held.get('two'), undefined);
+  release?.();
+  assert.equal(held.get('one'), undefined);
+  const second = blockComposer(blocks, 'one', reason);
+  const foreign = { reason: 'another plugin' };
+  held.set('one', foreign);
+  second?.();
+  assert.equal(blockComposer(blocks, 'one', reason), undefined);
+  assert.equal(held.get('one'), foreign);
 });

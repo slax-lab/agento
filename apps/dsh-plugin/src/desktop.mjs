@@ -115,6 +115,7 @@ export function describe(source, id, f) {
   return {
     selected,
     ...(origin && { origin }),
+    ...(f.reconnecting !== undefined && { reconnecting: f.reconnecting }),
     ...(f.rollback && { rollback: true }),
     ...(f.files && { files: true }),
     workspace: workspaceAccess(row, f.online && origin, f.workspaceFiles),

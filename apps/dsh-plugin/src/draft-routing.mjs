@@ -43,6 +43,7 @@ export function draftTargets(source, previousId) {
         label:
           (agentNames[d.provider] || d.provider) + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name),
         online: d.status === 'online',
+        ...(d.reconnecting && { reconnecting: true }),
         local: d.remoteId === 'localhost',
         projects: [...new Set(rows.map((r) => r.cwd))],
       };
@@ -77,6 +78,7 @@ export async function dispatchDraft(ctx, source, input) {
   )
     throw Error('请选择 Agent 项目并填写任务');
   const device = source.index.devices.find((d) => d.id === deviceId);
+  if (device?.reconnecting) throw Error(device.name + ' 设备重连中，消息尚未发送');
   if (device?.access !== 'ready' || device.status !== 'online') throw Error('所选 Agent 已离线或还未配对');
   const resolved = await source.uploads.parts(
     draftId,

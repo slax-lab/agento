@@ -25,6 +25,11 @@ export function registerPreferences(ctx, source) {
                   sessionIds,
                 })),
               };
+            } else if (route === 'targets' && input.deviceId) {
+              await source.start();
+              const d = source.index.devices.find(device => device.id === input.deviceId);
+              value = d && { id: d.id, device: d.name, provider: d.provider, local: d.remoteId === 'localhost',
+                online: d.access === 'ready' && d.status === 'online', reconnecting: !!d.reconnecting };
             } else if (route === 'targets' || route === 'dispatch') {
               await source.start();
               value =

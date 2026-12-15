@@ -8,11 +8,11 @@ import { emptyConversation, reduceFrame, type Socket } from '../src/kimi';
 const hash = async (text: string) => crypto.createHash('sha256').update(text).digest('base64url');
 const key: KeyIdentity = { keyId: 'test-key', algorithm: 'ecdsa_p256_sha256', protectionClass: 'hardware_secure_enclave', publicKeySpkiDerBase64: 'test-public' };
 const enrollment: Enrollment = { client_id: 'controller', account_user_id: 'account-user', remote_control_token: 'test-only-token', expires_at: new Date(Date.now() + 3600000).toISOString(), scopes: ['remote_control_controller_websocket'] };
-async function fixture(overrides: Record<string, unknown> = {}, initializeError?: string) {
+async function fixture(overrides: Record<string, unknown> = {}, initializeError?: string, defer = false) {
   const sent: any[] = [], signed: any[] = []; let serverSeq = 0, closed = false;
   const socket: Socket = { onopen: null, onmessage: null, onerror: null, onclose: null, close() { closed = true; }, send(raw) {
     const e = JSON.parse(raw); sent.push(e);
-    if (e.message?.method === 'initialize') queueMicrotask(() => receive({ ...e, type: 'server_message', seq_id: ++serverSeq, message: { id: e.message.id, ...(initializeError ? { error: { message: initializeError } } : { result: {} }) } }));
+    if (!defer && e.message?.method === 'initialize') queueMicrotask(() => receive({ ...e, type: 'server_message', seq_id: ++serverSeq, message: { id: e.message.id, ...(initializeError ? { error: { message: initializeError } } : { result: {} }) } }));
   } };
   const receive = (data: unknown) => socket.onmessage?.({ data: JSON.stringify(data) });
   const stream = new CodexRemoteStream({ socket: () => socket, uuid: () => 'stream', sha256: hash, sign: async (_key, payload) => { signed.push(JSON.parse(decode64(payload))); return { signatureDerBase64: 'sig', algorithm: 'ecdsa_p256_sha256' }; } }, 'host', key, enrollment, {});
@@ -21,10 +21,41 @@ async function fixture(overrides: Record<string, unknown> = {}, initializeError?
   const envelope = (message: any) => ({ type: 'server_message', client_id: 'controller', env_id: 'host', stream_id: 'stream', seq_id: ++serverSeq, message });
   return { stream, sent, signed, receive, opening, socket, envelope, closed: () => closed };
 }
+test('a draining Codex history queue can delay initialization but never refreshes this stream heartbeat', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const f = await fixture({}, undefined, true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const request = f.sent[1];
+  assert.equal(request.message.method, 'initialize');
+  const other = { ...request, type: 'server_message_chunk', stream_id: 'sibling' };
+  t.mock.timers.tick(80000);
+  f.receive(other);
+  t.mock.timers.tick(20000);
+  f.receive(f.envelope({ id: request.message.id, result: {} }));
+  await f.opening;
+  t.mock.timers.tick(61000);
+  f.receive(other);
+  f.stream.wake();
+  assert.equal(f.stream.isClosed, true);
+});
+
+test('an endless sibling backlog cannot keep a Codex handshake pending indefinitely', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const f = await fixture({}, undefined, true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  for (let n = 0; n < 5; n++) {
+    t.mock.timers.tick(60000);
+    f.receive({ ...f.sent[1], type: 'server_message_chunk', stream_id: 'old' });
+  }
+  await assert.rejects(f.opening, /initialize.*超时/);
+  assert.equal(f.closed(), true);
+});
+
 test('Rejected initialization closes the authenticated socket before retry', async () => {
   const f = await fixture({}, 'initialization rejected');
   await assert.rejects(f.opening, /initialization rejected/);
   assert.equal(f.closed(), true); assert.equal(f.stream.isClosed, true);
+  assert.equal(f.sent.at(-1).type, 'client_closed');
 });
 test('Codex signs a session-bound challenge and initializes only after proof', async () => {
   const f = await fixture(); await f.opening;

@@ -42,6 +42,7 @@ export class CodexRemoteStream {
   subscribeClose(listener: (error: Error) => void) { this.closeListeners.add(listener); return () => { this.closeListeners.delete(listener); }; }
   private closed = false; private ping?: ReturnType<typeof setInterval>; private lastSeen = Date.now();
   private streamId: string;
+  private backlogAt = 0;
   onDisconnect?: (error: Error) => void;
   constructor(private io: CodexSocketIO, private envId: string, private key: KeyIdentity, private enrollment: Enrollment, private headers: Record<string, string>) { this.streamId = io.uuid(); }
   get isClosed() { return this.closed; }
@@ -61,7 +62,6 @@ export class CodexRemoteStream {
       socket.onerror = () => { clearTimeout(timer); const error = new Error('Codex 远程连接失败'); reject(error); this.fail(error); };
       socket.onclose = () => { clearTimeout(timer); const error = new Error('Codex 连接中断'); reject(error); this.fail(error); };
       socket.onmessage = event => {
-        this.lastSeen = Date.now();
         let message: any; try { message = JSON.parse(event.data); } catch { this.fail(new Error('Codex 返回了无效消息')); return; }
         if (!authenticated) {
           if (message.type !== 'device_key_challenge' || proving) { clearTimeout(timer); reject(new Error('Codex 设备认证响应异常')); this.fail(new Error('Codex 设备认证响应异常')); return; }
@@ -73,12 +73,19 @@ export class CodexRemoteStream {
         try { this.receive(message); } catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 消息解析失败')); }
       };
     });
-    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: this.io.clientVersion ?? '0.0.0' }, capabilities: { experimentalApi: true } }, 30000); this.codexHome = init?.codexHome; }
-    catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 初始化失败')); throw error; }
+    // All streams share the host's outbound queue. A reconnect can be behind
+    // large history chunks. Keep the same stream alive for the late reply.
+    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: this.io.clientVersion ?? '0.0.0' }, capabilities: { experimentalApi: true } }, 90000); this.codexHome = init?.codexHome; }
+    catch (error) {
+      // A timed-out initialize may have already created the remote connection.
+      if (!this.closed) this.close();
+      throw error;
+    }
+    this.lastSeen = Date.now();
     this.notify('initialized', {});
     this.ping = setInterval(() => {
       if (Date.now() - this.lastSeen > 60000) { this.fail(new Error('Codex 心跳超时')); return; }
-      this.envelope({ type: 'ping', state: 'foreground', skip_history: true });
+      try { this.envelope({ type: 'ping', state: 'foreground', skip_history: true }); } catch { this.fail(new Error('Codex 连接中断')); }
     }, 20000);
   }
   private async prove(c: any) {
@@ -104,7 +111,22 @@ export class CodexRemoteStream {
   rpc<T = any>(method: string, params: unknown, timeout = 45000): Promise<T> {
     const id = `ac-${++this.rpcId}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} 超时；请先刷新状态，避免重复操作`)); }, timeout);
+      const started = Date.now();
+      const expire = () => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        // A new controller is behind any in-flight history on this host.
+        // Give a draining queue time to reach initialize without extending
+        // the deadline for writes or treating sibling traffic as a heartbeat.
+        const now = Date.now(), remaining = started + 300000 - now;
+        if (method === 'initialize' && remaining > 0 && this.backlogAt >= started && now - this.backlogAt < timeout) {
+          pending.timer = setTimeout(expire, Math.min(remaining, timeout));
+          return;
+        }
+        this.pending.delete(id);
+        reject(new Error(`${method} 超时；请先刷新状态，避免重复操作`));
+      };
+      const timer = setTimeout(expire, timeout);
       this.pending.set(id, { resolve, reject, timer });
       try { this.send({ id, method, params }); } catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
@@ -112,7 +134,14 @@ export class CodexRemoteStream {
   private receive(e: any) {
     if (e.type === 'error') throw new Error(typeof e.message === 'string' ? e.message : e.error?.message || 'Codex 远程服务拒绝连接，请检查设备配对');
     if (e.type === 'ack') return;
-    if (e.client_id !== this.enrollment.client_id || e.env_id !== this.envId || e.stream_id !== this.streamId) return;
+    if (e.client_id !== this.enrollment.client_id || e.env_id !== this.envId) return;
+    if (e.stream_id !== this.streamId) {
+      if (!this.ping && e.type === 'server_message_chunk') this.backlogAt = Date.now();
+      return;
+    }
+    // The backend multiplexes other and retired streams for this client.
+    // Traffic on those streams says nothing about our own heartbeat.
+    this.lastSeen = Date.now();
     if (e.type === 'pong') {
       if (this.chunks.size) this.io.trace?.('connection', { device: this.envId, phase: 'pong-during-chunks', seq: e.seq_id, seen: this.serverSeq, pending: [...this.chunks.keys()].join(',') });
       if (e.status === 'unknown') { this.fail(new Error('Codex 会话通道已失效')); return; }

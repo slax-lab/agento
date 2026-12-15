@@ -510,3 +510,40 @@ test('partial legacy records cannot take down the whole cold sidebar', async () 
   assert.deepEqual(cold.snapshot().sessions.map(s => s.id), [sessions[0].id, 'old']);
   assert.equal(cold.snapshot().sessions[1].title, '');
 });
+
+test('remote recovery bypasses failed list backoff, survives discovery and publishes before archives', async () => {
+  let lists = 0, finishArchive!: () => void, finishList!: () => void;
+  const archiving = new Promise<void>(resolve => { finishArchive = resolve; });
+  const listing = new Promise<void>(resolve => { finishList = resolve; });
+  const published: string[] = [];
+  const hub = new AgentHub({ codex: adapter({
+    sessions: async () => {
+      if (++lists === 1) throw Error('initialize 超时');
+      await listing;
+      return { items: [session('latest', '2026-12-15T08:00:00Z')], has_more: false };
+    },
+    archived: async () => { await archiving; return []; },
+  }) }, snapshot => { if (snapshot.sessions[0]) published.push(snapshot.sessions[0].remoteId); });
+  await hub.restore();
+  await hub.refresh();
+  const device = () => hub.snapshot().devices[0];
+  const id = device().id;
+  assert.match(device().error!, /超时/);
+  hub.deviceLink(id, false);
+  await hub.refresh();
+  assert.equal(lists, 1);
+  assert.equal(device().reconnecting, true);
+  hub.deviceLink(id, true);
+  hub.deviceLink(id, true);
+  await hub.refresh();
+  finishList();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.ok(published.includes('latest'));
+  assert.equal(device().reconnecting, false);
+  assert.equal(device().loading, true);
+  finishArchive();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(lists, 2);
+  assert.equal(device().loading, false);
+  assert.equal(device().error, undefined);
+});

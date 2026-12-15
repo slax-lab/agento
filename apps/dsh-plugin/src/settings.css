@@ -807,3 +807,30 @@
   .ac-folders form input { order:-1; min-width:100% }
   .ac-folders footer { flex-wrap:wrap }
 }
+
+.ac-reconnect {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance, 16px));
+  max-width: var(--dsh-composer-card-max-width, 100%);
+  margin-inline: auto;
+  padding: 4px 12px 2px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.ac-reconnect > span {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ac-reconnect > span { animation: ac-reconnecting 1s linear infinite; }
+}
+@keyframes ac-reconnecting { to { transform: rotate(1turn); } }

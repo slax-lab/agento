@@ -9,6 +9,7 @@ export function originOf(row, device) {
     local,
     // DSH session selectors can omit the top-level agentAvailable flag.
     ...(online !== undefined && { online }),
+    ...(device.reconnecting && { reconnecting: true }),
     device: local ? '本机' : device.name || row.provider,
     deviceId: local ? 'localhost' : row.deviceId,
     id: row.deviceId,
