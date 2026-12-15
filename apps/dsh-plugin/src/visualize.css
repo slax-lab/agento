@@ -1,9 +1,10 @@
+.ac-visual-host { margin: 12px 0; }
 dialog.ac-visual {
   box-sizing: border-box;
   display: block;
   position: relative;
   inset: auto;
-  margin: 12px 0;
+  margin: 0;
   width: 100%;
   max-width: 100%;
   padding: 0;
@@ -16,10 +17,17 @@ dialog.ac-visual {
 }
 dialog.ac-visual:modal {
   position: fixed;
-  inset: 0;
+  /* Electron's draggable title strip can intercept a top-layer button. */
+  --ac-visual-top: max(var(--dsh-frame-overlay-top, 0px), 3vh, 12px);
+  --ac-visual-bottom: max(3vh, 12px);
+  -webkit-app-region: no-drag;
+  inset: var(--ac-visual-top) 0 var(--ac-visual-bottom);
   margin: auto;
-  width: min(96vw, 1440px);
-  max-height: 94vh;
+  width: min(calc(100vw - 32px), 1440px);
+  height: calc(100dvh - var(--ac-visual-top) - var(--ac-visual-bottom));
+  max-height: none;
+  display: flex;
+  flex-direction: column;
   box-shadow: 0 12px 60px #0004;
 }
 .ac-visual::backdrop { background: #0006; }
@@ -29,7 +37,17 @@ dialog.ac-visual:modal {
   gap: 4px;
   color: var(--dsw-alias-label-secondary, inherit);
 }
-.ac-visual-bar { padding: 5px 7px 5px 14px; }
+.ac-visual-bar { padding: 5px 7px 5px 14px; flex: none; -webkit-app-region: no-drag; }
+.ac-visual:not(:modal) [data-visual-action="close"],
+.ac-visual:modal [data-visual-action="expand"] { display: none; }
+.ac-visual [data-visual-action="close"] {
+  color: var(--dsw-alias-label-primary, CanvasText);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  padding: 10px;
+  border-radius: 50%;
+  -webkit-app-region: no-drag;
+}
+.ac-visual [data-visual-action="close"]:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .ac-visual-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ac-visual button {
   color: inherit;
@@ -46,4 +64,4 @@ dialog.ac-visual:modal {
 .ac-visual-status button { color: var(--dsw-alias-label-primary); flex: none; }
 .ac-visual iframe { display: block; width: 100%; height: var(--ac-visual-height, 360px); border: none; }
 .ac-visual[data-wide=true] iframe { height: var(--ac-visual-height, 520px); }
-.ac-visual:modal iframe { height: calc(94vh - 44px); }
+.ac-visual:modal iframe { flex: 1; min-height: 0; height: auto; }

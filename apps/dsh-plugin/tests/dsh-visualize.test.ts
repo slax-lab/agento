@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { History } from '../src/history.mjs';
 import { workspaceCall } from '../src/workspace-files.mjs';
-import { previewAddress, readVisual, visualDocument } from '../src/visual-document.mjs';
+import {
+  closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, readVisual, visualDocument,
+} from '../src/visual-document.mjs';
 import { visualizeMarkdown } from '../src/visualize.mjs';
 
 const sid = 'agent-connect-fork';
@@ -89,4 +91,64 @@ test('remote previews read only through the owning workspace, including offline 
   const html = visualDocument('<script>init()</script>', 'body{}');
   assert.ok(html.indexOf("default-src 'none'") < html.indexOf('init()'));
   assert.match(html, /frame-src 'none'/);
+});
+
+function visualFixture() {
+  const focus: string[] = [];
+  const style = {
+    height: '',
+    removeProperty() { this.height = ''; },
+  };
+  const dialog = {
+    open: true,
+    modal: false,
+    parentElement: { style },
+    offsetHeight: 632,
+    getBoundingClientRect: () => ({ left: 10, top: 68, right: 900, bottom: 600 }),
+    matches(selector: string) { return selector === ':modal' && this.modal; },
+    close() { this.open = this.modal = false; },
+    show() { this.open = true; },
+    showModal() { this.open = this.modal = true; },
+    querySelector(selector: string) { return { focus: () => focus.push(selector) }; },
+  };
+  return { dialog, style, focus };
+}
+
+test('an expanded preview reserves its inline space and only its own frame can dismiss it', () => {
+  const { dialog, style, focus } = visualFixture();
+  const frame = { contentWindow: {} };
+  const escape = { type: 'ac-visual-dismiss' };
+  openVisual(dialog);
+  openVisual(dialog);
+  assert.equal(style.height, '632px');
+  assert.equal(dialog.modal, true);
+  assert.match(focus[0], /close/);
+  handleVisualMessage(dialog, frame, { source: {}, data: escape });
+  handleVisualMessage(dialog, frame, { source: frame.contentWindow, data: { type: 'close' } });
+  assert.equal(dialog.modal, true);
+  handleVisualMessage(dialog, frame, { source: frame.contentWindow, data: escape });
+  closeVisual(dialog);
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.modal, false);
+  assert.equal(style.height, '');
+  assert.equal(focus.length, 2);
+  assert.match(focus[1], /expand/);
+  openVisual(dialog);
+  closeVisual(dialog);
+  assert.equal(dialog.modal, false);
+  assert.equal(focus.length, 4);
+});
+
+test('only clicks beyond a modal preview count as backdrop clicks', () => {
+  const { dialog } = visualFixture();
+  const hit = (clientX: number, clientY: number, target: object = dialog) =>
+    onBackdrop({ currentTarget: dialog, target, clientX, clientY });
+  assert.equal(hit(2, 150), false);
+  openVisual(dialog);
+  assert.equal(hit(2, 150), true);
+  assert.equal(hit(450, 50), true);
+  assert.equal(hit(910, 210), true);
+  assert.equal(hit(480, 602), true);
+  assert.equal(hit(50, 86), false);
+  assert.equal(hit(2, 150, {}), false);
 });

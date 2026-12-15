@@ -15,14 +15,54 @@ export async function readVisual(files, sid, path, signal) {
   return new TextDecoder('utf-8', { fatal: true }).decode(data);
 }
 
-// Only the height comes back. No application services or file loading
-// callbacks are exposed to the isolated document.
+// The sandbox may resize or dismiss its own preview. It has no file or host APIs.
+export function handleVisualMessage(dialog, frame, event) {
+  if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+  if (event.data?.type === 'ac-visual-dismiss') {
+    closeVisual(dialog);
+    return;
+  }
+  if (event.data?.type !== 'ac-visual-height') return;
+  const height = event.data.height;
+  if (Number.isSafeInteger(height) && height > 0)
+    frame.style.setProperty('--ac-visual-height', Math.max(80, Math.min(1100, height)) + 'px');
+}
+
+// Keep the iframe mounted and reserve its place in the transcript while the
+// dialog is in the top layer. Native modal state owns all dismissal paths.
+export function openVisual(dialog) {
+  if (!dialog?.open || dialog.matches(':modal')) return;
+  dialog.parentElement.style.height = dialog.offsetHeight + 'px';
+  dialog.close();
+  dialog.showModal();
+  dialog.querySelector('[data-visual-action="close"]').focus({ preventScroll: true });
+}
+
+export function closeVisual(dialog) {
+  if (!dialog?.matches(':modal')) return;
+  dialog.close();
+  dialog.show();
+  dialog.parentElement.style.removeProperty('height');
+  dialog.querySelector('[data-visual-action="expand"]').focus({ preventScroll: true });
+}
+
+export function onBackdrop(event) {
+  const dialog = event.currentTarget;
+  if (dialog !== event.target || !dialog.matches(':modal')) return false;
+  const { left, right, top, bottom } = dialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
 export function visualDocument(html, style) {
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-src 'none'";
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>${style}</style>
 <script>
+addEventListener('keydown',event=>{
+  if(event.isTrusted && event.key==='Escape' && !event.isComposing && !event.repeat)
+    parent.postMessage({type:'ac-visual-dismiss'},'*');
+},true);
 addEventListener('DOMContentLoaded',()=>{
   let last;
   new ResizeObserver(()=>{

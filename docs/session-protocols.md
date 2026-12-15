@@ -2,11 +2,11 @@
 
 **English** · [简体中文](session-protocols.zh-CN.md) · [Developer guide](README.md)
 
-Checked on 2026-12-15 with Agent Connect 0.4.68, DSH 0.3.0-rc.1, Codex CLI 0.177.4 and Kimi Code Web 2.9.0. These features cover Codex app-server sessions and remote Kimi Code sessions. A local Kimi ACP session can have a different set of capabilities.
+Checked on 2026-12-15 with Agent Connect 0.4.69, DSH 0.3.0-rc.1, Codex CLI 0.177.4 and Kimi Code Web 2.9.0. These features cover Codex app-server sessions and remote Kimi Code sessions. A local Kimi ACP session can have a different set of capabilities.
 
 ## Interactive previews
 
-Codex `visualize` references display HTML diagrams and mockups where they appear in the reply, including earlier turns and forks. The preview reads the current file from the session workspace as it approaches the viewport. Expand it, reload it, or open the file in the DSH sidebar.
+Codex `visualize` references display HTML diagrams and mockups where they appear in the reply, including earlier turns and forks. The preview reads the current file from the session workspace as it approaches the viewport. Expand it, reload it, or open the file in the DSH sidebar. To return to the conversation, click **×**, press **Esc**, or click the dimmed area outside the expanded preview. Your selection stays in place.
 
 Inline previews run in an isolated sandbox. Use self-contained files with embedded styles and scripts. External libraries, Codex host tools and paths outside the project are unavailable. Retry after reconnecting the device.
 
