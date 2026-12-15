@@ -19,7 +19,7 @@ import { Uploads } from './uploads.mjs';
 import { PluginRuntime } from './runtime.mjs';
 import { History, sessionId } from './history.mjs';
 import { RemoteArchives } from './archives.mjs';
-import { deviceProjects, followProjects } from './workspaces.mjs';
+import { deviceProjects, followProjects, pinImportedSession } from './workspaces.mjs';
 import { registerCommands } from './commands.mjs';
 
 export const inject = [
@@ -1060,6 +1060,7 @@ export function apply(ctx) {
     delete: groupMutation,
     insertBefore: groupMutation,
     insertSessionBefore: groupMutation,
+    pinSession: routed(({ sessionId }) => pinImportedSession(source, sessionId)),
     async archiveAllSessions(original, request, ...args) {
       const result = await groupMutation(original, request, ...args);
       return { ...result, archivedSessionIds: source.archives.merge(result.archivedSessionIds) };

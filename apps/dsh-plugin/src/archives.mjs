@@ -63,7 +63,7 @@ export class RemoteArchives {
         }
         cursor = page.cursor;
       } while (cursor);
-      this.replace(deviceId, rows);
+      await this.replace(deviceId, rows);
     })().catch(e => {
       if (valid()) this.source.ctx.logger?.warn('Agent Connect 归档刷新失败：' + e.message);
     }).finally(() => { if (valid()) this.readers.delete(deviceId); });
@@ -71,7 +71,19 @@ export class RemoteArchives {
     return task;
   }
 
-  replace(deviceId, rows) {
+  // DSH normally removes the pin when archiving. Imported sessions bypass
+  // that command, so do it only after the provider confirms the archive.
+  async clearPin(id) {
+    const { workspaceRegistry, logger } = this.source.ctx;
+    try {
+      await workspaceRegistry?.unpinSession?.(id);
+    } catch (error) {
+      // A failed local write cannot undo the archive. Retry on refresh.
+      logger?.warn('Agent Connect 取消已归档会话置顶失败：' + error.message);
+    }
+  }
+
+  async replace(deviceId, rows) {
     const { source } = this;
     const device = source.index.devices.find(d => d.id === deviceId);
     if (!device || device.access !== 'ready') return;
@@ -101,6 +113,9 @@ export class RemoteArchives {
     for (const summary of added) changes.set(summary.sessionId, undefined);
     if (added.length || removed.length) source.invalidateGroups();
     source.announceRows(changes);
+    // A missing live row alone can also mean a disconnected device.
+    const pins = source.ctx.workspaceRegistry?.pinnedSessionIds ?? [];
+    await Promise.all(pins.filter(id => rows.has(id) && this.rows.has(id)).map(id => this.clearPin(id)));
   }
 
   async change(id, restore) {
@@ -115,7 +130,10 @@ export class RemoteArchives {
         const active = await source.call('studio', { action: 'restoreArchive', deviceId: row.deviceId,
           remoteId: row.remoteId, title: row.title, cwd: row.cwd, updatedAt: row.updatedAt });
         if (active.id !== row.id) throw Error('恢复的会话与原会话不匹配');
-      } else await source.call('sessionAction', { key: row.id, action: 'archive' });
+      } else {
+        await source.call('sessionAction', { key: row.id, action: 'archive' });
+        await this.clearPin(id);
+      }
       this.readers.delete(row.deviceId);
       const snapshot = await source.call('index');
       if (!restore && snapshot.devices.some(d => d.id === row.deviceId && d.access === 'ready'))

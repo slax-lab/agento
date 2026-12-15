@@ -2,7 +2,11 @@
 
 **English** · [简体中文](session-protocols.zh-CN.md) · [Developer guide](README.md)
 
-Checked on 2026-12-15 with Agent Connect 0.4.69, DSH 0.3.0-rc.1, Codex CLI 0.177.4 and Kimi Code Web 2.9.0. These features cover Codex app-server sessions and remote Kimi Code sessions. A local Kimi ACP session can have a different set of capabilities.
+Checked on 2026-12-15 with Agent Connect 0.4.70, DSH 0.3.0-rc.2, Codex CLI 0.177.4 and Kimi Code Web 2.9.0. These features cover Codex app-server sessions and remote Kimi Code sessions. A local Kimi ACP session can have a different set of capabilities.
+
+## Pin a session
+
+Use **Pin session** in the DSH sidebar. DSH stores one pin order per profile. The same conversation stays pinned in the flat list and within its Agent, device and workspace groups. You can pin a cached conversation while the device is offline. Confirmed archiving removes its pin. Pinning does not open the conversation or change the provider's own client settings.
 
 ## Interactive previews
 

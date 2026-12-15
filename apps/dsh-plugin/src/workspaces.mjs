@@ -3,6 +3,24 @@ import { basename } from 'node:path';
 
 import { sessionId } from './history.mjs';
 
+// Imported ids live in SessionSource, outside DSH's session log. Let the
+// registry perform its normal queued, durable pin with a lookup scoped to
+// this one request. Never modify the shared registry or open an Agent thread.
+export async function pinImportedSession(source, id) {
+  const registry = source.ctx.workspaceRegistry;
+  const known = () => !source.disposed && source.rows.has(id) &&
+    !source.archives.rows.has(id) && !source.archives.pending.has(id);
+  if (!known()) throw Error('该会话已归档或不可用');
+  const scoped = new Proxy(registry, {
+    get(target, key) {
+      if (key === 'sessionKnown') return candidate => candidate === id && known();
+      return target[key];
+    },
+  });
+  await scoped.pinSession(id);
+  return { pinnedSessionIds: [...registry.pinnedSessionIds] };
+}
+
 export function deviceProjects(rows, devices) {
   const groups = new Map();
   for (const [id, { row, summary }] of rows) {

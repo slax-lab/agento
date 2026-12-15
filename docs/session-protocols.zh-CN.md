@@ -2,7 +2,11 @@
 
 [English](session-protocols.md) · **简体中文** · [开发指南](README.zh-CN.md)
 
-2026 年 12 月 15 日核对了 Agent Connect 0.4.69、DSH 0.3.0-rc.1、Codex CLI 0.177.4 和 Kimi Code Web 2.9.0。下文适用于使用 app-server 的 Codex 和远程 Kimi Code。本机通过 ACP 启动的 Kimi 能力可能不同。
+2026 年 12 月 15 日核对了 Agent Connect 0.4.70、DSH 0.3.0-rc.2、Codex CLI 0.177.4 和 Kimi Code Web 2.9.0。下文适用于使用 app-server 的 Codex 和远程 Kimi Code。本机通过 ACP 启动的 Kimi 能力可能不同。
+
+## 置顶会话
+
+在 DSH 侧栏选择「置顶会话」。同一份 DSH 配置里的单列表和各个 Agent、设备、工作区分组共享置顶顺序。设备离线时也可以置顶已缓存的对话。确认归档后会自动取消该条对话的置顶。置顶不会打开对话，也不会修改各 Agent 独立客户端里的设置。
 
 ## 交互预览
 

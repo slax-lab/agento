@@ -585,7 +585,7 @@ test('changing native views never tombstones a group and carries forward pin and
   };
   async function* original(signal: AbortSignal) {
     yield { type: 'baseline', value: { items: [workspace], archivedSessionIds: [], pinnedSessionIds: [] } };
-    yield { type: 'pinned', pinnedSessionIds: ['local'] };
+    yield { type: 'pinned', pinnedSessionIds: [id, 'local'] };
     yield { type: 'archived', archivedSessionIds: ['archived'] };
     if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
   }
@@ -601,7 +601,7 @@ test('changing native views never tombstones a group and carries forward pin and
       source.groupListeners.forEach(change => change());
       const frame = await next();
       assert.equal(frame.type, 'replace');
-      assert.deepEqual(frame.value.pinnedSessionIds, ['local']);
+      assert.deepEqual(frame.value.pinnedSessionIds, [id, 'local']);
       assert.deepEqual(frame.value.archivedSessionIds, ['archived']);
       assert.deepEqual(frame.value.items.flatMap((w: typeof workspace) => w.sessionIds).sort(), [id, 'local'].sort());
       if (mode === 'agents') assert.deepEqual(frame.value.items, first.value.items);
