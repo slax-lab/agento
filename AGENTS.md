@@ -1,5 +1,11 @@
 Agento is an npm workspaces monorepo with a Go relay. Run `npm ci`, `npm run lint`, `npm run typecheck` and `npm test` from the repository root. For relay changes also run `npm run relay:test` and `npm run relay:smoke`. Keep shared code in `packages/core` and `packages/transport` independent of applications. The DSH distribution manifest is `apps/dsh-plugin/manifest.json`. Build it with `npm run package:dsh` from the root.
 
+## DSH plugin releases
+
+When the project owner requests a DSH plugin fix or feature, include publication in the task unless they ask to hold it. After verification passes, follow [the release guide](docs/dsh-release.md) without waiting for a separate release request. Push the tested commit and version tag, publish the same archive to GitHub Releases and npm, and verify the latest version and archive on npm and npmmirror. Test the upgrade in an isolated DSH profile. Report any channel still pending and the reason.
+
+## Mobile app
+
 The Expo instructions below apply to `apps/mobile`. Run Expo and EAS commands there. Paths in the mobile instructions are relative to that workspace. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data
