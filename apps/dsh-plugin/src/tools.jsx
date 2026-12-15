@@ -1,10 +1,10 @@
-import { registerActivity } from './agent-activity.jsx';
+import { registerActivity, StepMark } from './agent-activity.jsx';
 import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { phase, groupActivity } from './agent-activity.mjs';
+import { phase, phaseLabels, activityTabs, groupActivity } from './agent-activity.mjs';
 import {
-  Button, SegmentedControl, IconCheckCircleFillRegular, IconAgentsOutlineRegular,
-  IconChevronRightOutlineRegular, IconRefreshOutlineRegular, IconTerminalOutlineRegular, StateDot,
+  Button, SegmentedControl, IconAgentsOutlineRegular,
+  IconChevronRightOutlineRegular, IconRefreshOutlineRegular, IconTerminalOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
 import { maxMembers } from './task-group.mjs';
@@ -290,16 +290,6 @@ function Output({ sid, id }) {
     </>
   );
 }
-const phaseLabels = {
-  running: '进行中',
-  attention: '待处理',
-  done: '已完成',
-  failed: '失败',
-  waiting: '等待中',
-  canceled: '已取消',
-  inactive: '空闲',
-};
-
 function PlanSteps({ entries }) {
   if (!entries?.length) return null;
   return (
@@ -308,17 +298,7 @@ function PlanSteps({ entries }) {
         const status = phase(step.status);
         return (
           <li key={index} data-phase={status}>
-            <span role="img" aria-label={phaseLabels[status]} title={phaseLabels[status]}>
-              {status === 'done' ? (
-                <IconCheckCircleFillRegular size={15} />
-              ) : status === 'running' ? (
-                <StateDot state="ongoing" size={15} />
-              ) : (
-                <span className="ac-step-mark">
-                  {['attention', 'failed'].includes(status) ? '!' : status === 'canceled' ? '×' : ''}
-                </span>
-              )}
-            </span>
+            <StepMark status={status} />
             {step.step || step.content || step.title}
           </li>
         );
@@ -327,9 +307,20 @@ function PlanSteps({ entries }) {
   );
 }
 
-function WorkItem({ Icon, title, description, status, children }) {
+function WorkItem({ Icon, title, description, status, children, focused }) {
   const [open, setOpen] = useState(false);
   const state = phase(status);
+  if (focused)
+    return (
+      <div className="ac-work-focused">
+        <h3>
+          <Icon size={16} />
+          {title}
+          <span data-phase={state}>{labels[status] || phaseLabels[state]}</span>
+        </h3>
+        <div className="ac-work-body">{children}</div>
+      </div>
+    );
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
@@ -344,17 +335,35 @@ function WorkItem({ Icon, title, description, status, children }) {
   );
 }
 
-function Activity({ sid, run, quote }) {
+function Activity({ sid, kind, run, quote }) {
+  const [target, setTarget] = useState();
+  const planOnly = kind === activityTabs.plan;
+  const agentsOnly = kind === activityTabs.agent;
+  const jobsOnly = kind === activityTabs.job;
   const [child, setChild] = useState(''),
     [watch, setWatch] = useState(''),
     [cursor, setCursor] = useState();
-  const query = useTool(sid, 'activity', { cursor }, (v) =>
-    !child &&
-    (v.running ||
-      v.jobs.some((j) => j.active) ||
-      v.children.some((c) => ['working', 'running'].includes(c.status)))
-      ? 4000
-      : 0,
+  usePane(
+    sid,
+    kind,
+    useCallback(({ item }) => {
+      setTarget(item);
+      setChild('');
+      setWatch('');
+      setCursor();
+    }, []),
+  );
+  const query = useTool(
+    sid,
+    'activity',
+    { cursor, section: planOnly ? 'plan' : agentsOnly ? 'agent' : 'job' },
+    (v) =>
+      !child &&
+      (v.running ||
+        (jobsOnly && v.jobs.some((j) => j.active)) ||
+        (agentsOnly && v.children.some((c) => phase(c.status) === 'running')))
+        ? 4000
+        : 0,
   );
   const d = query.data;
   const control = async (j, op) => {
@@ -370,8 +379,15 @@ function Activity({ sid, run, quote }) {
       </>
     );
   const plan = d?.plan ?? d?.plans?.[d.planTurn]?.entries ?? [];
-  const explanation = d?.plans?.[d.planTurn]?.explanation;
-  const { agents, tasks } = groupActivity(d?.children || [], d?.jobs || []);
+  const explanation = d?.explanation ?? d?.plans?.[d.planTurn]?.explanation;
+  const groups = groupActivity(d?.children || [], d?.jobs || []);
+  const agents = !agentsOnly ? [] : groups.agents.filter((a) => !target || 'agent/' + a.child.id === target);
+  const tasks = !jobsOnly ? [] : groups.tasks.filter((j) => !target || 'job/' + j.id === target);
+  const empty = planOnly
+    ? !d?.goal && !plan.length && !explanation
+    : agentsOnly
+      ? !agents.length
+      : !tasks.length && !d?.note;
   const jobControls = (j, actions) => (
     <>
       <div className="ac-work-actions">
@@ -405,13 +421,13 @@ function Activity({ sid, run, quote }) {
         <IconRefreshOutlineRegular size={16} />
       </button>
       <Status {...query} />
-      {d?.goal && (
+      {planOnly && d?.goal && (
         <section>
           <h3>目标</h3>
           <div className="ac-prose">{d.goal.objective || info(d.goal)}</div>
         </section>
       )}
-      {(!!plan.length || explanation) && (
+      {planOnly && (!!plan.length || explanation) && (
         <section>
           <h3>
             任务计划{' '}
@@ -427,9 +443,11 @@ function Activity({ sid, run, quote }) {
       )}
       {!!agents.length && (
         <section>
-          <h3>
-            子 Agent <span>{agents.length}</span>
-          </h3>
+          {!target && (
+            <h3>
+              子 Agent <span>{agents.length}</span>
+            </h3>
+          )}
           {agents.map(({ child: a, jobs }, i) => {
             const name = a.path || a.role || '成员 ' + (a.index ?? i + 1);
             const entries = d.childPlans?.[a.id]?.entries;
@@ -438,6 +456,7 @@ function Activity({ sid, run, quote }) {
             return (
               <WorkItem
                 key={a.id}
+                focused={!!target}
                 Icon={IconAgentsOutlineRegular}
                 title={name}
                 status={a.status}
@@ -472,13 +491,14 @@ function Activity({ sid, run, quote }) {
           })}
         </section>
       )}
-      {(!!tasks.length || d?.note) && (
+      {jobsOnly && (!!tasks.length || d?.note) && (
         <section>
-          <h3>后台任务 {!!tasks.length && <span>{tasks.length}</span>}</h3>
+          {!target && <h3>后台任务 {!!tasks.length && <span>{tasks.length}</span>}</h3>}
           {d.note && <small>{d.note}</small>}
           {tasks.map((j) => (
             <WorkItem
               key={j.id}
+              focused={!!target}
               Icon={IconTerminalOutlineRegular}
               title={j.kind === 'terminal' ? '终端' : j.kind === 'subagent' ? '子 Agent' : j.kind || '任务'}
               description={j.command || j.task}
@@ -496,10 +516,18 @@ function Activity({ sid, run, quote }) {
           ))}
         </section>
       )}
-      {d && !d.goal && !plan.length && !explanation && !agents.length && !tasks.length && !d.note && (
-        <div className="ac-work-empty">暂无计划或后台任务</div>
+      {d && empty && (
+        <div className="ac-work-empty">
+          {target
+            ? '此项已不在当前任务列表中'
+            : planOnly
+              ? '暂无执行计划'
+              : agentsOnly
+                ? '暂无子 Agent'
+                : '暂无后台任务'}
+        </div>
       )}
-      {(cursor || d?.cursor) && (
+      {jobsOnly && !target && (cursor || d?.cursor) && (
         <div className="ac-work-actions">
           {cursor && <button onClick={() => setCursor()}>首页</button>}
           {d?.cursor && <button onClick={() => setCursor(d.cursor)}>下一页</button>}
@@ -882,7 +910,8 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
     }
   };
   const provider = ctx.sessions.list.getSnapshot().byId[sid]?.projectionValues?.agentConnectOrigin?.provider;
-  const Body = { 'ac-tasks': Tasks, 'ac-history': Transcript, 'ac-activity': Activity }[kind] || Details;
+  const Body = Object.values(activityTabs).includes(kind)
+    ? Activity : { 'ac-tasks': Tasks, 'ac-history': Transcript }[kind] || Details;
   return (
     <section className="ac-tools ac-pane">
       {error && (
@@ -900,13 +929,15 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
 
 const tabs = [
   ['ac-tasks', '任务调度'],
-  ['ac-activity', '执行进度'],
+  [activityTabs.plan, '执行进度'],
+  [activityTabs.agent, 'Agent 详情'],
+  [activityTabs.job, '任务详情'],
   ['ac-history', '记录与引用'],
   ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],
 ];
 export function registerStudio(ctx, rewindState) {
-  registerActivity(ctx, sid => openPane(ctx, sid, 'ac-activity'));
+  registerActivity(ctx, (sid, field, item) => openPane(ctx, sid, activityTabs[field], { item: field === 'plan' ? undefined : item }));
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
   const available = s => !!s.sessionId;
   let suggestions;
@@ -952,7 +983,9 @@ export function registerStudio(ctx, rewindState) {
     ['rollback', '撤回消息', 'ac-history', { mine: true }],
     ['handoff', '交给其他 Agent 接手', 'ac-handoff'],
     ['tasks', '任务调度', 'ac-tasks'],
-    ['agents', '子 Agent 与后台任务', 'ac-activity'],
+    ['progress', '执行进度', activityTabs.plan],
+    ['agents', '后台 Agent', activityTabs.agent],
+    ['jobs', '后台任务', activityTabs.job],
     ...[
       ['permissions', '权限与模式', 'permission'],
       ['plan', '计划模式', 'plan'],

@@ -39,7 +39,9 @@ The [session stats adapter](../apps/dsh-plugin/src/session-stats.mjs) publishes 
 
 | Entry point | What it does |
 | --- | --- |
-| `/ac-agents` | Shows Codex plans by turn, progress explanations, Kimi to-do lists, child progress when available and background tasks. The optional DSH Timeline plugin can read these snapshots as task trees. An empty list clears progress. |
+| `/ac-progress` | Shows the current Codex plan or Kimi to-do list. The DSH Timeline plugin can also read plan snapshots as task trees. An empty list clears progress. |
+| `/ac-agents` | Shows subagents and their individual steps, results and controls when available. |
+| `/ac-jobs` | Shows background jobs and any available terminal controls. |
 | `/ac-plan`, `/ac-swarm`, `/ac-goal` | Uses Codex collaboration modes or Kimi profile controls as advertised. Codex applies mode selection with the next message. Kimi confirms configuration through the session API. DSH can display submitted plan documents and provider goals. |
 | Queue | The DSH inbox merges provider and local pending messages. Plain messages can use the provider queue. Attachments, handoffs and per-message settings stay in the desktop queue. Queue changes are checked against fresh state. |
 | `/ac-native` | Opens provider tools on demand. Codex supports event and realtime history, attachment metadata, voice and plugin lists and search on supported hosts. Kimi offers wait, continue, context usage, per-turn file versions and worktree operations when available. Search is scoped to the device and visible sessions. Kimi servers may disable indexing. |

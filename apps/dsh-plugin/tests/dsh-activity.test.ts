@@ -185,3 +185,18 @@ test('activity details keep controls on each child and preserve orphan and termi
   ]);
   assert.deepEqual(tasks, [jobs[3], jobs[2]]);
 });
+
+test('floating previews isolate progress, agents and jobs and keep stable target IDs', async () => {
+  const { previewRows, activityTabs } = await import('../src/agent-activity.mjs');
+  const step = { id: 'step/0', status: 'running', text: 'verify' };
+  const done = { id: 'agent/old', status: 'done', text: 'draft' };
+  const agent = { id: 'agent/member/7', status: 'running', text: 'review' };
+  const job = { id: 'job/["main","task/1"]', status: 'attention', text: 'test' };
+  const view = { plan: [step], rows: [done, job, agent] };
+  assert.deepEqual(previewRows(view, 'plan'), [step]);
+  assert.deepEqual(previewRows(view, 'agent'), [agent, done]);
+  assert.deepEqual(previewRows(view, 'job'), [job]);
+  assert.deepEqual(previewRows(undefined, 'agent'), []);
+  assert.deepEqual(view.rows, [done, job, agent]);
+  assert.equal(new Set(Object.values(activityTabs)).size, 3);
+});

@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.74`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.75`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
@@ -28,7 +28,7 @@ dsh-agent-connect
 
 - 新建对话时先选 Agent。远程 Codex 和 Kimi Code 支持浏览目标设备的目录，或输入那台设备上的绝对路径。
 - 点击模型选择器或输入 `/model` 切换模型。Kimi 按提供方分组，本机 Kimi 需要 CLI 支持 `kimi provider list --json` 才能读取模型列表。
-- 在 `/ac-agents` 查看进度，在 `/ac-native` 打开远端会话工具。不同设备可提供的[底栏统计和会话功能](../../docs/session-protocols.zh-CN.md)有所不同。
+- 悬停预览进度、Agent 或后台任务，点击「详情」查看对应内容。用 `/ac-progress`、`/ac-agents`、`/ac-jobs` 分别打开各自的列表，用 `/ac-native` 打开远端会话工具。不同设备可提供的[底栏统计和会话功能](../../docs/session-protocols.zh-CN.md)有所不同。
 - 在支持撤回的 Codex 或远程 Kimi Code 会话中，将鼠标移到自己的消息上，点击「从这里撤回」，也可通过 `/ac-rollback` 选择提问。确认后会在原会话中删除这轮及之后的全部对话，无法撤销。工作区文件保持不变。
 - 打开对话查看历史消息和附件。离线时可以查看已缓存的内容。如果原设备和缓存中都没有附件，历史消息可能只显示路径。
 - 在已完成的回复下分叉，可保留截至该轮的历史。侧栏菜单可复制完整对话。部分旧版 Kimi 服务和本机 ACP 会话仅支持任务结束后完整分叉。

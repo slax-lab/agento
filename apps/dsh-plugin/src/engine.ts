@@ -233,6 +233,14 @@ async function studio(p: any): Promise<any> {
     const e = await pool.ready(open(key)),
       client = clients[row.provider] as any;
     const codex = row.provider === 'codex' || row.provider === 'codex-local';
+    if (action === 'activity' && p.section === 'plan') {
+      const c = e.conversation;
+      const current = c.planTurn ? c.plans?.[c.planTurn] : undefined;
+      return {
+        children: [], jobs: [], running: c.turns.at(-1)?.status === 'running',
+        goal: c.goal, plan: c.plan ?? current?.entries, explanation: current?.explanation,
+      };
+    }
     const { children, jobs } = activity(e.conversation);
     if (action === 'child') {
       if (!children.some((a) => a.id === p.child) || !client.childHistory)
@@ -260,7 +268,7 @@ async function studio(p: any): Promise<any> {
       );
     }
     let note, cursor;
-    if (codex) {
+    if (codex && (!p.section || p.section === 'job')) {
       try {
         const page = await client.terminals(device.remoteId, row.remoteId, p.cursor);
         cursor = page.nextCursor;

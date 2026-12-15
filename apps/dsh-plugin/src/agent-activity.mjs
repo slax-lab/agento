@@ -80,3 +80,17 @@ export function groupActivity(children, jobs) {
     tasks: tasks.sort((a, b) => byActivity(ongoing(a), ongoing(b))),
   };
 }
+
+export const activityTabs = { plan: 'ac-activity', agent: 'ac-agents', job: 'ac-jobs' };
+export const phaseLabels = {
+  running: '进行中', attention: '待处理', done: '已完成', failed: '失败',
+  waiting: '等待中', canceled: '已取消', inactive: '空闲',
+};
+
+// The preview and native session panel share one filtered view of the live
+// projection. No RPCs, job watches or thread resumes just to open a preview.
+export function previewRows(value, field) {
+  if (field === 'plan') return value?.plan || [];
+  const rows = value?.rows?.filter(row => row.id.startsWith(field + '/')) || [];
+  return rows.filter(active).concat(rows.filter(row => !active(row)));
+}
