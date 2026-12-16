@@ -437,6 +437,7 @@ test('WorkBuddy opens a scoped ACP channel only after selection and posts a foll
       if (url.includes('?page=')) return Response.json({ tasks: [{ task_id: 'task', name: 'One' }], total: 1 });
       return Response.json({
         task_id: 'task',
+        status: 'completed',
         link: 'https://acp.workbuddy.cn/sessions/task',
         token: 'session-only',
       });
@@ -481,7 +482,33 @@ test('WorkBuddy opens a scoped ACP channel only after selection and posts a foll
   for (let n = 0; n < 50 && !v.status.length; n++) await delay(10);
   assert.equal(v.status.at(-1), '已连接');
   assert.equal(v.frames.find((f) => f.type === 'turns').turns[0].items[0].text, 'prior');
+  assert.deepEqual(await w.result('task', () => {}), { status: 'completed', summary: 'prior' });
   await w.send('task', 'next', 'mid');
   await delay(10);
   assert.deepEqual(sent, ['initialize', 'session/load', 'session/prompt']);
+});
+
+test('WorkBuddy reads only replies after the returned message and rejects ambiguous or mixed conversation results', async t => {
+  const pc = new WorkBuddyPC(profile({ kind: 'workbuddy-pc', token: 'test' }));
+  const cloud = new WorkBuddy(profile({ kind: 'workbuddy', token: 'test' }));
+  t.after(() => { pc.close(); cloud.close(); });
+  let other = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: any) => {
+    if (url.endsWith('/tasks/x')) return Response.json({ task_id: 'x', status: 'failed' });
+    if (url.endsWith('/tasks/y')) return Response.json({ task_id: 'wrong', status: 'completed' });
+    if (options.body) return Response.json({ message_id: 'user-1' });
+    assert.equal(new URL(url).searchParams.get('message_id'), 'user-1');
+    return Response.json({ messages: [
+      ...(other ? [{ message_id: 'user-2', role: 'user', content: ['other task'] }] : []),
+      { message_id: 'a', role: 'assistant', msg_type: 'text', content: ['reply'] },
+    ] });
+  });
+  const { prompt_id } = await pc.send('assistant', 'demo');
+  assert.equal((await pc.result(prompt_id, () => {})).summary, 'reply');
+  other = true;
+  const uncertain = await pc.result(prompt_id, () => {});
+  assert.equal(uncertain.status, 'unknown');
+  assert.equal(uncertain.summary, undefined);
+  assert.equal((await cloud.result('x', () => {})).status, 'failed');
+  await assert.rejects(cloud.result('y', () => {}), /不匹配/);
 });

@@ -1,3 +1,4 @@
+import { codexDeviceOwner } from '@agento/core/codex-device';
 import { localAgentIDs } from '@agento/core/local-launch';
 import { runTool } from './studio.mjs';
 import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
@@ -52,9 +53,12 @@ export function registerPreferences(ctx, source) {
                 if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
                   source.login = null;
                   await source.call('login', { provider, accountId });
-                } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096)
-                  await source.call('pair', { code: code.trim(), accountId });
-                else if (action === 'remote' && typeof code === 'string' && code.trim() && code.length < 8192)
+                } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096) {
+                  const device = input.deviceId && source.index.devices.find(d => d.id === input.deviceId && d.provider === 'codex');
+                  if (input.deviceId !== undefined && (!accountId || !device || device.access !== 'pairing-required' ||
+                    codexDeviceOwner(device.remoteId) !== accountId)) throw Error('设备或所属账号已更改，请刷新后再配对');
+                  await source.call('pair', { code: code.trim(), accountId, ...(device && { environmentId: device.remoteId }) });
+                } else if (action === 'remote' && typeof code === 'string' && code.trim() && code.length < 8192)
                   await source.call('dshRemoteSave', { url: code.trim() });
                 else if (
                   action === 'local' &&
@@ -70,12 +74,14 @@ export function registerPreferences(ctx, source) {
                 value = {
                   accounts,
                   codexAccounts: await source.call('codexAccounts'),
-                  devices: devices.map(({ id, name, status, access, provider, remoteId }) => ({
+                  devices: devices.map(({ id, name, status, access, provider, remoteId, reconnecting }) => ({
                     id,
                     name,
                     status,
                     access,
                     provider,
+                    ...(provider === 'codex' && { accountId: codexDeviceOwner(remoteId) }),
+                    ...(reconnecting && { reconnecting: true }),
                     local: remoteId === 'localhost',
                   })),
                   login: source.login,

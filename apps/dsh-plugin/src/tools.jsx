@@ -7,6 +7,7 @@ import {
   IconChevronRightOutlineRegular, IconRefreshOutlineRegular, IconTerminalOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
+import { workspaceLabel } from '@agento/core/mentions';
 import { maxMembers } from './task-group.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { RewindAction } from './rewind.jsx';
@@ -573,7 +574,8 @@ function Tasks({ sid, run, open, quote, canDispatch }) {
     if (member) { setMode('wait'); change(0, member); }
     if (member || cluster) setBatch(undefined);
   });
-  const selected = mode === 'wait' ? members.slice(0, 1) : members;
+  const selected = (mode === 'wait' ? members.slice(0, 1) : members).map(m =>
+    targets.find(d => d.id === m.deviceId)?.projectless ? { ...m, cwd: '/' } : m);
   const valid = prompt.trim() && selected.every(m => m.cwd.startsWith('/') &&
     targets.some(d => d.id === m.deviceId && d.online));
   const dispatch = async () => {
@@ -594,7 +596,7 @@ function Tasks({ sid, run, open, quote, canDispatch }) {
   const remaining = jobs.filter(t => activeTask(t) || (!t.status && !t.error)).length;
   const waiting = batch?.wait && remaining > 0;
   const summaries = jobs.flatMap((t, i) => t.summary ? [
-    (batch.cluster ? '成员 ' + (i + 1) + ' · ' : '') + t.deviceName + ' · ' + t.cwd + '\n' + t.summary,
+    (batch.cluster ? '成员 ' + (i + 1) + ' · ' : '') + t.deviceName + ' · ' + workspaceLabel(t.provider, t.cwd) + '\n' + t.summary,
   ] : []);
   return (
     <>
@@ -636,9 +638,10 @@ function Tasks({ sid, run, open, quote, canDispatch }) {
               {selected.length > (mode === 'cluster' ? 2 : 1) &&
                 <button onClick={() => setMembers(ms => ms.filter((_, j) => j !== i))}>移除</button>}
             </div>
+            {target?.projectless ? <small>{workspaceLabel(target.provider, member.cwd)}</small> : <>
             <input aria-label="目标项目" placeholder="目标设备的项目绝对路径" list={'ac-projects-' + i}
               value={member.cwd} onChange={e => change(i, { cwd: e.target.value })} />
-            <datalist id={'ac-projects-' + i}>{target?.projects.map(p => <option key={p} value={p} />)}</datalist>
+            <datalist id={'ac-projects-' + i}>{target?.projects.map(p => <option key={p} value={p} />)}</datalist></>}
             {mode !== 'wait' && <input aria-label={'成员 ' + (i + 1) + ' 分工'} maxLength={8000}
               placeholder="该成员的分工（可选）" value={member.role} onChange={e => change(i, { role: e.target.value })} />}
           </div>;
@@ -661,7 +664,7 @@ function Tasks({ sid, run, open, quote, canDispatch }) {
             <b>{t.deviceName}</b>
             <small>{text(t.status)}</small>
           </div>
-          <small>{t.cwd}</small>
+          <small>{workspaceLabel(t.provider, t.cwd)}</small>
           <div className="ac-prose">{t.prompt}</div>
           {(t.summary || t.error) && <div className="ac-prose">{t.summary || t.error}</div>}
           <div className="ac-bar">

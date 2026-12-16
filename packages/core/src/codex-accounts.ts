@@ -1,3 +1,4 @@
+import { codexDeviceOwner, primary, prefix, uuid } from './codex-device';
 import { classifyFailure } from './request-governor';
 import { codexAttachments, CodexClient, type CodexCredentials, type CodexIO } from './codex';
 import { codexAccountKey } from './codex-auth';
@@ -9,10 +10,6 @@ type Storage = {
   save(key: string, value: unknown): Promise<void>;
 };
 const indexKey = 'codex-dsh-index';
-const primary = 'primary';
-const prefix = 'codex-account/';
-const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-
 // The original account keeps its credential entry and all existing DSH session
 // IDs. Additional accounts get independent device keys, pairings and streams.
 // Only the original environment ID is ever sent upstream.
@@ -133,11 +130,10 @@ export class CodexAccounts {
     return env;
   }
   private resolve(device: string) {
-    if (!device.startsWith(prefix)) return { client: this.account(primary).client, env: device };
-    const split = device.indexOf('/', prefix.length);
-    const id = device.slice(prefix.length, split);
-    if (!uuid.test(id) || split < 0 || split === device.length - 1) throw Error('无效的设备编号');
-    return { client: this.account(id).client, env: device.slice(split + 1) };
+    const id = codexDeviceOwner(device);
+    if (!id) throw Error('无效的设备编号');
+    const env = id === primary ? device : device.slice(prefix.length + id.length + 1);
+    return { client: this.account(id).client, env };
   }
   canReadOffline(device: string) {
     try {

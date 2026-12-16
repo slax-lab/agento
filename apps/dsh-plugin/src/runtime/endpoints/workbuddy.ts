@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { ACPClient } from '@agento/core/acp';
 import { StdioRPC, type ProcessTransport } from '@agento/core/stdio';
@@ -7,6 +8,21 @@ function data(response: any) {
   if (response.code != null && Number(response.code) !== 0)
     throw Error('WorkBuddy 请求失败，请检查访问令牌及应用权限');
   return response.data ?? response;
+}
+
+export type WorkBuddyResult = { status: 'completed' | 'stopped' | 'failed' | 'unknown'; summary?: string; error?: string };
+type Progress = (status: 'needs_attention' | 'running') => void;
+
+// Only an approved delegation follows a result. Browsing the device list
+// never opens an ACP channel or starts a background read.
+async function follow(signal: AbortSignal, read: () => Promise<WorkBuddyResult | undefined>): Promise<WorkBuddyResult> {
+  const start = Date.now();
+  while (!signal.aborted && Date.now() - start < 3600000) {
+    const result = await read();
+    if (result) return result;
+    await delay(Date.now() - start < 60000 ? 3000 : 15000, undefined, { signal });
+  }
+  return { status: 'unknown', error: '尚未收到 WorkBuddy 的结果，请查看任务对话' };
 }
 
 // The local assistant is a single mailbox scoped to the OAuth user.
@@ -85,9 +101,37 @@ export class WorkBuddyPC extends Rest {
       .map((m) => ({ id: m.message_id, role: m.role, text: content(m.content) }));
   }
   async send(id: string, text: string) {
-    data(await this.http('/localassistant/message', { msg_type: 'text', content: text }));
+    const result = data(await this.http('/localassistant/message', { msg_type: 'text', content: text }));
     this.waiting = Date.now() + 60000;
     this.refresh(id);
+    return { prompt_id: result.message_id };
+  }
+  async result(messageId: string, progress: Progress) {
+    // This mailbox can also be used from the PC. Never return earlier messages
+    // or attribute another user's reply to this request.
+    if (!messageId) throw Error('WorkBuddy 未返回消息 ID');
+    return follow(this.life.signal, async () => {
+      const { messages } = data(await this.http('/localassistant/message?message_id=' + pathId(messageId)));
+      const pending = new Set<string>();
+      let answer: string | undefined;
+      for (const msg of [...messages].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))) {
+        if (msg.message_id === messageId) continue;
+        if (msg.msg_type === 'permission_request') {
+          pending.add((msg.metadata?.permissionRequest || msg.metadata)?.requestId);
+        } else if (msg.msg_type === 'permission_response') {
+          let id = msg.metadata?.requestId;
+          try { id ||= JSON.parse(content(msg.content)).requestId; } catch { /* old replies */ }
+          pending.delete(id);
+        } else if (msg.role === 'user') {
+          if (answer && !pending.size) break;
+          return { status: 'unknown', error: '电脑助手收到了另一条消息，无法确认回复归属' };
+        } else if (msg.role === 'assistant' && (!msg.msg_type || msg.msg_type === 'text')) {
+          answer = content(msg.content) || answer;
+        }
+      }
+      if (answer && !pending.size) return { status: 'completed', summary: answer };
+      progress(pending.size ? 'needs_attention' : 'running');
+    });
   }
   async answer(id: string, key: string, body: any) {
     if (!this.pending.has(key)) throw Error('问题已失效');
@@ -142,6 +186,47 @@ export class WorkBuddy extends Connector {
     this.creating.add(id);
     return row(id, '新对话', Date.now(), '/workspace');
   }
+  async result(id: string, progress: Progress) {
+    return follow(this.life.signal, async () => {
+      const task = await this.tasks('/' + pathId(id));
+      if (task.task_id !== id) throw Error('WorkBuddy 返回的任务不匹配');
+      if (task.status === 'failed') return { status: 'failed', error: 'WorkBuddy 云端任务执行失败' };
+      if (['archived', 'deleted'].includes(task.status)) return { status: 'stopped' };
+      if (task.status !== 'completed') {
+        progress(task.status === 'pending' ? 'needs_attention' : 'running');
+        return;
+      }
+      // Read the first turn only after the service has confirmed completion.
+      // Opening an active task can otherwise return a partial historical snapshot.
+      const summary = await this.firstAnswer(id).catch(() => undefined);
+      return { status: 'completed', summary };
+    });
+  }
+  private async firstAnswer(id: string) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.life.signal, controller.signal]);
+    const active = this.clients.get(id);
+    const client = active ?? this.reader(id, signal);
+    let unsubscribe: (() => void) | undefined;
+    try {
+      return await new Promise<string | undefined>(resolve => {
+        const finish = (value?: string) => { clearTimeout(timer); resolve(value); };
+        const timer = setTimeout(() => finish(), 45000);
+        signal.addEventListener('abort', () => finish(), { once: true });
+        unsubscribe = client.watch('', id, frame => {
+          if (frame.type === 'turns.failed') finish();
+          if (frame.type === 'turns') {
+            const first = frame.turns[0];
+            finish(first?.items.findLast((item: any) => item.type === 'assistant_message' && item.text)?.text);
+          }
+        }, () => {});
+      });
+    } finally {
+      unsubscribe?.();
+      controller.abort();
+      if (!active) client.suspend();
+    }
+  }
   private async connect(id: string, signal: AbortSignal) {
     let task = await this.tasks('/' + pathId(id));
     for (let i = 0; i < 12 && task.status === 'CREATING' && !signal.aborted; i++) {
@@ -188,14 +273,8 @@ export class WorkBuddy extends Connector {
       return;
     }
     if (id.startsWith('draft-')) throw Error('未提交的 WorkBuddy 任务已失效，请重新创建');
-    const client = new ACPClient(
-      'WorkBuddy',
-      async () => true,
-      () => this.connect(id, v.signal),
-      randomUUID,
-    );
+    const client = this.reader(id, v.signal);
     this.clients.set(id, client);
-    client.remember(row(id, 'WorkBuddy', 0, '/workspace'));
     const stop = client.watch('', id, v.frame, v.status);
     v.signal.addEventListener(
       'abort',
@@ -206,6 +285,16 @@ export class WorkBuddy extends Connector {
       },
       { once: true },
     );
+  }
+  private reader(id: string, signal: AbortSignal) {
+    const client = new ACPClient(
+      'WorkBuddy',
+      async () => true,
+      () => this.connect(id, signal),
+      randomUUID,
+    );
+    client.remember(row(id, 'WorkBuddy', 0, '/workspace'));
+    return client;
   }
   private client(id: string) {
     const c = this.clients.get(id);

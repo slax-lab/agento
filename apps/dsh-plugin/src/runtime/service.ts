@@ -15,7 +15,7 @@ import { KimiCalls } from '@agento/core/kimi-mcp';
 import { mentionNames } from '@agento/core/mentions';
 import { RemoteTools, remoteTool } from '@agento/core/remote-tools';
 import { validateModel } from '../controls';
-import { DispatchJournal } from '@agento/core/dispatch-journal';
+import { DispatchJournal, waitHandle, type DispatchRecord } from '@agento/core/dispatch-journal';
 import { ACPClient } from '@agento/core/acp';
 import { acpAgentIDs, localAgentIDs, localAgentSettings, type LocalAgentID } from '@agento/core/local-launch';
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
@@ -303,6 +303,16 @@ const dispatchJournal = new DispatchJournal(rows => {
   preferences.dispatchTasks = rows; emit('dispatchTasks', { rows }); relayWorkspace.broadcast('dispatchTasks', { rows });
   clearTimeout(dispatchSave); dispatchSave = setTimeout(() => { void platformCall('preferencesSave', preferences).catch(e => emit('fatal', { message: e.message })); }, 400);
 });
+function followWorkBuddy(record: DispatchRecord, device: string, id: string) {
+  const group = endpoints.groups[record.provider as 'workbuddy' | 'workbuddy-pc'];
+  void group.workBuddyResult(device, id, status => {
+    if (record.status !== status) dispatchJournal.update(record.id, { status });
+  }).then(result => {
+    dispatchJournal.update(record.id, { ...result, summary: result.summary?.slice(0, 24000) });
+  }).catch(() => {
+    dispatchJournal.update(record.id, { status: 'unknown', error: '无法确认 WorkBuddy 的结果，请查看任务对话' });
+  });
+}
 async function persistDispatch() { clearTimeout(dispatchSave); await platformCall('preferencesSave', preferences); }
 
 const deviceOptionCache = new Map<string, DeviceOptions>();
@@ -551,7 +561,15 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
     }
     case 'list_conversations': return snapshot.sessions.filter(s => (!a.deviceId || s.deviceId === a.deviceId) && (!a.search || (s.title + ' ' + s.cwd).toLowerCase().includes(String(a.search).toLowerCase()))).slice(0, Math.min(100, Math.max(1, Number(a.limit) || 50)));
     case 'read_conversation': case 'get_task': {
-      const key = required(a.conversationId || a.taskId, 'conversationId', 1000), entry = await pool.ready(open(key));
+      const key = required(a.conversationId || a.taskId, 'conversationId', 1000);
+      if (name === 'get_task') {
+        const task = dispatchJournal.rows.find(r => r.provider === 'workbuddy-pc' && r.id === key && r.source === source);
+        if (task) return {
+          conversationId: task.taskId, taskStatus: task.status, summary: task.summary, error: task.error,
+          running: ['submitting', 'accepted', 'running'].includes(task.status), needsAttention: task.status === 'needs_attention',
+        };
+      }
+      const entry = await pool.ready(open(key));
       return { conversationId: key, status: entry.status, error: entry.conversation.error, taskStatus: entry.conversation.error ? 'failed' : entry.conversation.interactions.length ? 'needs_attention' : entry.conversation.turns.some(t => t.status === 'running') ? 'running' : 'idle', running: entry.conversation.turns.some(t => t.status === 'running'), needsAttention: entry.conversation.interactions.length > 0, turns: entry.conversation.turns.slice(-12), plan: entry.conversation.plan, goal: entry.conversation.goal, usage: entry.conversation.usage };
     }
     case 'wait_task': return dispatchJournal.wait(source, required(a.taskId, 'taskId', 1000));
@@ -568,22 +586,27 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         const previous = dispatchJournal.previous(source, requestKey, input);
         if (previous) {
           if (!previous.taskId || ['unknown', 'submitting', 'failed'].includes(previous.status)) throw new Error('该任务已提交过，结果尚未确认；请查看调度记录，不要重复下发。');
-          return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
+          return { taskId: waitHandle(previous), conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
         const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw new Error('Device is not ready');
         if (model) validateModel(await deviceModels(deviceId), model, effort);
-        const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
+        const workBuddy = d.provider === 'workbuddy-pc' || d.provider === 'workbuddy';
+        if (!firstSend && d.provider === 'workbuddy-pc' && dispatchJournal.rows.some(r => !r.direct && r.deviceId === deviceId &&
+          ['submitting', 'accepted', 'running', 'needs_attention'].includes(r.status)))
+          throw Error('该电脑助手正在处理其他任务，请稍后再派发');
+        const record: DispatchRecord = { id: base.uuid(), requestKey, source, ...input, ...(firstSend && workBuddy && { direct: true }), deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
           const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
-          let conversationId = row.id, origin: string | undefined;
-          if (firstSend || d.provider === 'workbuddy') {
+          let conversationId = row.id, origin: string | undefined, messageId: string | undefined;
+          if (firstSend || workBuddy) {
             const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend || { model, effort },
-              trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
+              trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string;messageId?:string} | null;
             origin = sent?.origin;
+            messageId = sent?.messageId;
             conversationId = sent?.key || row.id;
           } else {
             const entry = await pool.ready(open(row.id));
@@ -592,7 +615,12 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (conversationId !== row.id) dispatchJournal.update(record.id, { taskId: conversationId });
           if (dispatchJournal.rows.find(r => r.id === record.id)?.status === 'submitting') dispatchJournal.update(record.id, { status: 'accepted' });
           await persistDispatch();
-          return { taskId: conversationId, conversationId, deviceId, accepted: true, ...(origin && {origin}) };
+          if (!firstSend && workBuddy) {
+            const id = d.provider === 'workbuddy-pc' ? messageId : hub.findSession(conversationId)?.remoteId;
+            if (id) followWorkBuddy(record, d.remoteId, id);
+            else dispatchJournal.update(record.id, { status: 'unknown', error: 'WorkBuddy 未返回本次任务的标识' });
+          }
+          return { taskId: waitHandle(record), conversationId, deviceId, accepted: true, ...(origin && {origin}) };
         } catch (error) {
           const current = dispatchJournal.rows.find(r => r.id === record.id);
           if (current && !['completed', 'failed', 'stopped'].includes(current.status)) dispatchJournal.update(record.id, { status: 'unknown', error: error instanceof Error ? error.message : String(error) });
@@ -868,6 +896,8 @@ async function command(method: string, p: any) {
         const created = hub.upsert(device, result.session);
         return { key: created.id };
       }
+      if (entry.client === endpoints.groups['workbuddy-pc'] && result?.prompt_id)
+        return { messageId: result.prompt_id, ...(p.trackOrigin && { origin: result.prompt_id }) };
       if (p.trackOrigin && (result?.turn?.id || result?.prompt_id))
         return {origin:result.turn?.id || result.prompt_id};
       return null;
@@ -999,7 +1029,7 @@ export function dshSettings(key?: string) {
 export function dshTasks() { return dispatchJournal.rows; }
 export function dshWait(source: string, keys: string[]) {
   return Promise.all(dispatchJournal.rows.filter(r => r.source === source && keys.includes(r.requestKey) && r.taskId)
-    .map(async r => ({ key: r.requestKey, ...await dispatchJournal.wait(source, r.taskId!, 60000) })));
+    .map(async r => ({ key: r.requestKey, ...await dispatchJournal.wait(source, waitHandle(r), 60000) })));
 }
 export function dshPending(key: string) { return remoteTools.pending(key); }
 export { hub, clients, pool, open, command, aiTool };

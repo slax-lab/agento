@@ -52,3 +52,15 @@ test('abandoning a wait never cancels or resubmits the child task', async () => 
   j.update('a', { status: 'completed', summary: 'done' });
   assert.equal((await j.wait('source-a', 'target-a')).summary, 'done');
 });
+
+test('multiple WorkBuddy tasks in one mailbox never return old replies or each other’s results', async () => {
+  const journal = new DispatchJournal(() => {});
+  for (const id of ['one', 'two']) journal.add({ ...row(id), provider: 'workbuddy-pc', taskId: 'mailbox' });
+  const old = { turn_id: 'prior', ordinal: 1, status: 'ended', items: [{ item_id: '1', type: 'assistant_message', text: 'old' }] };
+  journal.event('mailbox', { ...emptyConversation(), turns: [old] }, { type: 'turns' });
+  assert.throws(() => journal.wait('source-a', 'mailbox'));
+  journal.update('two', { status: 'completed', summary: 'second' });
+  assert.equal((await journal.wait('source-a', 'two', 0)).summary, 'second');
+  assert.equal((await journal.wait('source-a', 'one', 0)).summary, undefined);
+  assert.throws(() => journal.wait('source-b', 'two'));
+});

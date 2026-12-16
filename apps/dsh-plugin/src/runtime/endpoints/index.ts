@@ -78,6 +78,11 @@ class Group implements HubAdapter, ChatAgent {
     if (options?.attachments?.length) throw Error('当前服务未开放附件发送');
     return this.get(device).link.send(id, text, key, options);
   }
+  async workBuddyResult(device: string, id: string, progress: (state: 'running' | 'needs_attention') => void) {
+    const { link } = this.get(device);
+    if (!(link instanceof WorkBuddy || link instanceof WorkBuddyPC)) throw Error('不是 WorkBuddy 设备');
+    return link.result(id, progress);
+  }
   async abort(device: string, id: string) {
     return this.get(device).link.abort(id);
   }

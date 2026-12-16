@@ -1,15 +1,10 @@
 import { createHash } from 'node:crypto';
 import { guidance, mentionNames } from './mentions.mjs';
-import { draftTargets } from './draft-routing.mjs';
+import { collaborationTargets } from './draft-routing.mjs';
+import { workspaceLabel } from '@agento/core/mentions';
 import { dispatchGroup, maxMembers, taskPlan } from './task-group.mjs';
 
 const namesIn = content => mentionNames(content.filter(b => b.type === 'text').map(b => b.text).join('\n'));
-const targetsFor = (source, names) => {
-  const explicit = names.filter(n => n !== 'Agent');
-  return draftTargets(source).devices.filter(d =>
-    d.online && !d.reconnecting && !d.local && d.projects.length && (!explicit.length || explicit.includes(d.agent)));
-};
-
 async function results(source, sid, keys, signal, wait) {
   signal.throwIfAborted();
   const rows = await source.call('studio', { action: wait ? 'waitTasks' : 'tasks', source: sid, keys });
@@ -28,7 +23,7 @@ export function nativeMentionTool(source, agent, state) {
     name: 'agent_connect',
     host: 'independent',
     description: '用户 @Agent 或点名远程 Agent 时协作。' + guidance +
-      '先用 targets 查看候选设备和项目，再用 send 一次提交 1 到 8 份分工，每项使用返回的 deviceId 和 cwd。' +
+      '先用 targets 查看候选设备和项目，再用 send 一次提交 1 到 8 份分工，每项使用返回的 deviceId 和 projects 中的路径作为 cwd。仅返回 / 时工作区由服务管理，原样传 /。' +
       '用户指定的模型和推理强度原样填写 model 和 effort。wait 默认为 true，最多等 60 秒。status 查询本次任务，不要重发已提交的任务。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['action'],
@@ -54,7 +49,7 @@ export function nativeMentionTool(source, agent, state) {
       };
       check();
       if (action === 'status') return JSON.stringify(await results(source, sid, current.keys, exec.signal, wait));
-      const available = () => targetsFor(source, current.names);
+      const available = () => collaborationTargets(source, current.names);
       const devices = available();
       if (action === 'targets') return JSON.stringify(devices.map(d => ({
         deviceId: d.id, name: d.label, projects: d.projects.slice(0, 24),
@@ -68,7 +63,7 @@ export function nativeMentionTool(source, agent, state) {
       const verify = list => tasks.map(({ deviceId, cwd, role, model, effort }) => {
         const device = list.find(d => d.id === deviceId);
         if (!device?.projects.includes(cwd) || !role?.trim()) throw Error('请使用当前可用的远程项目并说明任务');
-        return [device.label, cwd, model, effort].filter(Boolean).join(' · ') + '\n' + role.trim();
+        return [device.label, workspaceLabel(device.provider, cwd), model, effort].filter(Boolean).join(' · ') + '\n' + role.trim();
       }).join('\n\n');
       const reason = verify(devices);
       const decision = await agent.ctx.get('approval')?.request({

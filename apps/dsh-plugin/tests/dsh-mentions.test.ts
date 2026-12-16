@@ -104,3 +104,21 @@ test('cancelled, stale, wrong-session and non-owner turns cannot dispatch', asyn
   await assert.rejects(f.run('send', [a]), /远程项目/);
   assert.equal(f.writes.length, 0);
 });
+
+test('native DSH dispatch preserves the entire WorkBuddy destination and never offers the other one', async () => {
+  assert.deepEqual(mentionNames('@WorkBuddy 电脑助手 试试 @workbuddy　云端任务'), ['WorkBuddy 电脑助手', 'WorkBuddy 云端任务']);
+  assert.deepEqual(mentionNames('@WorkBuddy 电脑助手x'), []);
+  assert.deepEqual(mentionNames('@WorkBuddy 用老称呼'), ['WorkBuddy 云端任务']);
+  const f = fixture();
+  f.devices[0].provider = 'workbuddy';
+  f.devices[1].provider = 'workbuddy-pc';
+  await f.input('@WorkBuddy 电脑助手 查看日程');
+  assert.deepEqual(JSON.parse(await f.run('targets')).map((d: any) => [d.deviceId, d.projects]), [['b', ['/']]]);
+  await assert.rejects(f.run('send', [{ ...a, cwd: '/' }]), /不在线/);
+  await f.run('send', [{ ...b, cwd: '/' }]);
+  assert.equal(f.writes[0].deviceId, 'b');
+  assert.match(f.approvals[0].reason, /电脑助手的现有对话/);
+  await f.input('@WorkBuddy 云端任务 查看日程');
+  assert.deepEqual(JSON.parse(await f.run('targets')).map((d: any) => d.deviceId), ['a']);
+  f.events.dispose();
+});

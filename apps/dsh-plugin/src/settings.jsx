@@ -1,3 +1,5 @@
+import { agentNames as names } from '@agento/core/mentions';
+import { agentConnections, remoteName } from './remote-connections.mjs';
 import { services } from './services.mjs';
 import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
@@ -10,7 +12,6 @@ import {
   IconLinkOutlineRegular,
   IconDataOutlineRegular,
   IconRefreshOutlineRegular,
-  IconAgentPresetOutlineRegular,
   IconChevronRightOutlineRegular,
   IconGlobeOutlineRegular,
   IconPlusOutlineRegular,
@@ -19,24 +20,6 @@ import {
   Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 
-const names = {
-  kimi: 'Kimi Code',
-  codex: 'Codex',
-  'codex-local': 'Codex',
-  'kimi-local': 'Kimi Code',
-  opencode: 'OpenCode',
-  'qwen-local': 'Qwen Code',
-  'hermes-local': 'Hermes',
-  'opencode-server': 'OpenCode',
-  'qwen': 'Qwen Code',
-  'hermes': 'Hermes',
-  'workbuddy': 'WorkBuddy',
-  'workbuddy-pc': 'WorkBuddy 电脑助手',
-  'openclaw': 'OpenClaw',
-  'ahp': 'Microsoft AHP',
-  claude: 'Claude Code',
-  deepseek: 'DSH',
-};
 const btn = { variant: 'outline', size: 'sm' };
 function PageHead({ title, action }) {
   return (
@@ -61,14 +44,13 @@ function Refresh({ busy, onClick, label }) {
     </Button>
   );
 }
-function Group({ title, action, children, list = false }) {
+function Group({ title, children }) {
   return (
     <section className="ac-group">
       <div className="ac-group-head">
         <h3>{title}</h3>
-        {action}
       </div>
-      {list ? <div className="ac-card ac-list">{children}</div> : children}
+      {children}
     </section>
   );
 }
@@ -101,20 +83,6 @@ function Track({ percent }) {
     <div className="ac-track" aria-hidden="true">
       <span style={{ width: Math.min(100, Math.max(0, percent || 0)) + '%' }} />
     </div>
-  );
-}
-function Fold({ title, count, children }) {
-  return (
-    <details className="ac-fold">
-      <summary>
-        <span className="ac-fold-label">
-          <IconChevronRightOutlineRegular size={13} className="ac-fold-chevron" aria-hidden="true" />
-          {title}
-        </span>
-        <span className="ac-count">{count}</span>
-      </summary>
-      <div className="ac-card ac-list">{children}</div>
-    </details>
   );
 }
 function Usage() {
@@ -201,8 +169,7 @@ function Usage() {
 }
 
 const connectionTabs = [
-  { value: 'devices', label: '设备' },
-  { value: 'accounts', label: '账号' },
+  { value: 'remote', label: '远程 Agent' },
   { value: 'local', label: '本机 Agent' },
   { value: 'phone', label: '手机 App' },
   { value: 'access', label: '权限' },
@@ -269,66 +236,203 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   );
 }
 
-function ServiceConnections({ refresh }) {
-  const q = useRequest('tools', { action: 'endpoints' }, rows => rows.length ? 15000 : 0);
-  const [kind, choose] = useState('');
+function DeviceRows({ devices, pair, disabled }) {
+  return devices.map(d => {
+    const pending = d.access === 'pairing-required';
+    const ready = d.access === 'ready' && !d.reconnecting;
+    const online = ready && d.status === 'online';
+    const text = pending ? '待配对' : d.reconnecting ? '重连中' : online ? '在线' :
+      ready && d.status === 'offline' ? '离线' : '待核验';
+    return (
+      <Line key={d.id} icon={IconGlobeOutlineRegular} title={d.name}>
+        {pending && pair ?
+          <Button {...btn} disabled={disabled} onClick={() => pair(d)}>配对</Button> :
+          <Indicator tone={online ? 'on' : !ready ? 'wait' : ''}>{text}</Indicator>}
+      </Line>
+    );
+  });
+}
+
+function LinkForm({ accountId, device, connections: c, close }) {
+  const pairing = !!accountId;
+  const label = pairing ? 'Codex 配对码' : 'DSH 登录链接';
+  const [value, setValue] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    if (!value.trim() || c.busy) return;
+    const request = pairing ? { action: 'pair', accountId, deviceId: device?.id } : { action: 'remote' };
+    if (await c.load({ ...request, code: value.trim() })) close();
+  }
+  return (
+    <form className="ac-stack" aria-label={label} onSubmit={submit}>
+      {device && <div className="ac-muted">正在配对 {device.name}</div>}
+      <div className="ac-form-line">
+        <Input autoFocus aria-label={label} autoComplete="off" spellCheck={false} disabled={c.busy}
+          placeholder={pairing ? '输入 8 位配对码或粘贴配对链接' : '粘贴 DSH 登录链接'}
+          type={pairing ? 'text' : 'password'} value={value} onChange={e => setValue(e.target.value)} />
+        <Button type="button" variant="ghost" size="sm" disabled={c.busy} onClick={close}>取消</Button>
+        <Button type="submit" variant="primary" size="sm" disabled={c.busy || !value.trim()}>
+          {pairing ? '确认配对' : '连接'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function CodexConnections({ connections: c, hosts, disabled }) {
+  const [pairing, setPairing] = useState();
+  const accounts = c.data.codexAccounts || [];
+  const login = accountId => c.load({ action: 'login', provider: 'codex', accountId });
+  return (
+    <>
+      {accounts.map(a => {
+        const active = pairing?.accountId === a.id && a.authorized;
+        const pair = device => setPairing({ accountId: a.id, device });
+        const devices = hosts.filter(d => d.accountId === a.id);
+        const details = [accounts.length > 1 && a.email && a.label, a.error || (!a.authorized && '首次配对前请先验证控制端')];
+        return (
+          <section className="ac-account" key={a.id}>
+            <Line title={a.email || a.label} detail={details.filter(Boolean).join(' · ')}>
+              <div className="ac-actions">
+                <Button variant="ghost" size="sm" disabled={disabled} onClick={() => login(a.id)}>重新授权</Button>
+                {a.authorized ?
+                  <Button {...btn} disabled={disabled} onClick={() => pair()}>配对设备</Button> :
+                  <Button {...btn} disabled={disabled} onClick={() => c.load({ action: 'verify', accountId: a.id })}>验证控制端</Button>}
+              </div>
+            </Line>
+            {active && <LinkForm key={pairing.device?.id || 'new'} accountId={a.id} device={pairing.device}
+              connections={c} close={() => setPairing(undefined)} />}
+            <DeviceRows devices={devices} pair={a.authorized ? pair : undefined} disabled={disabled} />
+          </section>
+        );
+      })}
+      <DeviceRows devices={hosts.filter(d => !accounts.some(a => a.id === d.accountId))} />
+      <div className="ac-actions">
+        <Button size="sm" variant="outline" icon={<IconPlusOutlineRegular size={14} />}
+          disabled={disabled} onClick={() => login()}>添加账号</Button>
+        <Button size="sm" variant="ghost" disabled={disabled}
+          onClick={() => c.load({ action: 'desktopLogin' })}>导入本机账号</Button>
+      </div>
+    </>
+  );
+}
+
+function ServiceConnections({ agent, query: q, refresh }) {
+  const { id, entries } = agent;
+  const [adding, setAdding] = useState(!entries.length);
+  const [kind, choose] = useState(id === 'workbuddy' ? 'workbuddy-pc' : id);
   const [removing, remove] = useState('');
   const preset = services[kind];
   async function change(input) {
     if (await q.load(input)) {
-      choose('');
+      setAdding(false);
       remove('');
       await refresh();
     }
   }
   return (
-    <Group title="服务连接" list action={!kind &&
-      <Button size="sm" variant="ghost" icon={<IconPlusOutlineRegular size={14} />}
-        onClick={() => choose('workbuddy-pc')}>添加服务</Button>}>
-      {q.data?.map(s => (
-        <Line key={s.id} image={brandIcon(s.kind)} title={s.name}
-          detail={s.error || [services[s.kind].name, s.host].join(' · ')}>
-          {s.error && <Button {...btn} disabled={q.busy} onClick={() => change({ op:'retry', id:s.id })}>重试</Button>}
-          {removing === s.id &&
-            <Button variant="ghost" size="sm" onClick={() => remove('')}>取消</Button>}
+    <>
+      {entries.map(s => (
+        <Line key={s.id} title={s.name} detail={s.error || (s.name !== s.destination && s.destination)}>
+          {s.error ? <Button {...btn} disabled={q.busy} onClick={() => change({ op: 'retry', id: s.id })}>重试</Button> :
+            s.device && <Indicator tone={s.device.status === 'online' && !s.device.reconnecting ? 'on' : ''}>
+              {s.device.reconnecting ? '重连中' : s.device.status === 'online' ? '在线' : '离线'}
+            </Indicator>}
+          {removing === s.id && <Button variant="ghost" size="sm" onClick={() => remove('')}>取消</Button>}
           <Button variant="ghost" size="sm" disabled={q.busy}
-            onClick={() => removing === s.id ? change({ op:'remove', id:s.id }) : remove(s.id)}>
+            onClick={() => removing === s.id ? change({ op: 'remove', id: s.id }) : remove(s.id)}>
             {removing === s.id ? '确认断开' : '断开'}
           </Button>
         </Line>
       ))}
-      {!kind && !q.data?.length &&
-        <Line title="连接已有服务" detail="WorkBuddy、OpenCode、Qwen Code、Hermes、OpenClaw 和 Microsoft AHP" />}
-      {kind && (
-        <form className="ac-launch ac-service" aria-label="添加服务" onSubmit={e => {
+      {!adding ? <Button size="sm" variant="outline" icon={<IconPlusOutlineRegular size={14} />}
+        disabled={q.busy} onClick={() => setAdding(true)}>添加连接</Button> :
+        <form className="ac-launch ac-service" aria-label={'连接 ' + remoteName(id)} onSubmit={e => {
           e.preventDefault();
-          void change({ ...Object.fromEntries(new FormData(e.currentTarget)), op:'add', kind });
+          void change({ ...Object.fromEntries(new FormData(e.currentTarget)), op: 'add', kind });
         }}>
-          <label>服务
-            <select value={kind} disabled={q.busy} onChange={e => choose(e.target.value)}>
-              {Object.entries(services).map(([id, s]) => <option key={id} value={id}>{s.name}</option>)}
-            </select>
-          </label>
+          {id === 'workbuddy' &&
+            <SegmentedControl id="ac-workbuddy" label="WorkBuddy 连接方式" value={kind} onChange={choose}
+              options={[{ value: 'workbuddy-pc', label: '电脑助手' }, { value: 'workbuddy', label: '云端任务' }]} />}
           <div className="ac-muted">{preset.fixed ?
-            (kind === 'workbuddy-pc' ? '使用当前账号的电脑助手，会继续同一条对话。' : '列出云端任务，打开任务后连接对应的 ACP 会话。')
-            : '本机可用回环地址。远程服务请使用 HTTPS 或 WSS。'}</div>
-          <label>名称<Input name="name" autoComplete="off" placeholder="选填，用于区分设备或账号" maxLength={80} /></label>
-          {!preset.fixed && <label>服务地址<Input key={kind} name="url" required defaultValue={preset.url} autoComplete="off" spellCheck={false} /></label>}
+            (kind === 'workbuddy-pc' ? '继续使用这个账号下的电脑助手对话。' : '查看已有云端任务，或为新对话创建独立任务。')
+            : preset.name + ' · 本机可用回环地址，远程请使用 ' + (preset.url.startsWith('ws:') ? 'WSS' : 'HTTPS') + '。'}</div>
+          {!preset.fixed && <label>服务地址<Input name="url" required defaultValue={preset.url} autoComplete="off" spellCheck={false} /></label>}
           {kind === 'ahp' && <label>Provider<Input name="provider" placeholder="多个 Agent 时填写提供方 ID" /></label>}
           <label>{kind === 'opencode-server' ? '服务密码' : preset.fixed ? 'OAuth 访问令牌' : '访问令牌'}
-            <Input key={'secret-'+kind} name="token" type="password" required={!!preset.fixed}
+            <Input key={'secret-' + kind} name="token" type="password" required={!!preset.fixed}
               autoComplete="new-password" placeholder={preset.fixed ? '仅填写 access_token' : '按服务端的认证设置填写'} />
           </label>
+          <label>连接名称<Input key={'name-' + kind} name="name" autoComplete="off" placeholder="选填，用于区分设备或账号" maxLength={80} /></label>
           <div className="ac-actions">
-            <Button type="button" variant="ghost" size="sm" disabled={q.busy} onClick={() => choose('')}>取消</Button>
+            {!!entries.length && <Button type="button" variant="ghost" size="sm" disabled={q.busy} onClick={() => setAdding(false)}>取消</Button>}
             <Button type="submit" variant="primary" size="sm" disabled={q.busy}>保存并连接</Button>
           </div>
-        </form>
-      )}
+        </form>}
       <Status {...q} />
-    </Group>
+    </>
   );
 }
+
+function RemoteAgents({ connections: c }) {
+  const q = useRequest('tools', { action: 'endpoints' }, rows => rows.length ? 15000 : 0);
+  const login = c.data.login;
+  const pending = login && !login.complete;
+  const [expanded, setExpanded] = useState(pending ? login.provider : '');
+  const disabled = c.busy || (pending && !login.error);
+  return (
+    <>
+      {pending && (
+        <div className="ac-actions" role="status">
+          <span className="ac-muted">
+            {login.error || '请在授权页完成 ' + remoteName(login.provider) + ' 登录 ' + (login.code || '')}
+            {login.provider === 'codex' && !login.error && (
+              <span className="ac-auth-hint">切换账号时，可在无痕窗口打开 https://auth.openai.com/codex/device 并输入上方验证码。</span>
+            )}
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => c.load({ action: 'cancelLogin' })}>
+            {login.error ? '关闭' : '取消授权'}
+          </Button>
+        </div>
+      )}
+      {!services[expanded] && q.error && <Status {...q} />}
+      <div className="ac-card ac-list ac-remotes" role="group" aria-label="远程 Agent 列表">
+        {agentConnections(c.data, q.data).map(agent => {
+          const { id, account, hosts, tone, status } = agent;
+          const open = id === expanded;
+          return (
+            <section key={id}>
+              <button className="ac-remote-summary" type="button" aria-expanded={open} aria-controls={open ? 'ac-details-' + id : undefined}
+                disabled={q.busy && !!q.data} onClick={() => setExpanded(open ? '' : id)}>
+                <img width="22" height="22" src={brandIcon(id)} alt="" />
+                <span className="ac-main">{remoteName(id)}</span>
+                {status && <Indicator tone={tone}>{status}</Indicator>}
+                <IconChevronRightOutlineRegular size={14} aria-hidden="true" />
+              </button>
+              {open && <div className="ac-remote-details" id={'ac-details-' + id}>
+                {id === 'codex' && <CodexConnections connections={c} hosts={hosts} disabled={disabled} />}
+                {id === 'kimi' && <>
+                  <DeviceRows devices={hosts} />
+                  <Button {...btn} disabled={disabled} onClick={() => c.load({ action: 'login', provider: 'kimi' })}>
+                    {account?.connected ? '重新授权' : '授权登录'}
+                  </Button>
+                </>}
+                {id === 'deepseek' && <>
+                  <DeviceRows devices={hosts} />
+                  <LinkForm connections={c} close={() => setExpanded('')} />
+                </>}
+                {account?.error && <p className="ac-alert" role="alert">{account.error}</p>}
+                {services[id] && (q.data ?
+                  <ServiceConnections agent={agent} query={q} refresh={c.load} /> : <Status {...q} />)}
+              </div>}
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 function LocalAgents({ connections: c }) {
   const [expanded, setExpanded] = useState('');
   const { local, installed, fullAccess } = c.data;
@@ -359,250 +463,20 @@ function LocalAgents({ connections: c }) {
 }
 
 function Connections() {
-  const [tab, setTab] = useState('devices'),
-    [adding, setAdding] = useState(false),
-    [method, setMethod] = useState('pair');
+  const [tab, setTab] = useState('remote');
   const c = useRequest('connections', {}, (v) =>
-    v.login && !v.login.complete && !v.login.error ? 2500 : tab === 'devices' ? 15000 : 0,
+    v.login && !v.login.complete && !v.login.error ? 2500 : tab === 'remote' ? 15000 : 0,
   );
-  const [accountId, setAccountId] = useState('');
-  const codexAccounts = c.data?.codexAccounts || [];
-  const account = codexAccounts.find((a) => a.id === accountId) || (!accountId && codexAccounts.length === 1 ? codexAccounts[0] : undefined);
-  const authorizing = c.data?.login && !c.data.login.complete && !c.data.login.error;
-  const [code, setCode] = useState(''),
-    [url, setURL] = useState('');
-  const submit = async (e) => {
-    e.preventDefault();
-    const value = (method === 'pair' ? code : url).trim();
-    if (!value || c.busy || (method === 'pair' && !account?.authorized)) return;
-    if (await c.load({ action: method, code: value, accountId: method === 'pair' ? account.id : undefined })) {
-      if (method === 'pair') setCode('');
-      else setURL('');
-      setAdding(false);
-    }
-  };
-  const data = c.data,
-    devices = data?.devices || [],
-    kimiConnected = data?.accounts?.some((a) => a.id === 'kimi' && a.connected);
-  // Local Agents that are switched off live in the "本机 Agent" tab, not in the device list.
-  const local = data?.local || {},
-    seen = new Set();
-  const listed = devices.filter((d) => {
-    if (d.local && local[d.provider] === false) return false;
-    const key = d.id || [d.provider, d.name, d.access, d.status].join('\n');
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  const ready = listed.filter((d) => d.access === 'ready' && d.status === 'online');
-  const offline = listed.filter((d) => d.access === 'ready' && d.status === 'offline');
-  const discovered = listed.filter((d) => d.access !== 'ready' || !['online', 'offline'].includes(d.status));
-  const deviceRows = (items) =>
-    items.map((d, i) => {
-      const online = d.access === 'ready' && d.status === 'online';
-      const status =
-        d.access === 'pairing-required'
-          ? '待配对'
-          : d.access !== 'ready' || d.status === 'unknown'
-            ? '待核验'
-            : online
-              ? '在线'
-              : '离线';
-      return (
-        <Line
-          key={d.id || d.provider + '-' + d.name + '-' + i}
-          icon={d.local ? IconAgentPresetOutlineRegular : IconGlobeOutlineRegular}
-          image={brandIcon(d.provider)}
-          title={d.name}
-          detail={(names[d.provider] || d.provider) + ' · ' + (d.local ? '本机' : '远程')}
-        >
-          <Indicator tone={online ? 'on' : d.access !== 'ready' ? 'wait' : ''}>{status}</Indicator>
-        </Line>
-      );
-    });
   return (
     <section className="ac-panel">
-      <PageHead
-        title="Agent 连接"
-        action={tab === 'devices' && <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />}
-      />
-      <div className="ac-controls">
-        <SegmentedControl
-          id="ac-connections-tab"
-          label="连接类型"
-          value={tab}
-          options={connectionTabs}
-          onChange={setTab}
-        />
+      <PageHead title="Agent 连接" action={tab === 'remote' &&
+        <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />} />
+      <div className="ac-controls ac-connection-tabs">
+        <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />
       </div>
       {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} /> : <Status {...c} />}
-      {['devices', 'accounts'].includes(tab) && data?.login && !data.login.complete && (
-        <div className="ac-actions" role="status">
-          <span className="ac-muted">
-            {data.login.error || '请在授权页完成登录 ' + (data.login.code || '')}
-            {data.login.provider === 'codex' && !data.login.error && (
-              <span className="ac-auth-hint">使用其他账号时，可在无痕窗口打开 https://auth.openai.com/codex/device 并输入上方验证码。</span>
-            )}
-          </span>
-          <Button variant="ghost" size="sm" onClick={() => c.load({ action: 'cancelLogin' })}>
-            取消授权
-          </Button>
-        </div>
-      )}
-      {data && tab === 'devices' && (
-        <>
-          <Group
-            title="已配对设备"
-            action={
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={adding}
-                icon={<IconPlusOutlineRegular size={14} />}
-                onClick={() => setAdding(!adding)}
-              >
-                接入设备
-              </Button>
-            }
-          >
-            {adding && (
-              <form className="ac-card ac-form" onSubmit={submit}>
-                <div className="ac-controls">
-                  <SegmentedControl
-                    id="ac-connection-method"
-                    label="接入方式"
-                    value={method}
-                    options={[
-                      { value: 'pair', label: 'Codex 配对' },
-                      { value: 'remote', label: 'DSH 登录链接' },
-                    ]}
-                    onChange={setMethod}
-                  />
-                </div>
-                {method === 'pair' && (
-                  codexAccounts.length ? (
-                    <label className="ac-account-choice">
-                      Codex 账号
-                      <select
-                        value={account?.id || ''}
-                        disabled={c.busy}
-                        onChange={(e) => { setCode(''); setAccountId(e.target.value); }}
-                      >
-                        <option value="" disabled>选择要配对的账号</option>
-                        {codexAccounts.map((a) => (
-                          <option key={a.id} value={a.id}>{[a.label, a.email].filter(Boolean).join(' · ')}</option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : (
-                    <div className="ac-controls">
-                      <span className="ac-muted">请先添加 Codex 账号。</span>
-                      <Button type="button" {...btn} onClick={() => setTab('accounts')}>前往账号</Button>
-                    </div>
-                  )
-                )}
-                {method === 'pair' && account && !account.authorized && (
-                  <div className="ac-controls">
-                    <span className="ac-muted">首次配对前，请用此账号验证控制端。</span>
-                    <Button type="button" {...btn} disabled={c.busy || authorizing}
-                      onClick={() => c.load({ action: 'verify', accountId: account.id })}>验证控制端</Button>
-                  </div>
-                )}
-                {(method !== 'pair' || account?.authorized) && (
-                  <div className="ac-form-line">
-                    <Input
-                      key={method}
-                      autoFocus
-                      aria-label={method === 'pair' ? 'Codex 配对码' : 'DSH 登录链接'}
-                      placeholder={method === 'pair' ? '输入这台设备的配对码或链接' : '粘贴 DSH 登录链接'}
-                      type={method === 'pair' ? 'text' : 'password'}
-                      autoComplete="off"
-                      value={method === 'pair' ? code : url}
-                      onChange={(e) => (method === 'pair' ? setCode : setURL)(e.target.value)}
-                    />
-                    <Button type="submit" variant="primary" size="sm"
-                      disabled={c.busy || !(method === 'pair' ? code : url).trim()}>
-                      {method === 'pair' ? '配对设备' : '接入 DSH'}
-                    </Button>
-                  </div>
-                )}
-              </form>
-            )}
-            <div className="ac-card ac-list">
-              {ready.length ? (
-                deviceRows(ready)
-              ) : (
-                <p className="ac-empty">{listed.some(d => d.status === 'unknown') ? '正在核实设备状态' : offline.length ? '已配对的设备都不在线' : '暂无已配对设备'}</p>
-              )}
-            </div>
-          </Group>
-          {offline.length > 0 && (
-            <Fold title="离线设备" count={offline.length}>
-              {deviceRows(offline)}
-            </Fold>
-          )}
-          {discovered.length > 0 && (
-            <Fold title="待配对或核验的设备" count={discovered.length}>
-              {deviceRows(discovered)}
-            </Fold>
-          )}
-        </>
-      )}
-      {data && tab === 'accounts' && (
-        <>
-          <Group
-            title="Codex 账号"
-            action={
-              <Button variant="ghost" size="sm" icon={<IconPlusOutlineRegular size={14} />}
-                disabled={c.busy || authorizing} onClick={() => c.load({ action: 'login', provider: 'codex' })}>
-                添加账号
-              </Button>
-            }
-            list
-          >
-            {codexAccounts.map((a) => (
-              <Line key={a.id} image={brandIcon('codex')} title={a.email || 'Codex · ' + a.label}
-                detail={[a.email && a.label, a.error || (a.authorized ? '控制端已验证' : '待验证控制端')].filter(Boolean).join(' · ')}>
-                <Button variant="ghost" size="sm" disabled={c.busy || authorizing}
-                  onClick={() => c.load({ action: 'login', provider: 'codex', accountId: a.id })}>
-                  重新授权
-                </Button>
-                {a.authorized ? (
-                  <Button {...btn} disabled={c.busy || authorizing} onClick={() => {
-                    setAccountId(a.id);
-                    setCode('');
-                    setMethod('pair');
-                    setAdding(true);
-                    setTab('devices');
-                  }}>配对设备</Button>
-                ) : (
-                  <Button {...btn} disabled={c.busy || authorizing}
-                    onClick={() => c.load({ action: 'verify', accountId: a.id })}>验证控制端</Button>
-                )}
-              </Line>
-            ))}
-            <Line title="使用本机账号" detail="导入这台 Mac 上已登录的 Codex 账号，保留其他账号。">
-              <Button {...btn} disabled={c.busy || authorizing} onClick={() => c.load({ action: 'desktopLogin' })}>
-                导入
-              </Button>
-            </Line>
-          </Group>
-          <ServiceConnections refresh={c.load} />
-          <Group title="其他 Agent" list>
-            <Line image={brandIcon('kimi')} title={names.kimi}>
-              <Indicator tone={kimiConnected ? 'on' : ''}>{kimiConnected ? '已连接' : '待登录'}</Indicator>
-              <Button
-                {...btn}
-                disabled={c.busy || authorizing}
-                onClick={() => c.load({ action: 'login', provider: 'kimi' })}
-              >
-                {kimiConnected ? '重新授权' : '授权登录'}
-              </Button>
-            </Line>
-          </Group>
-        </>
-      )}
-      {data && tab === 'local' && <LocalAgents connections={c} />}
+      {c.data && tab === 'remote' && <RemoteAgents connections={c} />}
+      {c.data && tab === 'local' && <LocalAgents connections={c} />}
     </section>
   );
 }
