@@ -58,7 +58,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
     const rpc = await processRPC('codex-local', undefined, ['-c', 'thread_unload_delay_secs=0']);
-    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: pluginVersion }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.notify('initialized'); return rpc; }
+    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: pluginVersion }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.platformOs = init?.platformOs; rpc.notify('initialized'); return rpc; }
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,

@@ -1,5 +1,6 @@
 export interface AppStream {
   codexHome?: string;
+  platformOs?: string;
   rpc(method: string, params: any, timeout?: number): Promise<any>;
   respond(id: string | number, result: any): void;
   subscribe(fn: (message: any) => void): () => void;
@@ -10,6 +11,7 @@ export interface AppStream {
 export type ProcessTransport = { write(value: any): Promise<void>; close(): void; onMessage?: (value: any) => void; onClose?: (message: string) => void };
 export class StdioRPC implements AppStream {
   codexHome?: string;
+  platformOs?: string;
   private next = 0; private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private listeners = new Set<(message: any) => void>(); private closedListeners = new Set<(error: Error) => void>();
   isClosed = false;

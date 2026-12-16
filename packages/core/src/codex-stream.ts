@@ -34,6 +34,7 @@ export type CodexSocketIO = {
 };
 export class CodexRemoteStream {
   codexHome?: string;
+  platformOs?: string;
   private socket?: Socket; private seq = 0; private rpcId = 0; private serverSeq = 0;
   private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private chunks = new Map<number, { parts: (string | undefined)[]; size: number; received: number }>();
@@ -75,7 +76,7 @@ export class CodexRemoteStream {
     });
     // All streams share the host's outbound queue. A reconnect can be behind
     // large history chunks. Keep the same stream alive for the late reply.
-    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: this.io.clientVersion ?? '0.0.0' }, capabilities: { experimentalApi: true } }, 90000); this.codexHome = init?.codexHome; }
+    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: this.io.clientVersion ?? '0.0.0' }, capabilities: { experimentalApi: true } }, 90000); this.codexHome = init?.codexHome; this.platformOs = init?.platformOs; }
     catch (error) {
       // A timed-out initialize may have already created the remote connection.
       if (!this.closed) this.close();

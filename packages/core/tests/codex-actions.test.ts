@@ -5,15 +5,66 @@ import { ConversationPool } from '../src/conversation-pool';
 import { reduceFrame, emptyConversation } from '../src/kimi';
 
 // Local Codex app-server fake: records RPCs and answers per method.
-function local(handlers: Record<string, (params: any) => any>) {
+function local(handlers: Record<string, (params: any) => any>, platformOs?: string) {
   const calls: { method: string; params: any }[] = []; const listeners = new Set<(m: any) => void>();
   const stream = {
+    platformOs,
     rpc: async (method: string, params: any) => { calls.push({ method, params }); const h = handlers[method]; if (!h) throw Object.assign(new Error('Method not found'), { code: -32601 }); return h(params); },
     notify() {}, respond() {}, subscribe: (l: (m: any) => void) => { listeners.add(l); return () => listeners.delete(l); }, subscribeClose: () => () => {}, close() {},
   };
   const client = new CodexClient({ uuid: () => 'id' } as unknown as CodexIO, { available: async () => true, connect: async () => stream as any });
   return { client, calls, emit: (m: any) => { for (const l of listeners) l(m); } };
 }
+
+test('Codex reads macOS temporary screenshots through checked physical paths on the device', async () => {
+  const f = local({
+    'fs/getMetadata': ({path}) => ({isDirectory: !path.endsWith('.png'), isFile: path.endsWith('.png'), isSymlink: path === '/tmp'}),
+    'fs/readFile': () => ({dataBase64: 'QQ=='}),
+  }, 'macos');
+  await f.client.readFile('localhost', 's', '/tmp/qa/repair.png', '/tmp');
+  assert.deepEqual(f.calls.map(c => c.params.path), [
+    '/private', '/private/tmp', '/private/tmp/qa', '/private/tmp/qa/repair.png', '/private/tmp/qa/repair.png',
+  ]);
+  await f.client.readSessionImage('localhost', 's', '/tmp/agent-connect/s/image.png');
+  assert.deepEqual(f.calls.at(-1), {method: 'fs/readFile', params: {path: '/private/tmp/agent-connect/s/image.png'}});
+  await assert.rejects(f.client.readSessionImage('localhost', 's', '/tmp/agent-connect/other/image.png'), /不属于/);
+  for (const path of ['/tmp/../secret.png', '/tmp2/secret.png', '/private/tmp/secret.png'])
+    await assert.rejects(f.client.readFile('localhost', 's', path, '/tmp'), /不在项目内/);
+  assert.equal(f.calls.filter(c => c.method === 'fs/readFile').length, 2);
+});
+
+test('Codex lists and watches the same macOS paths that were validated', async () => {
+  const f = local({
+    'fs/getMetadata': ({path}) => ({isDirectory: !path.endsWith('.png')}),
+    'fs/readDirectory': () => ({entries: []}),
+    'fs/watch': () => ({}), 'fs/unwatch': () => ({}),
+  }, 'macos');
+  await f.client.directory('localhost', '/tmp', '/tmp/qa');
+  assert.deepEqual(f.calls.at(-1), {method: 'fs/readDirectory', params: {path: '/private/tmp/qa'}});
+  let changes = 0;
+  const off = await f.client.watchFiles('localhost', '/tmp', '/tmp/qa/a.png', 'test', () => changes++, () => {});
+  assert.equal(f.calls.at(-1)?.params.path, '/private/tmp/qa/a.png');
+  f.emit({method: 'fs/changed', params: {watchId: 'test', changedPaths: ['/private/tmp/qa/a.png']}});
+  assert.equal(changes, 1);
+  await off();
+});
+
+test('Codex rejects links throughout the macOS temporary path and leaves other hosts unchanged', async () => {
+  for (const link of ['/private', '/private/tmp', '/private/tmp/qa', '/private/tmp/qa/test.png']) {
+    const f = local({'fs/getMetadata': ({path}) => ({isDirectory: true, isSymlink: path === link})}, 'macos');
+    await assert.rejects(f.client.readFile('localhost', 's', '/tmp/qa/test.png', '/tmp'), /符号链接/);
+    assert.equal(f.calls.at(-1)?.params.path, link);
+  }
+  for (const os of ['linux', undefined]) {
+    const f = local({
+      'fs/getMetadata': ({path}) => ({isFile: true, isDirectory: true, isSymlink: path === '/tmp/link'}),
+      'fs/readFile': () => ({dataBase64: 'QQ=='}),
+    }, os);
+    await f.client.readFile('localhost', 's', '/tmp/test.png', '/tmp');
+    assert.equal(f.calls.at(-1)?.params.path, '/tmp/test.png');
+    await assert.rejects(f.client.readFile('localhost', 's', '/tmp/link/test.png', '/tmp'), /符号链接/);
+  }
+});
 
 test('file reads follow the selected Codex device without loading a thread or crossing a link', async () => {
   const f=local({

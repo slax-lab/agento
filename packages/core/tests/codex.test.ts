@@ -21,6 +21,15 @@ async function fixture(overrides: Record<string, unknown> = {}, initializeError?
   const envelope = (message: any) => ({ type: 'server_message', client_id: 'controller', env_id: 'host', stream_id: 'stream', seq_id: ++serverSeq, message });
   return { stream, sent, signed, receive, opening, socket, envelope, closed: () => closed };
 }
+test('remote Codex records the serving OS from initialize', async () => {
+  const f = await fixture({}, undefined, true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const request = f.sent.find(e => e.message?.method === 'initialize');
+  f.receive(f.envelope({ id: request.message.id, result: { platformOs: 'macos' } }));
+  await f.opening;
+  assert.equal(f.stream.platformOs, 'macos');
+  f.stream.close();
+});
 test('a draining Codex history queue can delay initialization but never refreshes this stream heartbeat', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const f = await fixture({}, undefined, true);

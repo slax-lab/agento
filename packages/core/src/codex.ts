@@ -852,18 +852,24 @@ export class CodexClient {
   private async workspacePath(device: string, cwd: string, path: string) {
     if (!cwd.startsWith('/') || cwd === '/' || (path !== cwd && !path.startsWith(cwd + '/')) || path.split('/').includes('..')) throw Error('文件不在项目内');
     const stream = await this.stream(device);
+    // macOS exposes /tmp through a system symlink. Validate and use the
+    // physical path on the serving device, including both parent directories.
+    if (cwd === '/tmp' && stream.platformOs === 'macos') {
+      cwd = '/private';
+      path = '/private' + path;
+    }
     let at = cwd, meta;
     for (const part of ['', ...path.slice(cwd.length).split('/').filter(Boolean)]) {
       if (part) at += '/' + part;
       meta = await stream.rpc('fs/getMetadata', { path: at });
       if (meta.isSymlink || (at !== path && !meta.isDirectory)) throw Error('不支持通过符号链接访问项目文件');
     }
-    return { stream, meta };
+    return { stream, meta, path };
   }
   async directory(device: string, cwd: string, path: string) {
-    const { meta } = await this.workspacePath(device, cwd, path);
+    const { meta, path: resolved } = await this.workspacePath(device, cwd, path);
     if (!meta.isDirectory) throw Error('不是文件夹');
-    const result = await this.optional<{ entries: any[] }>(device, 'fs/readDirectory', { path });
+    const result = await this.optional<{ entries: any[] }>(device, 'fs/readDirectory', { path: resolved });
     return { entries: result.entries.slice(0, 2000).map((e: any) => ({
       name: e.fileName, type: e.isDirectory ? 'directory' : e.isFile ? 'file' : 'other',
     })), truncated: result.entries.length > 2000 };
@@ -883,22 +889,22 @@ export class CodexClient {
     return this.readFile(device, session, path, root[0]);
   }
   async readFile(device: string, _session: string, path: string, cwd: string) {
-    const { stream, meta } = await this.workspacePath(device, cwd, path);
+    const { stream, meta, path: resolved } = await this.workspacePath(device, cwd, path);
     if (!meta.isFile) throw Error('请选择普通文件');
     if (meta.sizeBytes > 8 * 1024 * 1024) throw Error('文件超过 8 MB 预览上限');
-    return checkedArtifact(await stream.rpc('fs/readFile', { path }));
+    return checkedArtifact(await stream.rpc('fs/readFile', { path: resolved }));
   }
   canQueue(device:string,session:string) {
     return this.holdsThread(session,device);
   }
   async watchFiles(device:string,cwd:string,path:string,watchId:string,changed:()=>void,disconnected:()=>void) {
-    const {stream,meta}=await this.workspacePath(device,cwd,path);
+    const {stream,meta,path:resolved}=await this.workspacePath(device,cwd,path);
     if (meta.isDirectory) throw Error('只能监听项目文件');
     const off=stream.subscribe(m=>{
-      if (m.method==='fs/changed' && m.params?.watchId===watchId && m.params.changedPaths?.includes(path)) changed();
+      if (m.method==='fs/changed' && m.params?.watchId===watchId && m.params.changedPaths?.includes(resolved)) changed();
     });
     const closed=stream.subscribeClose(disconnected);
-    try { await this.optional(device,'fs/watch',{path,watchId},10000,stream); }
+    try { await this.optional(device,'fs/watch',{path:resolved,watchId},10000,stream); }
     catch (e) { off();closed();throw e; }
     return async ()=>{
       off();closed();
