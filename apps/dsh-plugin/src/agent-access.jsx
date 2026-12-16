@@ -35,7 +35,7 @@ function ConfirmAccess({ option, close, accept }) {
 }
 
 // Use the host's composer menu and glyphs, but never change DSH's own sandbox.
-function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, disabled, select, dispatch }) {
+function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, disabled, select }) {
   const [open, show] = useState(false);
   const [confirm, ask] = useState(null);
   const [busy, save] = useState(false);
@@ -49,16 +49,12 @@ function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, dis
         error => { if (!controller.signal.aborted) setProfiles({ error: error.message }); });
     return () => controller.abort();
   }, [open, codex, deviceId, cwd]);
-  if (!permissions.length && !dispatch) return null;
+  if (!permissions.length) return null;
   const current = permissions.find(p => p.id === permission);
   const options = codex ? profiles?.options ?? [] : permissions;
   const items = options.map(p => ({ id: p.id, label: p.name, icon: glyph(p.id) }));
   if (!items.length && codex) items.push({ id: 'loading', disabled: true,
     label: profiles?.error || (profiles ? '项目没有可切换的权限' : '正在读取项目权限…') });
-  if (dispatch) {
-    if (items.length) items.push({ id: 'sep', type: 'separator' });
-    items.push({ id: 'dispatch', label: dispatch.label });
-  }
   async function apply(id) {
     ask(null);
     save(true);
@@ -66,13 +62,12 @@ function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, dis
   }
   function choose(id) {
     show(false);
-    if (id === 'dispatch') return dispatch?.toggle();
     const option = options.find(p => p.id === id);
     if (!option || disabled || busy) return;
     if (id === 'full-access' || id === 'bypassPermissions' || ((provider === 'kimi' || provider === 'kimi-local') && id === 'auto')) ask(option);
     else void apply(id);
   }
-  const label = current?.name || (permissions.length ? '默认权限' : '协作工具');
+  const label = current?.name || '默认权限';
   return <>
     <UI.Menu portal align="start" side="top" open={open} onClose={() => show(false)}
       selectedId={current?.id} items={items} onSelect={choose}
@@ -93,14 +88,10 @@ export function AgentAccess({ draft, chat }) {
   const value = useSyncExternalStore(state.subscribe, draft ? draft.get : state.getSnapshot);
   if (!draft) return value && <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} />;
   if (!value.deviceId) return null;
-  const { choices, local, agent } = draft.catalog || {};
-  const dispatch = choices?.dispatch && (local || agent === 'Codex') && {
-    label: (value.dispatch ? '✓ ' : '') + (local ? 'MCP 调度' : '远程协作工具（实验）'),
-    toggle: () => draft.select({ ...draft.get(), dispatch: !value.dispatch }),
-  };
+  const { choices } = draft.catalog || {};
   return <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}
     deviceId={value.deviceId} cwd={value.cwd} provider={draft.device?.provider}
     permissions={choices?.permissions} permission={value.permission ?? choices?.defaults?.permission}
-    disabled={value.sending} dispatch={dispatch}
+    disabled={value.sending}
     select={permission => draft.select({ ...draft.get(), permission })} />;
 }

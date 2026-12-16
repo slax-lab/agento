@@ -297,6 +297,7 @@ export function apply(ctx) {
           if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
+          entry.canLead = f.canLead;
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
             access.set(f.access ?? null);
@@ -309,6 +310,7 @@ export function apply(ctx) {
         .catch((e) => {
           if (life.signal.aborted) return;
           // A failed catalog request tells us nothing about a live chat socket.
+          entry.canLead = false;
           entry.workspace = undefined;
           if (access.getSnapshot()) access.set({ ...access.getSnapshot(), disabled: true });
           if (rewind.getSnapshot()) rewind.set(false);
@@ -404,6 +406,14 @@ export function apply(ctx) {
       return binding ? attach(binding).directory : undefined;
     },
   );
+  ctx.effect(() => {
+    const changed = () => {
+      draftOf.refreshDispatch();
+      for (const entry of bindings.values()) void entry.refresh();
+    };
+    window.addEventListener('ac-mcp-changed', changed);
+    return () => window.removeEventListener('ac-mcp-changed', changed);
+  });
   recoverModelSeat(ctx.slots, React.createElement);
   if (ctx.sidebarRight.openTabFromTarget) extend(ctx, ctx.sidebarRight, 'openTabFromTarget',
     original => (kind, target) => {
@@ -411,7 +421,16 @@ export function apply(ctx) {
       if (owned(id) && ['terminal', 'files'].includes(kind) && !bindings.get(id)?.workspace?.[kind]) return;
       return original(kind, target);
     });
-  const refreshSidebar = registerDesktopSettings(ctx, store, extend, id => bindings.get(id)?.rewind ?? noRewind);
+  const refreshSidebar = registerDesktopSettings(ctx, store, extend, id => bindings.get(id)?.rewind ?? noRewind, id => {
+    if (owned(id)) {
+      const entry = bindings.get(id);
+      return { enabled: entry?.canLead === true && !entry.link.getSnapshot() };
+    }
+    if (!ctx.sessions.list.getSnapshot().byId[id]?.blank) return { enabled: true };
+    const draft = draftOf(id);
+    const deviceId = draft.get().deviceId;
+    return { deviceId, enabled: !deviceId || draft.catalog?.choices?.dispatch === true };
+  });
   extend(
     ctx,
     ctx.commandUi.directory,

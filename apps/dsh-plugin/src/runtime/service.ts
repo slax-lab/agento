@@ -10,12 +10,13 @@ import { ClaudeClient } from '@agento/core/claude';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '@agento/core/conversation-pool';
 import { BackgroundConnections } from '@agento/core/background-connections';
 import { type ChatAgent, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from '@agento/core/agent';
-import { RemoteTools } from '@agento/core/remote-tools';
+import { KimiCalls } from '@agento/core/kimi-mcp';
+import { mentionNames } from '@agento/core/mentions';
+import { RemoteTools, remoteTool } from '@agento/core/remote-tools';
 import { validateModel } from '../controls';
 import { DispatchJournal } from '@agento/core/dispatch-journal';
 import { ACPClient } from '@agento/core/acp';
 import { acpAgentIDs, localAgentIDs, localAgentSettings, type LocalAgentID } from '@agento/core/local-launch';
-import { TextDispatcher } from '@agento/core/text-dispatch-runner';
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
 import { agentTools, TaskDeduplicator } from '@agento/core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
@@ -132,9 +133,13 @@ const pool = new ConversationPool((entry, frame) => {
     cacheWrites.delete(entry.key);
     saveTranscript(entry.key, entry);
   } else cacheConversation(entry, frame?.type === 'turn.ended');
-  if (frame?.type === 'turn.ended' && preferences.dispatchSessions?.[entry.key]?.remoteTools) remoteTools.end(entry.key);
+  if (!frame && entry.status !== '已连接') {
+    kimiCalls.end(entry.key);
+    remoteTools.end(entry.key);
+  }
+  if (frame && entry.client === remote.kimi) kimiCalls.observe(entry.key, frame);
+  if (frame?.type === 'turn.ended' && !frame.history_replay && (!frame.agent_id || frame.agent_id === 'main')) remoteTools.end(entry.key);
   dispatchJournal.event(entry.key, entry.conversation, frame);
-  textDispatch.observe(entry, frame);
   if (frame) {
     const row = hub.findSession(entry.key);
     if (row) {
@@ -244,7 +249,6 @@ async function saveSettings(p: any) {
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
   if (typeof p.relayEnabled === 'boolean') preferences.relayEnabled = p.relayEnabled;
-  if (typeof p.textDispatch === 'boolean') preferences.textDispatch = p.textDispatch;
   await platformCall('preferencesSave', preferences);
   await settings();
 }
@@ -420,6 +424,9 @@ export async function deviceModels(id: string) {
 }
 async function dispatchServers(source = ''): Promise<MCPServer[]> { return [await platformCall<MCPServer>('dispatchConfig', { source })]; }
 async function restoreDispatch() {
+  for (const device of preferences.kimiMcp || []) {
+    if (await platformCall('kimiMcp', { device, op: 'load' })) kimiActive.add(device);
+  }
   const saved = Object.entries(preferences.dispatchSessions || {}) as [string, { provider: ProviderID; session: string }][];
   for (const [key, row] of saved) if (!['codex', 'kimi'].includes(row.provider)) clients[row.provider]?.configureDispatch?.(row.session, await dispatchServers(key));
 }
@@ -444,28 +451,85 @@ const remoteTools = new RemoteTools({
 });
 remote.codex.onRemoteTool = async (device, thread, args) => {
   const key = JSON.stringify(['codex', device, thread]);
-  if (!preferences.dispatchSessions?.[key]?.remoteTools) throw Error('当前线程未开启远程协作工具');
-  return remoteTools.call(key, args);
+  if (!preferences.dispatchSessions?.[key]?.remoteTools) throw Error('当前线程未注册调度工具');
+  return platformCall('mcpBridge', { source: key, args });
 };
-const textDispatch = new TextDispatcher({
-  wait: (key, id) => dispatchJournal.wait(key, id, 30 * 60 * 1000),
-  enabled: key => preferences.textDispatch !== false && !preferences.dispatchSessions?.[key],
-  run: async (key, { action, args }) => {
-    const targets = remoteTools.available(key);
-    if (action === 'list_devices') return targets.map(d => ({ id: d.deviceId, name: d.name, agent: d.agent }));
-    if (action === 'list_projects') return targets.filter(d => !args.deviceId || d.deviceId === args.deviceId)
-      .flatMap(d => d.projects.map(cwd => ({ deviceId: d.deviceId, cwd })));
-    if (action === 'read_conversation' || action === 'wait_task')
-      return dispatchJournal.wait(key, args.taskId || args.conversationId);
-    if (action !== 'create_task' || !targets.some(d => d.deviceId === args.deviceId && d.projects.includes(args.cwd)))
-      throw Error('仅可调度本次 @ 提及的在线远程 Agent 和已知项目');
-    return aiTool(action, args, true, key);
-  },
-  reply: async (key, text) => { const e = await pool.ready(open(key)); await e.client.send(e.device, e.session, text, base.uuid()); },
-  changed: changedInteraction,
-  persist: rows => { preferences.textDispatchHandled = rows; void platformCall('preferencesSave', preferences).catch(() => {}); },
-  describe: deviceId => { const d = hub.snapshot().devices.find(x => x.id === deviceId); return d ? { device_name: d.name, provider: d.provider } : undefined; },
-});
+const kimiCalls = new KimiCalls(key => pool.get(key)?.conversation);
+const kimiActive = new Set<string>();
+const changing = new Set<string>();
+const testing = new Map<string, Promise<void>>();
+function verifyKimi(device: string) {
+  let check = testing.get(device);
+  if (!check) {
+    check = kimiSetup(device, 'test').finally(() => testing.delete(device));
+    testing.set(device, check);
+  }
+  return check;
+}
+
+async function kimiSetup(deviceId: string, op: 'install' | 'remove' | 'test') {
+  const d = hub.device(deviceId);
+  if (d.provider !== 'kimi' || d.access !== 'ready' || d.status !== 'online' || d.reconnecting)
+    throw Error('请先连接 Kimi 主机');
+  if (changing.has(deviceId)) throw Error('正在检查这台设备');
+  changing.add(deviceId);
+  try {
+    const server = await platformCall('kimiMcp', { device: deviceId, op: op === 'install' ? 'prepare' : 'load' });
+    if (!server) throw Error('请先为这台设备启用 MCP');
+    if (op !== 'remove') await platformCall('kimiProbe', { device: deviceId });
+    const installed = await remote.kimi.checkMcp(d.remoteId, server, op, async () => {
+      if (!await platformCall('kimiDetected', { device: deviceId })) throw Error('这台 Mac 没有收到 Kimi 的 MCP 回调');
+    });
+    if (op === 'test') {
+      if (!installed) throw Error('请在设置里重新启用 Kimi MCP');
+      return;
+    }
+    const ids = new Set<string>(preferences.kimiMcp || []);
+    if (op === 'install') { ids.add(deviceId); kimiActive.add(deviceId); }
+    else {
+      ids.delete(deviceId); kimiActive.delete(deviceId);
+      for (const row of hub.snapshot().sessions) if (row.deviceId === deviceId) {
+        remoteTools.end(row.id); kimiCalls.end(row.id);
+      }
+      await platformCall('kimiMcp', { device: deviceId, op: 'forget' });
+    }
+    preferences.kimiMcp = [...ids];
+    await platformCall('preferencesSave', preferences);
+    for (const row of hub.snapshot().sessions) if (row.deviceId === deviceId && pool.get(row.id)) changedInteraction(row.id);
+  } finally { changing.delete(deviceId); }
+}
+
+export async function canLead(key?: string, deviceId?: string) {
+  const row = key ? hub.findSession(key) : undefined;
+  if (key) {
+    const entry = pool.get(key);
+    if (!row || !entry?.loaded || entry.status !== '已连接' || entry.capabilities.readOnly) return false;
+  }
+  if (!await platformCall('mcpBridge', { source: 'probe' })) return false;
+  const id = row?.deviceId || deviceId;
+  if (!id) return true; // native DSH
+  const device = hub.device(id);
+  if (device.access !== 'ready' || device.status !== 'online' || device.reconnecting) return false;
+  if (device.provider === 'kimi') {
+    if (!kimiActive.has(id)) return false;
+    await verifyKimi(id);
+    return !row || remote.kimi.hasDispatchTool(device.remoteId, row.remoteId);
+  }
+  if (row) return !!preferences.dispatchSessions?.[row.id] &&
+    (device.remoteId === 'localhost' || (device.provider === 'codex' && preferences.dispatchSessions[row.id].remoteTools === true));
+  return (device.remoteId === 'localhost' || device.provider === 'codex') && (await deviceOptions(id)).dispatch;
+}
+
+async function prepareLead(key: string, text: string, message: string) {
+  remoteTools.end(key);
+  kimiCalls.end(key);
+  if (!mentionNames(text).length) return;
+  if (!await canLead(key)) throw Error('此对话未连接 Agent Connect MCP，不能使用 @Agent。请改用支持调度的对话');
+  const row = hub.session(key);
+  if (row.provider === 'kimi') kimiCalls.begin(key, row.deviceId, message);
+  remoteTools.begin(key, text);
+}
+
 const required = (v: any, label: string, max = 200000) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error('Invalid ' + label); return v; };
 async function aiTool(name: string, a: any, internal = false, source = "", firstSend?: SendOptions, dispatch = false) {
   const snapshot = hub.snapshot();
@@ -496,7 +560,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (!previous.taskId || ['unknown', 'submitting', 'failed'].includes(previous.status)) throw new Error('该任务已提交过，结果尚未确认；请查看调度记录，不要重复下发。');
           return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
-        const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('Device is not ready');
+        const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw new Error('Device is not ready');
         if (model) validateModel(await deviceModels(deviceId), model, effort);
         const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
@@ -507,8 +571,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           let conversationId = row.id, origin: string | undefined;
           if (firstSend) {
-            const text = !preferences.dispatchSessions?.[row.id]?.remoteTools && internal && typeof a.mentionContext === 'string' ? a.mentionContext + prompt : prompt;
-            const sent = await command('send', { key: row.id, text, messageId: record.id, options: firstSend,
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend,
               trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
             origin = sent?.origin;
             conversationId = sent?.key || row.id;
@@ -551,7 +614,7 @@ async function createConversation(p: any) {
         options.permission = p.permission;
       }
       const dispatchScope = p.dispatch ? 'pending:' + base.uuid() : '';
-      if (p.dispatch) {
+      if (p.dispatch && d.provider !== 'kimi') {
         const supported = deviceOptionCache.get(d.id) || await deviceOptions(d.id);
         if (!supported.dispatch) throw Error('此 Agent 不支持原生协作工具');
         if (d.provider === 'codex') options.remoteTools = true;
@@ -559,7 +622,7 @@ async function createConversation(p: any) {
         else throw Error('远程设备无法使用本机 MCP');
       }
       const s = await clients[d.provider].createSession(d.remoteId, p.cwd, options), item = hub.upsert(d, s);
-      if (p.dispatch) {
+      if (p.dispatch && d.provider !== 'kimi') {
         if (!options.remoteTools) await platformCall('dispatchBind', { source: dispatchScope, conversation: item.id });
         preferences.dispatchSessions = { ...preferences.dispatchSessions, [item.id]: { provider: d.provider, session: s.id, remoteTools: options.remoteTools } };
         await platformCall('preferencesSave', preferences);
@@ -570,7 +633,7 @@ async function command(method: string, p: any) {
   switch (method) {
     case 'mcpStatus': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider];
-      return { supported: !!client.mcpStatus, servers: await client.mcpStatus?.(d.remoteId, row.remoteId) || [], dispatch: !!preferences.dispatchSessions?.[row.id] };
+      return { supported: !!client.mcpStatus, servers: await client.mcpStatus?.(d.remoteId, row.remoteId) || [], dispatch: dshSettings(row.id).bound };
     }
     case 'deviceOptions': return deviceOptions(required(p.id, 'deviceId', 1000), p.refresh === true);
     case 'readState': {
@@ -663,7 +726,7 @@ async function command(method: string, p: any) {
         if (preferences.localAgents?.[id]?.enabled == null)
           preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
-      dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
+      dispatchJournal.restore(preferences.dispatchTasks || []); await settings();
       if (!p.localOnly) hub.seed(await platformCall<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined);
       summariesReady = true;
@@ -709,10 +772,24 @@ async function command(method: string, p: any) {
     }
     case 'saveSettings': await saveSettings(p); return null;
     case 'copyAIConfig': return platformCall('aiCopyConfig');
+    case 'kimiSetup': return kimiSetup(p.deviceId, p.op);
+    case 'dispatchTools': return { tools: [remoteTool] };
     case 'aiTools': return { tools: agentTools };
     case 'aiTool': return aiTool(p.name, p.arguments || {}, false, '');
     // In-process model orchestration does not enable or expand external MCP access.
-    case 'dispatchTool': return aiTool(p.name, p.arguments || {}, true, typeof p.source === 'string' ? p.source : '');
+    case 'dispatchTool': {
+      if (p.name !== remoteTool.name || !p.source || !p.arguments || typeof p.arguments !== 'object')
+        throw Error('不支持的调度操作');
+      // This scope is minted in-process after DSH approved this exact job.
+      if (typeof p.source === 'object') {
+        if (!p.source.approved || p.arguments.action !== 'create_task') throw Error('无效的调度授权');
+        return aiTool('create_task', p.arguments, true, p.source.approved);
+      }
+      const key = p.source.startsWith('kimi:') ? await kimiCalls.claim(p.source.slice(5), p.arguments) : p.source;
+      const d = hub.device(hub.session(key).deviceId);
+      if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw Error('主 Agent 未连接');
+      return remoteTools.call(key, p.arguments);
+    }
     case 'refresh': rearm(); void hub.refresh(true); return null;
     case 'more': await hub.loadMore(p.devices); return null;
     case 'retryDevice': { const d = hub.snapshot().devices.find(x => x.id === p.id); if (d) rearm(d.provider, d.remoteId); await hub.loadDevice(p.id); return null; }
@@ -734,7 +811,7 @@ async function command(method: string, p: any) {
       const entry = await pool.ready(open(item.id));
       const sent = await entry.client.send(entry.device, entry.session, brief, base.uuid()) as any;
       let key = item.id;
-      if (sent?.session?.id && sent.session.id !== entry.session) { pool.close(item.id); hub.remove(item.id); key = hub.upsert(target, sent.session).id; textDispatch.moved(item.id, key); preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] }; delete preferences.handoffs[item.id]; await platformCall('preferencesSave', preferences); }
+      if (sent?.session?.id && sent.session.id !== entry.session) { pool.close(item.id); hub.remove(item.id); key = hub.upsert(target, sent.session).id; preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] }; delete preferences.handoffs[item.id]; await platformCall('preferencesSave', preferences); }
       { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && row.title === '新对话') hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
       return { key };
     }
@@ -751,21 +828,17 @@ async function command(method: string, p: any) {
         if (!permissions.some(v => v.id === options.permission)) throw Error('当前 Agent 不支持所选权限');
       }
       for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
-      let text = p.text;
-      textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);
-      const nativeTool = preferences.dispatchSessions?.[p.key]?.remoteTools;
-      const fallback = !nativeTool && typeof text === 'string' && text.startsWith('<agent_connect_dispatch_context>');
-      remoteTools.begin(p.key, (nativeTool || fallback) ? text || '' : '');
-      if (fallback)
-        text = textDispatch.prompt(p.key, text, !entry.conversation.turns.length);
+      const text = p.text;
+      dispatchJournal.cancelWaits(p.key);
+      if (!p.delegated) await prepareLead(p.key, p.mentionText ?? text ?? '', p.messageId);
       const submittedAt = p.submittedAt ?? Date.now();
       const result = await entry.client.send(entry.device, entry.session, text, p.messageId, options)
-        .catch(error => { remoteTools.end(p.key); throw error; }) as any;
+        .catch(error => { remoteTools.end(p.key); kimiCalls.end(p.key); throw error; }) as any;
       hub.userSent(p.key, submittedAt);
       if (result?.session?.id && result.session.id !== entry.session) {
         const row = hub.session(p.key), device = hub.device(row.deviceId);
         pool.close(p.key); hub.remove(p.key);
-        const created = hub.upsert(device, result.session); textDispatch.moved(p.key, created.id);
+        const created = hub.upsert(device, result.session);
         return { key: created.id };
       }
       if (p.trackOrigin && (result?.turn?.id || result?.prompt_id))
@@ -773,7 +846,7 @@ async function command(method: string, p: any) {
       return null;
     }
     case 'stop': {
-      remoteTools.end(p.key); textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);
+      remoteTools.end(p.key); kimiCalls.end(p.key); dispatchJournal.cancelWaits(p.key);
       const e = open(p.key);
       if (e.loaded && e.conversation.turns.length) saveTranscript(e.key, e);
       await e.client.abort(e.device, e.session);
@@ -785,9 +858,11 @@ async function command(method: string, p: any) {
         throw Object.assign(Error('当前一轮已经结束'), { code: 'turn-inactive' });
       if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
       const submittedAt = p.submittedAt ?? Date.now();
-      textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);
-      remoteTools.begin(p.key, preferences.dispatchSessions?.[p.key]?.remoteTools ? p.text || '' : '');
-      await e.client.steer(e.device, e.session, p.options?.attachments?.length && !p.text ? '' : required(p.text, 'text'), required(p.messageId, 'messageId', 200), p.options);
+      dispatchJournal.cancelWaits(p.key);
+      await prepareLead(p.key, p.mentionText ?? p.text ?? '', p.messageId);
+      try {
+        await e.client.steer(e.device, e.session, p.options?.attachments?.length && !p.text ? '' : required(p.text, 'text'), required(p.messageId, 'messageId', 200), p.options);
+      } catch (error) { remoteTools.end(p.key); kimiCalls.end(p.key); throw error; }
       hub.userSent(p.key, submittedAt); return null;
     }
     case 'review': {
@@ -836,7 +911,7 @@ async function command(method: string, p: any) {
     }
     case 'answer': {
       if (p.interaction?.startsWith('remote-task:')) { remoteTools.answer(p.key, p.interaction, p.body?.decision === 'approved'); return null; }
-      if (textDispatch.owns(p.key, p.interaction)) { await textDispatch.answer(p.key, p.interaction, p.body || {}); return null; } const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); return null; }
+      const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); return null; }
     case 'older': {
       const e = open(p.key), c = e.conversation; if (!c.turns.length || !c.agentId) return null;
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);
@@ -855,6 +930,7 @@ async function command(method: string, p: any) {
     case 'logout': {
       const provider = loginProvider(p.provider);
       loginGeneration++; const keys = hub.snapshot().sessions.filter(s => s.provider === provider).map(s => s.id);
+      for (const key of keys) { remoteTools.end(key); kimiCalls.end(key); dispatchJournal.cancelWaits(key); }
       await remote[provider].logout();
       clearDeviceOptions(provider);
       hub.forget(provider);
@@ -888,12 +964,15 @@ export function readableError(error: unknown) {
 // Read only the desktop fields used by owner-only DSH routes. In particular
 // never include saved environment values, API keys or the dispatch journal in settings.
 export function dshSettings(key?: string) {
-  return { ...(key && { bound: !!preferences.dispatchSessions?.[key], remoteTools: !!preferences.dispatchSessions?.[key]?.remoteTools }), textDispatch: preferences.textDispatch !== false, tasksAllowed: !!preferences.aiAccess?.allowTasks };
+  const row = key && hub.findSession(key);
+  const kimi = key ? [] : hub.snapshot().devices.filter(d => d.provider === 'kimi' && d.access === 'ready')
+    .map(d => ({ id: d.id, name: d.name, enabled: !!preferences.kimiMcp?.includes(d.id), online: d.status === 'online' && !d.reconnecting }));
+  return { kimi, bound: !!(row && (row.provider === 'kimi' ? kimiActive.has(row.deviceId) : preferences.dispatchSessions?.[key!])), tasksAllowed: !!preferences.aiAccess?.allowTasks };
 }
 export function dshTasks() { return dispatchJournal.rows; }
 export function dshWait(source: string, keys: string[]) {
   return Promise.all(dispatchJournal.rows.filter(r => r.source === source && keys.includes(r.requestKey) && r.taskId)
     .map(async r => ({ key: r.requestKey, ...await dispatchJournal.wait(source, r.taskId!, 60000) })));
 }
-export function dshPending(key: string) { return [...textDispatch.pending(key), ...remoteTools.pending(key)]; }
+export function dshPending(key: string) { return remoteTools.pending(key); }
 export { hub, clients, pool, open, command, aiTool };

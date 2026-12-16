@@ -1,6 +1,7 @@
 import {
   aiTool,
   cachedOptions,
+  canLead,
   deviceModels,
   permissionsFor,
   clients,
@@ -45,6 +46,7 @@ function features(key: string) {
   const models = caps?.models.length ? caps.models : early || cached?.models || [];
   return {
     provider: row.provider,
+    canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
     ...((row.provider === 'codex' || row.provider === 'kimi') && {
       reconnecting: device.status !== 'online' || !entry?.loaded || entry.status !== '已连接',
@@ -109,10 +111,15 @@ async function studio(p: any): Promise<any> {
       result || { id: p.remoteId, title: p.title, cwd: p.cwd, updated_at: p.updatedAt },
     );
   }
+  if (action === 'canLead') return canLead(key, p.deviceId);
+  if (action === 'kimiSetup') {
+    if (!['install', 'test', 'remove'].includes(p.op)) throw Error('未知 MCP 操作');
+    await command('kimiSetup', { op: p.op, deviceId: p.deviceId });
+    return true;
+  }
   if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {
-      textDispatch: p.dispatch === true,
       aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
     });
   if (action === 'mcpCopy') return command('copyAIConfig', {});
@@ -165,7 +172,9 @@ async function studio(p: any): Promise<any> {
     const d = hub.device(p.deviceId);
     if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
     if (p.modelsOnly === true) return { models: await deviceModels(d.id) };
-    return command('deviceOptions', { id: d.id });
+    const choices = await command('deviceOptions', { id: d.id });
+    if (d.provider === 'kimi') return { ...choices, dispatch: dshSettings().kimi.some(k => k.id === d.id && k.enabled) };
+    return choices;
   }
   if (action === 'permissionOptions') {
     if (typeof p.cwd !== 'string' || p.cwd.length > 4096 || (p.cwd && !p.cwd.startsWith('/')))
@@ -359,13 +368,6 @@ async function studio(p: any): Promise<any> {
 const watches = new Map<string, { close(): void; olderMedia: Map<string, boolean> }>();
 const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
 async function dispatch(method: string, params: any) {
-  if (params?.mentionContext && ['send', 'steer', 'dshDispatch'].includes(method)) {
-    const { textDispatch, bound, remoteTools } = dshSettings(params.key);
-    if (!textDispatch && !params.dispatch && !bound)
-      throw Error('当前会话未启用 Agent 调度，请在连接设置中开启后再提及远程 Agent');
-    // Draft handoffs must keep the user's original text in the task journal.
-    if (!remoteTools && method !== 'dshDispatch') params.text = params.mentionContext + params.text;
-  }
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   // Host-only operation. Never expose this as a renderer studio action.
@@ -393,7 +395,14 @@ async function dispatch(method: string, params: any) {
       throw Error('当前对话没有此附件');
     return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId, image ? row.remoteId : undefined);
   }
+  if (method === 'approvedDispatch') {
+    if (typeof params.source !== 'string' || !params.source || params.source.startsWith('agent-connect-'))
+      throw Error('缺少调度来源');
+    const { source, ...task } = params;
+    return platformCall('mcpBridge', { source: { approved: source }, args: { ...task, action: 'create_task' } });
+  }
   if (method === 'dshDispatch') {
+    if (params.dispatch && (!params.deviceId || !await canLead(undefined, params.deviceId))) throw Error('所选 Agent 无法连接调度 MCP');
     const device = hub.findDevice(params.deviceId);
     if (device?.reconnecting) throw Error(device.name + ' 设备重连中，消息尚未发送');
     // create_task validates against the selected device before creating anything.
@@ -598,6 +607,7 @@ const commands = new Set([
   'answer',
   'features',
   'dshDispatch',
+  'approvedDispatch',
   'workspaceDiff',
   'quotas',
   'tokenStats',

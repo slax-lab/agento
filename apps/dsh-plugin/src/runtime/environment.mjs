@@ -160,6 +160,12 @@ export class Environment {
         return this.ai.status();
       case 'aiCopyConfig':
         return this.ai.copy();
+      case 'kimiProbe': return this.internal.discovered.delete(p.device);
+      case 'kimiDetected': return this.internal.discovered.has(p.device);
+      case 'kimiMcp':
+        return this.internal.kimi(p.device, p.op);
+      case 'mcpBridge':
+        return this.internal.bridge(p.source, p.args);
       case 'dispatchConfig':
         return this.internal.config(p.source);
       case 'dispatchBind':

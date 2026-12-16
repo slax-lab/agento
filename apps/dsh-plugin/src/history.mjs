@@ -23,7 +23,7 @@ const block = (value) => ({ type: 'text', text: value });
 // sees and matches only what they typed. Stacked blocks end at the last closing tag.
 function stripRouting(value) {
   let clean = String(value || '');
-  for (const tag of ['agent_connect_dispatch_context', 'system-reminder']) {
+  for (const tag of ['agent_connect_dispatch_context', 'agent_connect_handoff', 'system-reminder']) {
     const open = clean.indexOf('<' + tag + '>');
     if (open < 0) continue;
     const close = clean.lastIndexOf('</' + tag + '>');

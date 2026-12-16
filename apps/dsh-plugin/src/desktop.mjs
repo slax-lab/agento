@@ -127,6 +127,7 @@ export function describe(source, id, f) {
   }
   return {
     selected,
+    canLead: f.canLead === true,
     ...(f.permissions?.length && { access: {
       provider: f.provider, deviceId: row?.deviceId, cwd: row?.cwd,
       permissions: f.permissions,

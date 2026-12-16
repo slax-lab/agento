@@ -172,3 +172,28 @@ test('session meter queries only exact device and session accounting records', a
     assert.equal(rows[0].cached,10);
   } finally { usage.close(); }
 });
+
+test('native tools cross the loopback MCP with disposable scopes and no external access', async t => {
+  const store = new Storage(await home(t));
+  const mcp = new MCP(store, (name: string, p: any) => {
+    if (name === 'dispatchTools') return { tools: [{ name: 'agent_connect' }] };
+    assert.equal(name, 'dispatchTool');
+    assert.equal(p.name, 'agent_connect');
+    if (p.arguments.action === 'invalid') throw Error('rejected');
+    return p.source;
+  }, 'test', true, 0);
+  t.after(() => mcp.close());
+  assert.equal(await mcp.bridge('probe'), true);
+  const scope = { approved: 'native' };
+  assert.deepEqual(await mcp.bridge(scope, { action: 'create_task', source: 'spoof' }), scope);
+  assert.equal(await mcp.bridge('codex', { action: 'targets' }), 'codex');
+  await assert.rejects(mcp.bridge('a', { action: 'invalid' }), /rejected/);
+  assert.equal(mcp.scopes.size, 0);
+  const a = await mcp.kimi('dev', 'prepare');
+  assert.deepEqual(await mcp.kimi('dev', 'load'), a);
+  assert.notDeepEqual(await mcp.kimi('peer', 'prepare'), a);
+  await mcp.kimi('dev', 'forget');
+  assert.equal(await mcp.kimi('dev', 'load'), undefined);
+  assert.equal(mcp.scopes.size, 1);
+  assert.equal(store.prefs.aiAccess, undefined);
+});

@@ -42,7 +42,7 @@ export function visiblePrompt(text?: string) {
   if (!text) return '';
   // The handoff brief and the dispatch rules can stack, so the last closing tag ends the hidden part.
   let clean = text;
-  for (const tag of ['agent_connect_dispatch_context', 'system-reminder', 'agent_connect_media']) {
+  for (const tag of ['agent_connect_dispatch_context', 'agent_connect_handoff', 'system-reminder', 'agent_connect_media']) {
     const open = clean.indexOf('<' + tag + '>');
     if (open < 0) continue;
     const close = clean.lastIndexOf('</' + tag + '>');

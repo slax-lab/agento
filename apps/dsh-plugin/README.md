@@ -33,7 +33,9 @@ Open Agent Connect settings. Add a remote device or enable a configured local CL
 - In supported Codex and remote Kimi Code sessions, hover over your message and choose **Rewind from here** (从这里撤回), or open `/ac-rollback`. Confirming permanently removes that turn and all later turns from the same conversation. Workspace files stay unchanged.
 - Open a conversation to see cached history and available attachments. Offline entries can show previously cached content. A file that is missing from both the source and cache may appear as a path.
 - Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and local ACP sessions support only whole-conversation forks after a task ends.
-- In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Remote Codex collaboration tools are experimental and require server support.
+- In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agent Connect MCP. Receiving tasks requires no MCP setup.
+- For Codex and compatible local clients, mention an agent in the first message to register the tool. Remote Codex needs server support for dynamic tools. Existing threads without a tool binding cannot dispatch.
+- To lead from Kimi Code Web, use **Agent connections → Permissions** to verify and enable the host-wide MCP. The Kimi host must reach this Mac’s MCP on loopback port 47823. If verification fails, use DSH as the lead. Use the same settings to remove the service.
 
 ## Pair a phone
 

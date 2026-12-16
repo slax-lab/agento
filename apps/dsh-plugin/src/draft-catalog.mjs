@@ -28,5 +28,5 @@ export function draftCatalogs(rpc) {
     });
     return entry;
   }
-  return { forDevice, dispose() { life.abort(); entries.clear(); } };
+  return { forDevice, invalidate(id) { entries.delete(id); }, dispose() { life.abort(); entries.clear(); } };
 }

@@ -55,11 +55,11 @@ export class RemoteTools {
   private targets(names: string[]) {
     const { devices, sessions } = this.io.snapshot();
     const explicit = names.filter(n => n !== 'Agent');
-    return devices.filter(d => d.remoteId !== 'localhost' && d.access === 'ready' && d.status === 'online'
+    return devices.filter(d => d.remoteId !== 'localhost' && d.access === 'ready' && d.status === 'online' && !d.reconnecting
       && (!explicit.length || explicit.includes(agentNames[d.provider]))).map(d => ({
       deviceId: d.id, name: d.name, agent: agentNames[d.provider],
-      projects: [...new Set(sessions.filter(s => s.deviceId === d.id && s.cwd.startsWith('/')).map(s => s.cwd))].slice(0, 24),
-    }));
+      projects: [...new Set(sessions.filter(s => s.deviceId === d.id && s.cwd.startsWith('/') && s.cwd !== '/').map(s => s.cwd))].slice(0, 24),
+    })).filter(d => d.projects.length);
   }
   async call(key: string, args: any) {
     const names = this.grants.get(key);

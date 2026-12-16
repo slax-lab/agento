@@ -895,6 +895,14 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
       attachments: [],
     },
   });
+  const mention = '@Codex check this';
+  await dispatchDraft(ctx, source, { ...input, text: mention, requestKey: 'mention' });
+  const submitted = callLog.pop().params;
+  assert.equal(submitted.prompt, mention);
+  assert.equal(submitted.dispatch, true);
+  assert.equal(submitted.mentionContext, undefined);
+  await dispatchDraft(ctx, source, { ...input, dispatch: true, requestKey: 'ordinary' });
+  assert.equal(callLog.pop().params.dispatch, undefined);
   const tracked: unknown[]=[];
   source.recovery={remember:(...args:unknown[])=>tracked.push(args)};
   source.call=async (_:string,p:any)=>{

@@ -83,7 +83,9 @@ export function multipart(file, url) {
 export async function http(kind, p, signal) {
   const url = endpoint(p.url, false, kind === 'relayHttp');
   const { method = 'GET', headers = p.headers, body, file } = p.options || {};
-  if (!['GET', 'POST'].includes(method)) throw Error('不支持的请求');
+  const removeMcp = method === 'DELETE' && url.hostname === 'code-rc.kimi.com' &&
+    /^\/devices\/[a-zA-Z0-9_-]+\/api\/v1\/mcp\/servers\/agent-connect$/.test(url.pathname) && !url.search && !file && !body;
+  if (!removeMcp && !['GET', 'POST'].includes(method)) throw Error('不支持的请求');
   const request = {
     method,
     headers: new Headers(headers),
@@ -211,6 +213,7 @@ export class MCP {
   constructor(store, invoke, version, internal = false, port = internal ? 47823 : 47821) {
     Object.assign(this, { store, invoke, version, internal, port });
     this.scopes = new Map();
+    this.discovered = new Set();
   }
   get endpoint() {
     return 'http://127.0.0.1:' + this.port + '/mcp';
@@ -237,7 +240,7 @@ export class MCP {
       (req, res) => void this.handle(req, res),
     ));
     server.maxConnections = 20;
-    server.setTimeout(60000);
+    server.setTimeout(this.internal ? 210000 : 60000);
     this.error = '';
     this.starting = new Promise((resolve, reject) => {
       server.on('error', (e) => {
@@ -265,6 +268,54 @@ export class MCP {
       url: this.endpoint,
       headers: [{ name: 'Authorization', value: 'Bearer ' + token }],
     };
+  }
+  // The persistent secret is scoped to a device. It never grants access to
+  // general MCP tools, transcripts, or tasks outside an active DSH mention.
+  async kimi(device, op) {
+    const entry = this.store.vault.entry('kimi-mcp', device);
+    let token = entry.loadJSON();
+    if (op === 'forget') {
+      if (token) this.scopes.delete(token);
+      entry.remove();
+      return;
+    }
+    if (!token && op !== 'prepare') return;
+    await this.configure();
+    if (!token) {
+      token = randomBytes(32).toString('base64url');
+      entry.saveJSON(token);
+    }
+    this.scopes.set(token, 'kimi:' + device);
+    return { name: 'agent-connect', transport: 'http', url: this.endpoint, enabled: true,
+      deferred: false, tool_timeout_ms: 200000, headers: { Authorization: 'Bearer ' + token } };
+  }
+  // A host without HTTP MCP configuration (DSH or a remote Codex) can
+  // call its native tool. Use the same loopback MCP service as CLI agents.
+  async bridge(source, params) {
+    const config = await this.config(source);
+    const auth = config.headers[0].value;
+    try {
+      let id = 0;
+      const rpc = async (method, params, notify = false) => {
+        const res = await fetch(config.url, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(200000),
+          headers: { Authorization: auth, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: notify ? undefined : ++id, method, params }),
+        });
+        if (!res.ok) throw Error('MCP 连接失败');
+        if (notify) return;
+        const data = await res.json();
+        if (data.error) throw Error(data.error.message);
+        return data.result;
+      };
+      await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'agento', version: this.version } });
+      await rpc('notifications/initialized', {}, true);
+      if (!params) return (await rpc('tools/list', {})).tools.some(t => t.name === 'agent_connect');
+      const result = await rpc('tools/call', { name: 'agent_connect', arguments: params });
+      return JSON.parse(result.content[0].text);
+    } finally {
+      this.scopes.delete(auth.slice(7));
+    }
   }
   bind(from, to) {
     for (const [k, v] of this.scopes) if (v === from) this.scopes.set(k, to);
@@ -328,7 +379,8 @@ export class MCP {
           result = {};
           break;
         case 'tools/list':
-          result = await this.invoke('aiTools', {});
+          result = await this.invoke(this.internal ? 'dispatchTools' : 'aiTools', {});
+          if (this.internal && typeof source === 'string' && source.startsWith('kimi:')) this.discovered.add(source.slice(5));
           break;
         case 'tools/call': {
           if (!this.internal && msg.params?.name === 'create_task' && !this.store.prefs.aiAccess?.allowTasks)
@@ -352,6 +404,7 @@ export class MCP {
     this.server?.close();
     this.server?.closeAllConnections();
     this.server = null;
+    this.discovered.clear();
     this.scopes.clear();
     this.token = '';
   }

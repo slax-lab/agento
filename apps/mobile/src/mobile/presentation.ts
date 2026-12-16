@@ -211,7 +211,7 @@ export function activityDetail(item: Item) {
 // User prompts can carry wrapped attachments and client context; show them as chips, not raw tags.
 function messageBody(text: string) {
   const media = splitMedia(text);
-  return { ...media, text: media.text.replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '') };
+  return { ...media, text: media.text.replace(/<(system-reminder|agent_connect_dispatch_context|agent_connect_handoff)>[\s\S]*?<\/\1>/g, '') };
 }
 
 export function userBubble(text = '') {

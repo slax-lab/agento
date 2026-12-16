@@ -230,8 +230,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         throw Error('新对话状态已变化，请重新选择 Agent 后再发送');
       if (selection.sending) throw Error('正在发送，请稍候');
       if (!selection.cwd) throw Error('请先选择该 Agent 上的项目');
-      const { model, effort, permission, dispatch } = selection;
-      const intent = JSON.stringify([selection.deviceId, selection.cwd, model, effort, permission, dispatch, text, ids]);
+      const { model, effort, permission } = selection;
+      const intent = JSON.stringify([selection.deviceId, selection.cwd, model, effort, permission, text, ids]);
       if (draft.intent !== intent) {
         draft.intent = intent;
         draft.requestKey = crypto.randomUUID();
@@ -247,7 +247,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
             text,
             deviceId: selection.deviceId,
             cwd: selection.cwd,
-            ...(model && { model, ...(effort && { effort }) }), ...(permission && { permission }), ...(dispatch && { dispatch:true }),
+            ...(model && { model, ...(effort && { effort }) }), ...(permission && { permission }),
             attachments,
           },
           signal,
@@ -273,5 +273,10 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     workspaceListeners.clear();
     linkListeners.clear();
   });
+  draftOf.refreshDispatch = () => {
+    const devices = new Set([...drafts.values()].filter(d => d.device?.provider === 'kimi').map(d => d.device.id));
+    for (const id of devices) catalogs.invalidate(id);
+    for (const draft of drafts.values()) if (draft.device?.provider === 'kimi') void draft.loadCatalog();
+  };
   return draftOf;
 }

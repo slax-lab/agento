@@ -10,7 +10,7 @@ export function taskPlan({ mode, members, prompt, requestKey }, devices) {
   // the same per-member key, including two independent roles on one device.
   return members.map(({ deviceId, cwd, model, effort, role = '' }, index) => {
     const target = devices.find(d => d.id === deviceId);
-    if (!target?.online) throw Error('目标 Agent 不在线，请重新选择');
+    if (!target?.online || target.reconnecting) throw Error('目标 Agent 不在线，请重新选择');
     if (!valid(cwd, 4096) || !cwd.startsWith('/')) throw Error('请填写目标设备的绝对路径');
     if (typeof role !== 'string' || role.length > 8000 || role.includes('\0')) throw Error('分工内容无效');
     if ((model !== undefined && !valid(model, 200)) || (effort !== undefined && (!model || !valid(effort, 100)))) throw Error('模型或推理强度无效');

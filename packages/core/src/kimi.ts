@@ -1,3 +1,4 @@
+import { kimiServer, kimiTool } from './kimi-mcp';
 import { kimiActions, kimiNative, kimiProfile, profileChange, type NativeRequest } from './session-native';
 import { projectPath, projectFolders } from './project-folders';
 import { codexWindow, retainCodexText, superseded } from './codex-history';
@@ -9,6 +10,7 @@ import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
 import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, type ModelOption, textAttachments } from './agent';
 type FileUpload = { name: string; data: string; boundary: string; mime: string };
+type KimiServer = { name: string; url: string; headers: { Authorization: string }; transport: 'http' };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
@@ -399,8 +401,8 @@ export class KimiClient {
     if (!this.tokens) throw new Error('登录已退出');
     return this.tokens.accessToken;
   }
-  async request<T = any>(path: string, body?: unknown, file?: FileUpload): Promise<T> {
-    const run = (token: string) => this.io.request(REMOTE + path, { ...(file && { file }), method: body === undefined && !file ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  async request<T = any>(path: string, body?: unknown, file?: FileUpload, method?: 'DELETE'): Promise<T> {
+    const run = (token: string) => this.io.request(REMOTE + path, { ...(file && { file }), method: method || (body === undefined && !file ? 'GET' : 'POST'), headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     let res = await run(await this.token());
     if (res.status === 401) res = await run(await this.token(true));
     if (res.status === 429) throw new RateLimitError('Kimi 请求过于频繁，请稍后再试', retryAfterMs(res.retryAfter));
@@ -732,6 +734,46 @@ export class KimiClient {
       }
     }));
     return { ...(forge && { pullRequest: status?.pullRequest?.url ?? status?.pull_request?.url, remote: status?.remoteUrl ?? status?.originUrl, untracked: paths.filter(path => status?.entries?.[path] === 'untracked') }), sha: 'HEAD', diff: diffs.join(''), branch: typeof status?.branch === 'string' ? status.branch : undefined, ahead: status?.ahead, behind: status?.behind, changedCount: changed.length, incomplete: incomplete.sort() };
+  }
+  async checkMcp(device: string, server: KimiServer, op: 'test' | 'install' | 'remove', verify: () => Promise<void>) {
+    const paths = (await this.schema(device)).paths;
+    const route = '/api/v1/mcp/servers';
+    if (!paths[route]?.get || !paths[route + ':test']?.post || !paths[route]?.post ||
+        !paths[route + '/{name}']?.delete || !paths['/api/v1/tools']?.get)
+      throw Error('这台 Kimi 主机未提供完整的 MCP 配置和检测接口');
+    const list = () => this.request(this.path(device, route));
+    const owned = (rows: any[]) => {
+      if (!Array.isArray(rows)) throw Error('无法核对 Kimi MCP 配置');
+      const same = rows.filter(s => s.name === kimiServer);
+      if (!same.length) return false;
+      const s = same[0];
+      if (same.length !== 1 || s.source !== 'global' || !s.mutable || s.config?.transport !== 'http' ||
+          s.config.url !== server.url || s.config.headers?.Authorization !== server.headers.Authorization)
+        throw Error('已有其他同名 MCP 服务，请在 Kimi 中检查。未改动配置');
+      if (op !== 'remove' && s.config.enabled === false) throw Error('请先在 Kimi 启用 agent-connect');
+      return true;
+    };
+    const installed = owned(await list());
+    if (op === 'remove') {
+      if (installed) await this.request(this.path(device, route + '/' + kimiServer), undefined, undefined, 'DELETE');
+      if (owned(await list())) throw Error('主机仍保留此服务');
+      return;
+    }
+    if (!installed && op === 'test') return false;
+    const result = await this.request(this.path(device, route + ':test'), installed ? { name: kimiServer } : { server })
+      .catch(() => { throw Error('Kimi MCP 连接检测失败'); });
+    if (result?.success !== true) throw Error('Kimi 连不到这台 Mac 的 MCP。跨机器时请先建立 SSH 反向转发');
+    await verify();
+    if (op === 'install' && !installed) {
+      await this.request(this.path(device, route), server).catch(() => { throw Error('无法写入 Kimi MCP 配置'); });
+      if (!owned(await list())) throw Error('未能确认主机已保存 MCP');
+    }
+    return installed;
+  }
+  async hasDispatchTool(device: string, session: string) {
+    const { tools } = await this.request(this.path(device, '/api/v1/tools?session_id=' + encodeURIComponent(session)));
+    return Array.isArray(tools) && tools.some(t => t.source === 'mcp' && t.active === true &&
+      t.mcp_server_id === kimiServer && t.name === kimiTool);
   }
   /** Configured MCP servers with their login state and how many tools this session loaded from each. */
   async mcpStatus(device: string, session: string) {

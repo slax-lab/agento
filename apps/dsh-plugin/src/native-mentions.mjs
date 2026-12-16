@@ -7,7 +7,7 @@ const namesIn = content => mentionNames(content.filter(b => b.type === 'text').m
 const targetsFor = (source, names) => {
   const explicit = names.filter(n => n !== 'Agent');
   return draftTargets(source).devices.filter(d =>
-    d.online && !d.local && (!explicit.length || explicit.includes(d.agent)));
+    d.online && !d.reconnecting && !d.local && d.projects.length && (!explicit.length || explicit.includes(d.agent)));
 };
 
 async function results(source, sid, keys, signal, wait) {
@@ -80,7 +80,7 @@ export function nativeMentionTool(source, agent, state) {
       const submitted = await dispatchGroup(plan, member => {
         check();
         if (!current.keys.includes(member.requestKey)) current.keys.push(member.requestKey);
-        return source.call('dshDispatch', { source: sid, ...member });
+        return source.call('approvedDispatch', { source: sid, ...member });
       });
       void source.call('index').then(index => source.updateIndex(index)).catch(() => {});
       return JSON.stringify({ submitted, tasks: wait ? await results(source, sid, current.keys, exec.signal, true) : [] });
@@ -118,8 +118,9 @@ export function installMentions(ctx, source) {
     active.clear();
   });
   return async (original, request, ...args) => {
-    if (!namesIn(request.content).length) return original(request, ...args);
+    if (request.sessionId?.startsWith('agent-connect-') || !namesIn(request.content).length) return original(request, ...args);
     const sid = request.sessionId;
+    if (!await source.call('studio', { action: 'canLead' })) throw Error('Agent Connect MCP 暂不可用');
     pending.set(sid, request.requestId);
     try {
       const agent = ctx.agents.get(sid);

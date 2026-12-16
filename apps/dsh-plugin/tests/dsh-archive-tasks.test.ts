@@ -54,7 +54,8 @@ test('a native DSH session can launch independent roles, with validation before 
   const source = { rows: new Map(), index: snapshot, localIds: new Set(['native']), updateIndex() {},
     call: async (name: string, input: any) => {
       if (name === 'index') return snapshot;
-      assert.equal(name, 'dshDispatch'); writes.push(input);
+      if (name === 'studio' && input.action === 'canLead') return true;
+      assert.equal(name, 'approvedDispatch'); writes.push(input);
       if (input.prompt.includes('backend')) throw Error('offline');
       return { conversationId: 'child' };
     } };
@@ -81,4 +82,21 @@ test('a wait job targets one member while background jobs run concurrently with 
   });
   assert.equal(peak, 4);
   assert.deepEqual(results.map((r: any) => r.target), group.map((m: any) => m.requestKey));
+});
+
+test('agent suggestions depend on the current lead, never on MCP support at the receiving project', async () => {
+  const source = { rows: new Map([['agent-connect-1', { row: archived }]]),
+    index: { devices: [device], sessions: [archived] },
+    call: async (method: string, p: any) => {
+      assert.equal(method, 'studio');
+      assert.equal(p.action, 'canLead');
+      return !p.key && !p.deviceId;
+    } };
+  const read = (sessionId: string, deviceId?: string) => runTool(source, { action: 'agentTargets', sessionId, deviceId });
+  assert.deepEqual(await read('native'), [{ agent: 'Codex' }]);
+  assert.deepEqual(await read('native', 'unsupported'), []);
+  assert.deepEqual(await read('agent-connect-1'), []);
+  assert.deepEqual(await read('agent-connect-missing'), []);
+  source.index.devices[0] = { ...device, status: 'offline' };
+  assert.deepEqual(await read('native'), []);
 });

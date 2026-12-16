@@ -553,7 +553,7 @@ function Destination({ devices, value, choose }) {
 const activeTask = t => ['accepted', 'running', 'submitting', 'needs_attention'].includes(t.status);
 const emptyMember = () => ({ deviceId: '', cwd: '', role: '' });
 
-function Tasks({ sid, run, open, quote }) {
+function Tasks({ sid, run, open, quote, canDispatch }) {
   const [peek, setPeek] = useState(''), [all, setAll] = useState(false);
   const [mode, setMode] = useState('wait'), [members, setMembers] = useState([emptyMember()]);
   const [prompt, setPrompt] = useState(''), [batch, setBatch] = useState();
@@ -620,7 +620,7 @@ function Tasks({ sid, run, open, quote }) {
           {batch.cluster ? '将集群结果引用到当前对话' : '引用到当前对话'}
         </button>}
       </div>}
-      {!waiting && <>
+      {!waiting && canDispatch && <>
         <Status {...devices} />
         <SegmentedControl id="ac-dispatch-mode" label="执行方式" value={mode} onChange={selectMode}
           options={[{ value: 'wait', label: '等待' }, { value: 'background', label: '异步并发' }, { value: 'cluster', label: 'Agent 集群' }]} />
@@ -877,7 +877,7 @@ function Details(props) {
   );
 }
 
-export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
+export function StudioPane({ sessionId: sid, ctx, kind, rewind, lead }) {
   const [error, report] = useState(''),
     [busy, setBusy] = useState(false),
     lock = useRef(false);
@@ -928,7 +928,7 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind }) {
       )}
       {busy === 'fork' && <p role="status">正在创建分叉…</p>}
       <fieldset disabled={!!busy}>
-        <Body {...{ sid, ctx, kind, run, open, quote, provider, rewind }} />
+        <Body {...{ sid, ctx, kind, run, open, quote, provider, rewind }} canDispatch={kind === 'ac-tasks' && lead(sid).enabled} />
       </fieldset>
     </section>
   );
@@ -943,29 +943,33 @@ const tabs = [
   ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],
 ];
-export function registerStudio(ctx, rewindState) {
+export function registerStudio(ctx, rewindState, lead) {
   registerActivity(ctx, (sid, field, item) => openPane(ctx, sid, activityTabs[field], { item: field === 'plan' ? undefined : item }));
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
   const available = s => !!s.sessionId;
+  const canMention = s => !!s.sessionId && lead(s.sessionId).enabled;
   let suggestions;
-  const targets = async (_session, signal) => {
-    // The @ picker requests candidates for every character. Reuse a short
-    // metadata read, then validate every selected target again on submission.
-    if (!suggestions || suggestions.until < Date.now()) {
-      const data = rpc('tools', { action: 'agentTargets' });
-      suggestions = { until: Date.now() + 2000, data };
+  const targets = async (session, signal) => {
+    const sessionId = session.sessionId;
+    if (!canMention(session)) return [];
+    const { deviceId } = lead(sessionId);
+    const key = JSON.stringify([sessionId, deviceId]);
+    if (suggestions?.key !== key || suggestions.until < Date.now()) {
+      const data = rpc('tools', { action: 'agentTargets', sessionId, deviceId }).catch(() => []);
+      suggestions = { key, until: Date.now() + 2000, data };
     }
     const devices = await suggestions.data;
-    if (signal?.aborted) return [];
+    if (signal?.aborted || !canMention(session) || deviceId !== lead(sessionId).deviceId) return [];
     return mentionOptions(devices.map(d => d.agent));
   };
   const pick = (sid, option) => {
+    if (!lead(sid).enabled) return;
     const input = ctx.conversation.input.for(ctx.sessions.binding(sid).ctx);
     // DSH consumes /agent after onSelect resolves. Insert into the cleared span.
     setTimeout(() => { if (input.addReferences([mentionRef(option.label)])) input.focus(); }, 0);
   };
   ctx.effect(() => ctx.commandUi.register({
-    name: 'agent', label: () => '调度远程 Agent', available,
+    name: 'agent', label: () => '调度远程 Agent', available: canMention,
     ui: { kind: 'popupSelect', searchMode: 'fuzzy-label', options: targets,
       onSelect: (option, session) => pick(session.sessionId, option) },
   }));
@@ -973,7 +977,7 @@ export function registerStudio(ctx, rewindState) {
     scope.effect(() => scope.inputTriggers.registerSource({
       trigger: '@', name: 'ac-agent', order: 0.5, showGroupTitle: false,
       async candidates(session, { query, quoted, drilled, signal }) {
-        if (!available(session) || quoted || drilled || query.includes('/')) return [];
+        if (!canMention(session) || quoted || drilled || query.includes('/')) return [];
         const options = await targets(session, signal).catch(() => []);
         return options.filter(o => o.label.toLowerCase().includes(query.toLowerCase())).map(o => ({
           name: o.label, description: o.detail, section: '远程 Agent', value: o.label,
@@ -1043,7 +1047,7 @@ export function registerStudio(ctx, rewindState) {
           key: id,
           inject: (sessionId) => ({ sessionId }),
         },
-        ({ sessionId }) => <StudioPane key={sessionId} rewind={rewindState(sessionId)} {...{ sessionId, kind, ctx }} />,
+        ({ sessionId }) => <StudioPane key={sessionId} rewind={rewindState(sessionId)} {...{ sessionId, kind, ctx, lead }} />,
       ),
     );
   }
@@ -1168,7 +1172,21 @@ function Access({ run }) {
   const q = useTool(undefined, 'access'),
     d = q.data;
   if (!d) return <Status {...q} />;
-  return (
+  return (<>
+    {!!d.kimi?.length && <section className="ac-stack">
+      <strong>Kimi Code 调度</strong>
+      <small>仅在需要用 Kimi 发起 @Agent 时启用。主机上的所有会话都会看到此 MCP，只有在这里点名的当轮可以调度。接收任务无需启用。</small>
+      {d.kimi.map(dev => <div className="ac-bar" key={dev.id}>
+        <span>{dev.name}</span>
+        {dev.online ? <Confirm label={dev.enabled ? '移除 MCP' : '验证并启用 MCP'}
+          onConfirm={async () => {
+            if (await run('kimiSetup', { deviceId: dev.id, op: dev.enabled ? 'remove' : 'install' })) {
+              window.dispatchEvent(new Event('ac-mcp-changed'));
+              await q.load();
+            }
+          }} /> : <small>离线</small>}
+      </div>)}
+    </section>}
     <form
       className="ac-stack"
       onSubmit={async (e) => {
@@ -1178,17 +1196,12 @@ function Access({ run }) {
           await run('accessSave', {
             enabled: f.has('enabled'),
             tasks: f.has('tasks'),
-            dispatch: f.has('dispatch'),
           })
         )
           await q.load();
       }}
     >
-      <strong>调度权限</strong>
-      <label>
-        <input type="checkbox" name="dispatch" defaultChecked={d.textDispatch} />
-        允许对话发起调度请求
-      </label>
+      <strong>外部 MCP 接入</strong>
       <label>
         <input type="checkbox" name="enabled" defaultChecked={d.ai?.enabled} />
         允许外部 MCP 客户端读取设备、项目和对话
@@ -1206,7 +1219,7 @@ function Access({ run }) {
         )}
       </div>
     </form>
-  );
+  </>);
 }
 export function ConnectionOptions({ page }) {
   const [note, show] = useState(''),

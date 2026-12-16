@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mentionContext, mentionNames, mentionOptions, mentionRef } from '../src/mentions.mjs';
+import { mentionNames, mentionOptions, mentionRef } from '../src/mentions.mjs';
 import { installMentions } from '../src/native-mentions.mjs';
 import { visibleUserText } from '../src/history.mjs';
 
@@ -11,13 +11,9 @@ test('one mention per Agent, readable text and no routing noise in reopened conv
   const text = ref.ref + ' 请和 @Codex 一起查一下';
   assert.equal(ref.clipboardText, '@Kimi Code');
   assert.deepEqual(mentionNames(text), ['Kimi Code', 'Codex']);
-  const hint = mentionContext(text, '/Users/private/work');
-  assert.ok(hint);
-  assert.match(hint, /"project":"work"/);
-  assert.doesNotMatch(hint, /private/);
-  assert.equal(visibleUserText(hint + text), text);
+  assert.equal(visibleUserText(text), text);
   assert.deepEqual(mentionNames('@agent 帮我看看'), ['Agent']);
-  assert.equal(mentionContext('git@codex.example @AgentConnect `@Agent`\n> @Codex\n```md\n@Kimi Code\n```', '/cwd'), undefined);
+  assert.deepEqual(mentionNames('git@codex.example @AgentConnect `@Agent`\n> @Codex\n```md\n@Kimi Code\n```'), []);
 });
 
 function fixture() {
@@ -40,11 +36,12 @@ function fixture() {
   const source = { index, rows: new Map(), updateIndex() {},
     call: async (method: string, params: any) => {
       if (method === 'index') return index;
+      if (params?.action === 'canLead') return true;
       if (method === 'studio') return [
         ...writes.map(w => ({ ...w, status: 'completed', summary: 'done' })),
         { ...writes[0], source: 'other', summary: 'private' },
       ];
-      assert.equal(method, 'dshDispatch');
+      assert.equal(method, 'approvedDispatch');
       writes.push(params);
       return { conversationId: 'child' + writes.length };
     } };
@@ -82,6 +79,7 @@ test('native DSH mention exposes only paired online matches and confirms one bat
   assert.match(f.approvals[0].reason, /审查项目 A/);
   assert.equal(f.writes.length, 2);
   assert.equal(f.writes[0].source, 'original');
+  assert.ok(f.writes.every(w => !w.dispatch && !w.mentionContext));
   assert.notEqual(f.writes[0].requestKey, f.writes[1].requestKey);
   assert.equal(result.tasks.length, 2);
   assert.equal(result.tasks[0].summary, 'done');

@@ -77,7 +77,7 @@
 | `GET /api/v1/mcp/servers` | MCP 服务器配置 | **本次新增** | `mcpStatus()` 约 400 行 | 接入现有 MCP 状态面板 |
 | `GET /api/v1/mcp/auth-statuses` | MCP 登录状态 | **本次新增** | `kimiMcpRows()` 约 79 行 | |
 | `GET /api/v1/tools?session_id=` | 本会话已加载的工具 | **本次新增** | `kimiMcpRows()` | 按 `mcp_server_id` 计数（名称中非 `[A-Za-z0-9_-]` 字符被替换为 `_`） |
-| `POST/PUT/DELETE /api/v1/mcp/servers*`、`mcp/auth:*` | MCP 增删改与 OAuth | 未支持 | — | 需要浏览器授权流程 |
+| `POST/PUT/DELETE /api/v1/mcp/servers*`、`mcp/auth:*` | MCP 增删改与 OAuth | 部分支持 | `checkMcp()` | 仅验证、添加和删除本插件的主机级配置，通用编辑与 OAuth 未接入 |
 | `/api/v1/capabilities*`、`/api/v1/plugins*` | 插件与扩展 | 未支持 | — | |
 | `POST /api/v1/search` | 全局搜索 | 未支持 | — | |
 | `/api/v1/hosts*` | SSH 远程主机 | 未支持 | — | |
@@ -150,4 +150,4 @@
 - `:continue`、原生 `:btw` 与 `notice`、`compacting` 的单独展示尚未接入。DSH 通用侧聊使用独立会话。
 - `file-history/*`：需要 `turn_number` 与新的 diff 视图；现有“本轮 / 全部”已用工具调用中的 diff。
 - 附件上传（`/api/v1/files`）与历史图片回显（`media/{file_id}`）：需要原生层二进制上传。
-- 主机配置、供应商、插件、MCP 增删、远程控制开关、关机等管理接口：远程调用风险高或会切断自身连接，有意不做。
+- 主机配置、供应商、插件、其他 MCP 的增删、远程控制开关、关机等管理接口：远程调用风险高或会切断自身连接，有意不做。

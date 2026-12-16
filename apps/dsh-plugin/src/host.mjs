@@ -4,7 +4,6 @@ import { SessionAccess } from './session-access.mjs';
 import { SessionMirror } from './session-mirror.mjs';
 import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
-import { mentionContext } from './mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { deviceOnline } from '@agento/core/presence';
@@ -955,6 +954,7 @@ export class SessionSource {
       reservation = this.uploads.reserve(id, parts, request.requestId);
       const resolved = await this.uploads.parts(id, parts, request.requestId, undefined, row.provider);
       const device = this.index.devices.find(d => d.id === row.deviceId);
+      const mentionText = text;
       text = await this.uploads.includeLocal(text, device, row.cwd, resolved);
       const { attachments, blocks } = resolved;
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
@@ -964,12 +964,10 @@ export class SessionSource {
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
       const selection = this.selections.get(id);
-      const hint = mentionContext(text, row.cwd);
       const ack=await this.call(steer ? 'steer' : 'send', {
         key: row.id,
         ...(!steer && this.recovery && {trackOrigin:true}),
-        text,
-        ...(hint && { mentionContext: hint }),
+        text, mentionText,
         messageId: request.requestId,
         submittedAt: request.submittedAt,
         options: {
