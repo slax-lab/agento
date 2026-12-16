@@ -2,29 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentConnections, remoteName } from '../src/remote-connections.mjs';
 import { registerPreferences } from '../src/preferences.mjs';
-import { runTool } from '../src/studio.mjs';
-import { taskPlan } from '../src/task-group.mjs';
 
-test('one entry per remote Agent, with both WorkBuddy destinations, offline hosts and local CLI kept separate', () => {
+test('one entry per remote Agent, without retired service profiles or local CLI entries', () => {
   const hosts = [
     ['codex', 'host'], ['codex', 'account-b'], ['codex-local', 'localhost'],
-    ['workbuddy-pc', 'pc'], ['workbuddy', 'cloud'], ['kimi', 'k'],
+    ['retired', 'pc'], ['retired', 'cloud'], ['kimi', 'k'],
   ].map(([provider, remoteId]) => ({
     id: JSON.stringify([provider, remoteId]), provider, remoteId, local: remoteId === 'localhost',
     status: remoteId === 'cloud' ? 'offline' : 'online',
     access: remoteId === 'account-b' ? 'pairing-required' : 'ready',
   }));
-  const agents = agentConnections({ devices: [...hosts, hosts[0]], accounts: [{ id: 'kimi', connected: true }] },
-    [{ kind: 'workbuddy-pc', id: 'pc' }, { kind: 'workbuddy', id: 'cloud' }]);
-  assert.deepEqual(agents.map(a => remoteName(a.id)), [
-    'Codex', 'Kimi Code', 'DSH', 'WorkBuddy', 'OpenCode', 'Qwen Code', 'Hermes', 'OpenClaw', 'Microsoft AHP',
-  ]);
+  const agents = agentConnections({ devices: [...hosts, hosts[0]], accounts: [{ id: 'kimi', connected: true }] });
+  assert.deepEqual(agents.map(a => remoteName(a.id)), ['Codex', 'Kimi Code', 'DSH']);
   assert.deepEqual(agents[0].hosts, hosts.slice(0, 2));
   assert.match(agents[0].status, /待配对/);
   assert.equal(agents[1].status, '在线');
-  assert.deepEqual(agents[3].entries.map((e: any) => e.device.status), ['online', 'offline']);
-  assert.equal(agents[3].status, '1/2 在线');
-  assert.equal(agents[4].status, '');
+  assert.equal(agents[2].status, '');
 });
 
 test('a Codex pairing stays with its selected account and refuses changed device ownership before any write', async () => {
@@ -56,20 +49,4 @@ test('a Codex pairing stays with its selected account and refuses changed device
   assert.deepEqual(writes, [['pair', { accountId, code: '12345678', environmentId: remoteId }]]);
   assert.equal((await request({ action: 'pair', code: 'test', accountId: 'primary' })).ok, true);
   assert.deepEqual(writes[1], ['pair', { code: 'test', accountId: 'primary' }]);
-});
-
-test('only online managed workspaces can receive a delegation without a discovered project', async () => {
-  const devices = ['workbuddy-pc', 'workbuddy', 'hermes', 'openclaw', 'qwen', 'codex'].map(provider => ({
-    id: provider, provider, remoteId: provider, access: 'ready', status: 'online', reconnecting: false,
-  }));
-  const source = { rows: new Map(), index: { devices, sessions: [] }, call: async () => true };
-  const read = () => runTool(source, { action: 'agentTargets', sessionId: 'native' });
-  assert.deepEqual((await read()).map((d: any) => d.agent), ['WorkBuddy 电脑助手', 'WorkBuddy 云端任务', 'Hermes', 'OpenClaw']);
-  devices[0].reconnecting = true;
-  devices[1].status = 'offline';
-  devices[2].access = 'unknown';
-  assert.deepEqual(await read(), [{agent: 'OpenClaw'}]);
-  assert.throws(() => taskPlan({
-    mode: 'wait', prompt: 'demo', requestKey: 'k', members: [{ deviceId: 'hermes', cwd: '/arbitrary' }],
-  }, [{ id: 'hermes', projectless: true, online: true }]), /管理工作区/);
 });

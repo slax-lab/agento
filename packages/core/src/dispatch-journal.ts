@@ -4,13 +4,8 @@ export type DispatchRecord = {
   id: string; requestKey: string; source: string; deviceId: string; deviceName: string; provider: string;
   cwd: string; prompt: string; reason: string; createdAt: number; updatedAt: number;
   status: 'submitting' | 'accepted' | 'running' | 'needs_attention' | 'completed' | 'failed' | 'stopped' | 'unknown';
-  direct?: boolean; permission?: string; model?: string; effort?: string; taskId?: string; finalTurnId?: string; error?: string; summary?: string;
+  permission?: string; model?: string; effort?: string; taskId?: string; finalTurnId?: string; error?: string; summary?: string;
 };
-
-// A WorkBuddy PC account has one shared conversation. Keep taskId as
-// the navigable conversation key, and issue a distinct handle per wait.
-export const waitHandle = (row: DispatchRecord) =>
-  !row.direct && row.provider === 'workbuddy-pc' ? row.id : row.taskId!;
 
 // Persist before any remote write. An uncertain submission must never be replayed.
 export class DispatchJournal {
@@ -39,7 +34,7 @@ export class DispatchJournal {
   }
   // The child transcript, tool arguments and reasoning never cross this boundary.
   wait(source: string, taskId: string, timeout = 60000) {
-    const row = this.rows.find(r => !!source && r.source === source && !!taskId && waitHandle(r) === taskId);
+    const row = this.rows.find(r => !!source && r.source === source && !!taskId && r.taskId === taskId);
     if (!row) throw Error('找不到当前会话发出的任务');
     const snapshot = () => ({
       taskId, status: row.status, model: row.model, effort: row.effort,
@@ -60,10 +55,7 @@ export class DispatchJournal {
     });
   }
   event(taskId: string, conversation: Conversation, frame?: Frame) {
-    const row = this.rows.findLast(r => r.taskId === taskId); if (!row || !frame) return;
-    // WorkBuddy uses the originating message ID or server task status.
-    // A history replay from a shared mailbox is not a completion signal.
-    if (!row.direct && (row.provider === 'workbuddy-pc' || row.provider === 'workbuddy')) return;
+    const row = this.rows.find(r => r.taskId === taskId); if (!row || !frame) return;
     // Later conversation turns may contain unrelated user work. A completed
     // dispatch owns only its original result, even if the child is reopened.
     if (row.finalTurnId && conversation.turns.at(-1)?.turn_id !== row.finalTurnId) return;
@@ -73,7 +65,9 @@ export class DispatchJournal {
     // Only an actual final turn proves completion; idle/empty snapshots do not.
     const turn = frame.type === 'turn.ended' ? frame.turn : frame.type === 'turns' ? conversation.turns.at(-1) : undefined;
     if (!turn) return;
-    const status = /fail|error/i.test(turn.status || '') ? 'failed' : /cancel|interrupt|abort|stop/i.test(turn.status || '') ? 'stopped' : ['ended', 'completed'].includes(turn.status || '') ? 'completed' : undefined;
+    const outcome = turn.outcome || turn.status || '';
+    const status = /fail|error/i.test(outcome) ? 'failed' : /cancel|interrupt|abort|stop/i.test(outcome) ? 'stopped' :
+      ['ended', 'completed'].includes(turn.status || '') ? 'completed' : undefined;
     if (!status || (row.finalTurnId && turn.turn_id !== row.finalTurnId)) return;
     const current = conversation.turns.find(t => t.turn_id === turn.turn_id) || turn;
     const text = [...(current.items || [])].reverse().find(i => i.type === 'assistant_message' && i.text)?.text;

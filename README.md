@@ -20,7 +20,7 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.80`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.81`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -36,19 +36,15 @@ To continue on your phone, open **Phone App** in the plugin settings. Scan the o
 
 [Using the plugin](apps/dsh-plugin/README.md) · [Phone pairing](apps/mobile/README.md) · [Developer guide](docs/README.md) · [License](LICENSE)
 
-## More agents
+## Local ACP
 
-Open **Agent connections → Local agents** to enable Qwen Code (`qwen --acp`), Hermes (`hermes-acp`) or OpenCode (`opencode acp`). Sign in with the CLI first. These agents start only when enabled.
+Configure your CLI in a terminal, then enable it in **Settings → Agent connections → Local agents**. If it is missing, expand the list of undetected agents and specify its executable path.
 
-In **Agent connections → Remote agents**, expand an agent to see its connection options. Under **Codex**, select the account that owns the device and choose **Pair device**. For **Kimi Code**, sign in to see your devices. For **WorkBuddy**, choose the PC assistant or cloud tasks before connecting. Choose the destination in the DSH composer.
-
-| Service | Connection |
+| Agent | Command |
 | --- | --- |
-| WorkBuddy | Use an OAuth access token from an authorized WorkBuddy application. Choose the account's PC assistant or cloud tasks. The PC assistant continues one conversation. Renew expired tokens by reconnecting. |
-| OpenCode Server | Server URL and optional password for the default `opencode` user |
-| Qwen Code Serve | HTTP bridge URL and server token. Select a trusted workspace. |
-| Hermes API Server | API URL and server key. The server must expose the sessions API. |
-| OpenClaw Gateway | WebSocket URL and gateway token. Approve the device in the gateway if requested. |
-| Microsoft AHP | WebSocket URL, optional bearer token and provider ID when the host offers multiple agents |
+| Kimi Code | `kimi acp` |
+| OpenCode | `opencode acp` |
+| Qwen Code | `qwen --acp` |
+| Hermes | `hermes-acp` |
 
-Use HTTPS or WSS for remote hosts. Plain HTTP and WS work only on loopback. Service connections support text chats. File transfer, models, approvals and session actions vary by protocol.
+Kimi Code and OpenCode can list models before you create a conversation. If a CLI reports models only after creating a session, the first message uses its configured default. Permissions, commands, forking and deletion depend on the CLI. Automatic approval of single-use tool requests is off by default.

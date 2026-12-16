@@ -1,6 +1,6 @@
 // One in-flight read per device, even when a draft is reused or /model opens
 // during a prefetch. The engine shares the underlying Kimi model request.
-import { services } from './services.mjs';
+import { acpAgentIDs } from '@agento/core/local-launch';
 export function draftCatalogs(rpc) {
   const entries = new Map();
   const life = new AbortController();
@@ -16,11 +16,11 @@ export function draftCatalogs(rpc) {
     const requests = device.provider === 'kimi' ? [fetch(true), full] : [full];
     entry.ready = Promise.any(requests.map(async result => {
       const options = await result;
-      if (!options?.models?.length && !(options && (services[device.provider] || ['qwen-local','hermes-local'].includes(device.provider)))) throw Error(options?.note || '暂时没有可选模型');
+      if (!options?.models?.length && !(options && acpAgentIDs.includes(device.provider))) throw Error(options?.note || '暂时没有可选模型');
       return options;
     })).then(choices => {
       entry.choices = choices;
-      entry.until = Date.now() + 60000;
+      entry.until = choices.models?.length ? Date.now() + 60000 : 0;
     }, e => { entry.error = e.errors[0]?.message || '读取模型失败'; });
     entry.complete = Promise.all([entry.ready, full.catch(() => null)]).then(([, options]) => {
       if (options && entry.choices !== options)

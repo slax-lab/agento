@@ -1,7 +1,7 @@
 import { applyControls, sessionOperation } from './native-operations.mjs';
 import { sessionId, visibleUserText } from './history.mjs';
 import { taskPlan, dispatchGroup } from './task-group.mjs';
-import { draftTargets, collaborationTargets } from './draft-routing.mjs';
+import { draftTargets } from './draft-routing.mjs';
 import { overview, readFleet, readInsights } from './insights.mjs';
 
 const sessionActions = new Set([
@@ -21,7 +21,7 @@ const sessionActions = new Set([
   'archive',
   'fork',
 ]);
-const settings = new Set(['endpoints', 'access', 'accessSave', 'kimiSetup', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'permissionOptions', 'projectFolders']);
+const settings = new Set(['access', 'accessSave', 'kimiSetup', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'permissionOptions', 'projectFolders']);
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 
@@ -76,7 +76,7 @@ export async function runTool(source, input) {
   if (action === 'agentTargets') {
     if (!id || (!row && id.startsWith('agent-connect-'))) return [];
     if (!await call({ action: 'canLead', key: row?.id, deviceId: row ? undefined : input.deviceId })) return [];
-    return collaborationTargets(source).map(d => ({
+    return draftTargets(source).devices.filter(d => d.online && !d.local && !d.reconnecting && d.projects.length).map(d => ({
       agent: d.agent,
     }));
   }

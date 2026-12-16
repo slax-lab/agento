@@ -1,5 +1,4 @@
 import {
-  configureEndpoint,
   aiTool,
   cachedOptions,
   canLead,
@@ -22,7 +21,7 @@ import { init, platformCall, emit } from './runtime/platform';
 import type { CachedConversation } from '@agento/core/conversation-pool';
 import { ChatSync } from '@agento/transport/sync';
 import { emptyConversation, type KimiClient } from '@agento/core/kimi';
-import { localAgentIDs } from '@agento/core/local-launch';
+import { isACP, localAgentIDs } from '@agento/core/local-launch';
 
 import { codexDeliveryPath } from '@agento/core/artifacts';
 import { sessionMetadata } from '@agento/core/hub';
@@ -44,16 +43,17 @@ function features(key: string) {
   const caps = entry?.capabilities;
   const cached = cachedOptions(device.id);
   const early = device.provider === 'kimi' ? (clients.kimi as KimiClient).cachedModels(device.remoteId) : undefined;
-  const models = caps?.models.length ? caps.models : early || cached?.models || [];
+  const activeACP = isACP(row.provider) && entry?.loaded;
+  const models = activeACP || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
     canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
-    ...((row.provider === 'codex' || row.provider === 'kimi') && {
-      reconnecting: device.status !== 'online' || !entry?.loaded || entry.status !== '已连接',
+    ...((row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) && {
+      reconnecting: !caps?.readOnly && (device.status !== 'online' || !entry?.loaded || entry.status !== '已连接'),
     }),
     readOnly: caps?.readOnly,
-    permissions: caps?.permissions ?? cached?.permissions,
+    permissions: activeACP ? caps?.permissions : caps?.permissions ?? cached?.permissions,
     permission: entry?.conversation.permission,
     nativeWriter: row.provider==='kimi' || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
     nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
@@ -118,7 +118,6 @@ async function studio(p: any): Promise<any> {
     await command('kimiSetup', { op: p.op, deviceId: p.deviceId });
     return true;
   }
-  if (action === 'endpoints') return configureEndpoint(p);
   if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {
@@ -440,9 +439,9 @@ async function dispatch(method: string, params: any) {
       device = hub.device(row.deviceId);
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     const entry = open(params.key);
-    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'kimi') &&
-        (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
+    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) &&
+        (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
       params.options.goal || params.options.skillName || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
       await pool.controls(entry);

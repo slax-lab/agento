@@ -1,6 +1,6 @@
 import { agentNames as names } from '@agento/core/mentions';
 import { agentConnections, remoteName } from './remote-connections.mjs';
-import { services } from './services.mjs';
+import { localAgentIDs, isACP } from '@agento/core/local-launch';
 import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, ConnectionOptions, Trends } from './tools.jsx';
@@ -181,6 +181,7 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   const data = q.data;
   if (!data) return <Status {...q} />;
   const fullAccess = full ?? data.fullAccess;
+  const acp = isACP(id);
   async function save(event) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -197,10 +198,11 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   const args = data.args.map(v => /^[\w./:=+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'").join(' ');
   return (
     <form className="ac-launch" aria-label={names[id] + ' 启动设置'} onSubmit={save}>
-      <Line title="完全访问" detail={fullAccess
-        ? '允许读写文件、执行命令和访问网络，自动批准工具请求。'
-        : '遵循本机命令行工具的权限设置，需要批准时询问。'}>
-        <Switch label={names[id] + ' 完全访问'} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
+      <Line title={acp ? '自动批准单次工具请求' : '完全访问'}
+        detail={acp ? '仅限 Agent 提供的单次批准。会话中手动选择的审批模式优先。' : fullAccess
+          ? '允许读写文件、执行命令和访问网络，自动批准工具请求。'
+          : '遵循本机命令行工具的权限设置，需要批准时询问。'}>
+        <Switch label={names[id] + (acp ? ' 自动批准单次工具请求' : ' 完全访问')} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
       </Line>
       <label>
         可执行文件
@@ -317,65 +319,7 @@ function CodexConnections({ connections: c, hosts, disabled }) {
   );
 }
 
-function ServiceConnections({ agent, query: q, refresh }) {
-  const { id, entries } = agent;
-  const [adding, setAdding] = useState(!entries.length);
-  const [kind, choose] = useState(id === 'workbuddy' ? 'workbuddy-pc' : id);
-  const [removing, remove] = useState('');
-  const preset = services[kind];
-  async function change(input) {
-    if (await q.load(input)) {
-      setAdding(false);
-      remove('');
-      await refresh();
-    }
-  }
-  return (
-    <>
-      {entries.map(s => (
-        <Line key={s.id} title={s.name} detail={s.error || (s.name !== s.destination && s.destination)}>
-          {s.error ? <Button {...btn} disabled={q.busy} onClick={() => change({ op: 'retry', id: s.id })}>重试</Button> :
-            s.device && <Indicator tone={s.device.status === 'online' && !s.device.reconnecting ? 'on' : ''}>
-              {s.device.reconnecting ? '重连中' : s.device.status === 'online' ? '在线' : '离线'}
-            </Indicator>}
-          {removing === s.id && <Button variant="ghost" size="sm" onClick={() => remove('')}>取消</Button>}
-          <Button variant="ghost" size="sm" disabled={q.busy}
-            onClick={() => removing === s.id ? change({ op: 'remove', id: s.id }) : remove(s.id)}>
-            {removing === s.id ? '确认断开' : '断开'}
-          </Button>
-        </Line>
-      ))}
-      {!adding ? <Button size="sm" variant="outline" icon={<IconPlusOutlineRegular size={14} />}
-        disabled={q.busy} onClick={() => setAdding(true)}>添加连接</Button> :
-        <form className="ac-launch ac-service" aria-label={'连接 ' + remoteName(id)} onSubmit={e => {
-          e.preventDefault();
-          void change({ ...Object.fromEntries(new FormData(e.currentTarget)), op: 'add', kind });
-        }}>
-          {id === 'workbuddy' &&
-            <SegmentedControl id="ac-workbuddy" label="WorkBuddy 连接方式" value={kind} onChange={choose}
-              options={[{ value: 'workbuddy-pc', label: '电脑助手' }, { value: 'workbuddy', label: '云端任务' }]} />}
-          <div className="ac-muted">{preset.fixed ?
-            (kind === 'workbuddy-pc' ? '继续使用这个账号下的电脑助手对话。' : '查看已有云端任务，或为新对话创建独立任务。')
-            : preset.name + ' · 本机可用回环地址，远程请使用 ' + (preset.url.startsWith('ws:') ? 'WSS' : 'HTTPS') + '。'}</div>
-          {!preset.fixed && <label>服务地址<Input name="url" required defaultValue={preset.url} autoComplete="off" spellCheck={false} /></label>}
-          {kind === 'ahp' && <label>Provider<Input name="provider" placeholder="多个 Agent 时填写提供方 ID" /></label>}
-          <label>{kind === 'opencode-server' ? '服务密码' : preset.fixed ? 'OAuth 访问令牌' : '访问令牌'}
-            <Input key={'secret-' + kind} name="token" type="password" required={!!preset.fixed}
-              autoComplete="new-password" placeholder={preset.fixed ? '仅填写 access_token' : '按服务端的认证设置填写'} />
-          </label>
-          <label>连接名称<Input key={'name-' + kind} name="name" autoComplete="off" placeholder="选填，用于区分设备或账号" maxLength={80} /></label>
-          <div className="ac-actions">
-            {!!entries.length && <Button type="button" variant="ghost" size="sm" disabled={q.busy} onClick={() => setAdding(false)}>取消</Button>}
-            <Button type="submit" variant="primary" size="sm" disabled={q.busy}>保存并连接</Button>
-          </div>
-        </form>}
-      <Status {...q} />
-    </>
-  );
-}
-
 function RemoteAgents({ connections: c }) {
-  const q = useRequest('tools', { action: 'endpoints' }, rows => rows.length ? 15000 : 0);
   const login = c.data.login;
   const pending = login && !login.complete;
   const [expanded, setExpanded] = useState(pending ? login.provider : '');
@@ -395,15 +339,14 @@ function RemoteAgents({ connections: c }) {
           </Button>
         </div>
       )}
-      {!services[expanded] && q.error && <Status {...q} />}
       <div className="ac-card ac-list ac-remotes" role="group" aria-label="远程 Agent 列表">
-        {agentConnections(c.data, q.data).map(agent => {
+        {agentConnections(c.data).map(agent => {
           const { id, account, hosts, tone, status } = agent;
           const open = id === expanded;
           return (
             <section key={id}>
               <button className="ac-remote-summary" type="button" aria-expanded={open} aria-controls={open ? 'ac-details-' + id : undefined}
-                disabled={q.busy && !!q.data} onClick={() => setExpanded(open ? '' : id)}>
+                onClick={() => setExpanded(open ? '' : id)}>
                 <img width="22" height="22" src={brandIcon(id)} alt="" />
                 <span className="ac-main">{remoteName(id)}</span>
                 {status && <Indicator tone={tone}>{status}</Indicator>}
@@ -422,8 +365,6 @@ function RemoteAgents({ connections: c }) {
                   <LinkForm connections={c} close={() => setExpanded('')} />
                 </>}
                 {account?.error && <p className="ac-alert" role="alert">{account.error}</p>}
-                {services[id] && (q.data ?
-                  <ServiceConnections agent={agent} query={q} refresh={c.load} /> : <Status {...q} />)}
               </div>}
             </section>
           );
@@ -433,31 +374,49 @@ function RemoteAgents({ connections: c }) {
   );
 }
 
+const localCommands = {
+  'codex-local': 'codex', 'kimi-local': 'kimi acp', claude: 'claude',
+  opencode: 'opencode acp', 'qwen-local': 'qwen --acp', 'hermes-local': 'hermes-acp',
+};
+
 function LocalAgents({ connections: c }) {
   const [expanded, setExpanded] = useState('');
+  const [all, setAll] = useState(false);
   const { local, installed, fullAccess } = c.data;
+  const ids = localAgentIDs.filter(id => Object.hasOwn(local, id));
+  const missing = ids.filter(id => installed?.[id] === false && !local[id]);
+  const visible = all ? ids : ids.filter(id => !missing.includes(id) || expanded === id);
   return (
-    <div className="ac-card ac-list ac-local-list" role="group" aria-label="本机 Agent">
-      {Object.entries(local).map(([id, enabled]) => {
-        const open = expanded === id;
-        const detail = installed?.[id] === false ? '未找到命令行工具'
-          : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型' : '已检测到本机命令行工具';
-        return (
-          <section key={id}>
-            <Line image={brandIcon(id)} title={names[id]}
-              detail={detail + ' · ' + (fullAccess?.[id] === false ? '遵循本机权限' : '完全访问')}>
-              <Button variant="ghost" size="sm" aria-expanded={open} disabled={c.busy}
-                onClick={() => setExpanded(open ? '' : id)}>
-                启动设置
-              </Button>
-              <Switch label={names[id]} checked={enabled} disabled={c.busy || open}
-                onChange={() => c.load({ action: 'local', provider: id, enabled: !enabled })} />
-            </Line>
-            {open && <LaunchSettings id={id} enabled={enabled} close={() => setExpanded('')} refresh={c.load} />}
-          </section>
-        );
-      })}
-      {!Object.keys(local).length && <p className="ac-empty">本机尚未发现可用的 Agent。</p>}
+    <div className="ac-stack">
+      {!!visible.length && <div className="ac-card ac-list ac-local-list" role="group" aria-label="本机 Agent">
+        {visible.map(id => {
+          const enabled = local[id], open = expanded === id, found = installed?.[id] !== false;
+          const host = c.data.devices.find(d => d.provider === id && d.local);
+          const state = !found ? '未检测到' : !enabled ? '已安装' :
+            host?.reconnecting ? '重连中' : host?.status === 'online' ? '已连接' :
+            host?.status === 'offline' ? '离线' : '已启用';
+          const access = fullAccess?.[id] ? (isACP(id) ? '单次自动批准' : '完全访问') : '';
+          return (
+            <section key={id}>
+              <Line image={brandIcon(id)} title={names[id]}
+                detail={[state, localCommands[id], enabled && access].filter(Boolean).join(' · ')}>
+                <Button variant="ghost" size="sm" aria-expanded={open} disabled={c.busy}
+                  onClick={() => setExpanded(open ? '' : id)}>
+                  {found ? '启动设置' : '指定路径'}
+                </Button>
+                <Switch label={names[id]} checked={enabled} disabled={c.busy || open || (!found && !enabled)}
+                  onChange={() => c.load({ action: 'local', provider: id, enabled: !enabled })} />
+              </Line>
+              {open && <LaunchSettings id={id} enabled={enabled} close={() => setExpanded('')} refresh={c.load} />}
+            </section>
+          );
+        })}
+      </div>}
+      {!visible.length && <p className="ac-empty">未检测到本机 Agent。安装并登录 CLI 后刷新，或指定可执行文件路径。</p>}
+      {!!missing.length && <div><Button size="sm" variant="ghost" aria-expanded={all}
+        onClick={() => { setExpanded(''); setAll(!all); }}>
+        {all ? '收起未检测到的 Agent' : '显示未检测到的 Agent（' + missing.length + '）'}
+      </Button></div>}
     </div>
   );
 }
@@ -469,7 +428,7 @@ function Connections() {
   );
   return (
     <section className="ac-panel">
-      <PageHead title="Agent 连接" action={tab === 'remote' &&
+      <PageHead title="Agent 连接" action={(tab === 'remote' || tab === 'local') &&
         <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />} />
       <div className="ac-controls ac-connection-tabs">
         <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />

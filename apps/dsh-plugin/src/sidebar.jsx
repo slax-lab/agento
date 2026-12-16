@@ -1,3 +1,4 @@
+import { acpAgentIDs } from '@agento/core/local-launch';
 import { attentionOf } from './agent-activity.mjs';
 import { pendingLabel } from './agent-activity.jsx';
 import { trackFork } from './fork-progress.mjs';
@@ -109,7 +110,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     original => trackFork(request => {
       // Local ACP can create a child but has no independent rename command.
       const provider = rowOrigin(ctx.sessions.list.getSnapshot(), request.sessionId)?.provider;
-      return original(provider === 'kimi-local' || provider === 'opencode' ? { ...request, increaseTitle: false } : request);
+      return original(acpAgentIDs.includes(provider) ? { ...request, increaseTitle: false } : request);
     }, child => ctx.uiWorkspace.openSession(child), publish));
   const state = storeFactory(null);
   let revision = 0;

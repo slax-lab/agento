@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import * as UI from '@deepseek-ai/dsh-client-ui-primitives';
+import { isACP } from '@agento/core/local-launch';
 import { rpc } from './requests.jsx';
 
 function glyph(id, trigger = false) {
@@ -35,7 +36,7 @@ function ConfirmAccess({ option, close, accept }) {
 }
 
 // Use the host's composer menu and glyphs, but never change DSH's own sandbox.
-function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, disabled, select }) {
+function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, disabled, needsProject, select }) {
   const [open, show] = useState(false);
   const [confirm, ask] = useState(null);
   const [busy, save] = useState(false);
@@ -64,16 +65,19 @@ function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, dis
     show(false);
     const option = options.find(p => p.id === id);
     if (!option || disabled || busy) return;
-    if (id === 'full-access' || id === 'bypassPermissions' || ((provider === 'kimi' || provider === 'kimi-local') && id === 'auto')) ask(option);
+    if (id === 'full-access' || id === 'bypassPermissions' ||
+        (provider === 'qwen-local' && id === 'yolo') ||
+        (provider === 'hermes-local' && ['dont_ask', 'session'].includes(id)) ||
+        ((provider === 'kimi' || provider === 'kimi-local') && id === 'auto')) ask(option);
     else void apply(id);
   }
-  const label = current?.name || '默认权限';
+  const label = needsProject ? '先选项目' : current?.name || '默认权限';
   return <>
     <UI.Menu portal align="start" side="top" open={open} onClose={() => show(false)}
       selectedId={current?.id} items={items} onSelect={choose}
       anchor={<button className="ac-seat ac-access" type="button" aria-label={'Agent 权限，' + label} aria-haspopup="menu"
-        title={(current?.detail || '沿用 Agent 设置') + '。切换从下一轮发送生效'}
-        aria-expanded={open} disabled={disabled || busy || !!confirm}
+        title={needsProject ? '请先选择本机项目，再设置权限' : (current?.detail || '沿用 Agent 设置') + '。切换从下一轮发送生效'}
+        aria-expanded={open} disabled={disabled || needsProject || busy || !!confirm}
         onClick={() => { if (!open) setProfiles(undefined); show(!open); }}>
         {glyph(current?.id, true)}
         <span>{label}</span>
@@ -92,6 +96,6 @@ export function AgentAccess({ draft, chat }) {
   return <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}
     deviceId={value.deviceId} cwd={value.cwd} provider={draft.device?.provider}
     permissions={choices?.permissions} permission={value.permission ?? choices?.defaults?.permission}
-    disabled={value.sending}
+    disabled={value.sending} needsProject={isACP(draft.device?.provider) && !value.cwd?.trim().startsWith('/')}
     select={permission => draft.select({ ...draft.get(), permission })} />;
 }

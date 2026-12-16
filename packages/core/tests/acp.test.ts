@@ -4,7 +4,8 @@ import { ACPClient } from '../src/acp';
 import { StdioRPC, type ProcessTransport } from '../src/stdio';
 import { ConversationPool } from '../src/conversation-pool';
 
-function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi = false) {
+function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi = false,
+  protocol?: {name: string; capabilities: object; session: object; images?: boolean}) {
   const calls: any[] = [];
   let transport: ProcessTransport, serial = 0;
   const update = (sessionId: string, update: object) =>
@@ -17,7 +18,7 @@ function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi 
     kimi ? {id:'mode', currentValue:'default', options:[{value:'default'},{value:'auto'}]}
       : {id:'mode', currentValue:'standard', options:[{value:'standard'}]},
   ]});
-  const client = new ACPClient(kimi ? 'Kimi Code' : 'Agent', async () => true, async () => {
+  const client = new ACPClient(protocol?.name ?? (kimi ? 'Kimi Code' : 'Agent'), async () => true, async () => {
     transport = {
       close() {},
       async write({method, params, id, ...rest}) {
@@ -27,16 +28,31 @@ function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi 
         if (method === 'initialize') result = {protocolVersion:1,
           ...(kimi && {agentInfo:{name:'Kimi Code CLI', version:'2.9.0'}}), agentCapabilities:{
           loadSession:true, promptCapabilities:{image:true}, sessionCapabilities:{list:{}, close:{}, ...(fork && { fork:{} })} }};
+        if (protocol && method === 'initialize') result.agentCapabilities = protocol.capabilities;
         if (method === 'session/list') result = {sessions:[{sessionId:'s', cwd:'/repo', title:'existing'}], nextCursor:params.cursor ? null : 'next'};
         if (method === 'session/fork') result = {sessionId:'copy', ...config()};
         if (method === 'session/close') result = {};
         if (method === 'session/new') result = {sessionId:'fresh', ...config()};
         if (method === 'session/load') {
           chunk('question', true, params.sessionId);
+          if (protocol?.images) {
+            for (const sessionUpdate of ['user_message_chunk','agent_message_chunk'])
+              update(params.sessionId,{sessionUpdate,content:{type:'image',data:'iVBORw0KGgo=',mimeType:'image/png'}});
+          }
           chunk('answer', false, params.sessionId);
           result = config();
         }
         if (method === 'session/set_config_option') result = config(params.value);
+        if (protocol) {
+          if (method === 'session/new') {
+            update('fresh', {sessionUpdate:'available_commands_update', availableCommands:[{name:'review'},{name:'review'}]});
+            result = {sessionId:'fresh', ...protocol.session};
+          }
+          if (['session/set_model','session/set_mode','session/delete'].includes(method)) result = {};
+          if (method === 'session/set_config_option')
+            result = { configOptions: (protocol.session as any).configOptions.map((c:any) =>
+              c.id === params.configId ? {...c, currentValue:params.value} : c) };
+        }
         assert.ok(result, method);
         transport.onMessage!({id, result});
       },
@@ -46,7 +62,7 @@ function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi 
   const pool = new ConversationPool(() => {});
   t.after(() => { pool.closeAll(); client.suspend(); });
   const open = (id = 's') => pool.ready(pool.open(id, client, 'localhost', id, '/repo'), 1500);
-  return { client, calls, open, chunk, input:(v:any)=>transport.onMessage!(v),
+  return { client, calls, open, chunk, update, input:(v:any)=>transport.onMessage!(v),
     disconnect:()=>transport.onClose!('disconnected'), by:(method:string)=>calls.filter(c=>c.method===method) };
 }
 
@@ -130,8 +146,8 @@ test('ACP restores a cached view across a CLI disconnect without replaying the p
   await f.client.send('localhost','cached','hello','m');
   f.disconnect();
   assert.notEqual(e.status,'已连接');
-  await f.client.sessions('localhost');
-  await new Promise(resolve=>setImmediate(resolve));
+  for (let i = 0; i < 50 && e.status !== '已连接'; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(f.by('session/list').length, 0);
   assert.equal(e.status,'已连接');
   assert.equal(f.by('session/load').length,2);
   assert.equal(f.by('session/prompt').length,1);
@@ -143,6 +159,7 @@ test('ACP branches only when advertised and replays the child without loading th
   assert.deepEqual((await f.client.deviceOptions()).actions, ['fork']);
   await assert.rejects(f.client.sessionAction('localhost', 's', 'fork', '0'), /完整分叉/);
   const fork = await f.client.sessionAction('localhost', 's', 'fork');
+  assert.ok(fork);
   assert.equal(fork.id, 'copy');
   assert.deepEqual(f.by('session/fork').map(c => c.params), [{sessionId:'s', cwd:'/repo', mcpServers:[]}]);
   assert.deepEqual(f.by('session/close').map(c => c.params.sessionId), ['copy']);
@@ -172,4 +189,69 @@ test('Kimi ACP validates the session modes and a manual selection stops automati
   ]}});
   assert.equal(entry.conversation.permission, 'default');
   assert.equal(entry.conversation.interactions.length, 1);
+});
+
+test('ACP without session/list accepts legacy selectors without applying a previous chat as the default', async t => {
+  const f = fixture(t,undefined,false,false,{name:'OpenCode',capabilities:{loadSession:true}, session:{
+    models:{currentModelId:'small',availableModels:[{modelId:'small'},{modelId:'large'}]},
+    modes:{currentModeId:'build',availableModes:[{id:'build'},{id:'plan'}]},
+  }});
+  assert.deepEqual((await f.client.sessions('localhost')).items, []);
+  assert.deepEqual(f.calls.map(c=>c.method), ['initialize']);
+  const { id } = await f.client.createSession('localhost','/repo',{model:'large'});
+  const e = await f.open(id);
+  assert.deepEqual(e.capabilities.skills.map(c => c.name), ['review']);
+  assert.deepEqual(e.capabilities.modes.map(m=>m.id), ['build','plan']);
+  assert.equal(e.capabilities.permissions, undefined);
+  await assert.rejects(f.client.sessionAction('localhost',id,'delete'),/未提供/);
+  await f.client.send('localhost',id,'/review changes','m',{mode:'plan',skill:{name:'review',description:''}});
+  assert.deepEqual(f.by('session/set_model')[0].params,{sessionId:id,modelId:'large'});
+  assert.deepEqual(f.by('session/set_mode')[0].params,{sessionId:id,modeId:'plan'});
+  assert.equal(f.by('session/set_config_option').length,0);
+  assert.equal(f.by('session/prompt')[0].params.prompt[0].text,'/review changes');
+  assert.equal(e.conversation.model,'large');
+  assert.equal((await f.client.deviceOptions()).models.some(m=>m.isDefault),false);
+  f.update(id,{sessionUpdate:'plan',entries:[{content:'Check changes',status:'in_progress'}]});
+  f.update(id,{sessionUpdate:'usage_update',used:150,size:1000});
+  assert.equal(e.conversation.plan?.[0].step,'Check changes');
+  assert.equal(e.conversation.usage.contextTokens,150);
+  f.input({method:'session/request_permission',id:88,params:{sessionId:id,toolCall:{title:'edit'},
+    options:[{kind:'allow_once',optionId:'yes'}]}});
+  assert.equal(e.conversation.interactions.length,1);
+  await f.client.abort('localhost',id);
+  assert.deepEqual(f.calls.find(c=>c.id===88).result,{outcome:{outcome:'cancelled'}});
+  assert.equal(e.conversation.interactions.length,0);
+});
+
+test('Hermes edit policy takes precedence over legacy modes and applies the draft permission on first send', async t => {
+  const f = fixture(t,undefined,false,false,{name:'Hermes',capabilities:{loadSession:true},session:{
+    configOptions:[{id:'edit_approval_policy',category:'mode',currentValue:'ask',options:[{value:'ask'},{value:'workspace_session'}]}],
+    modes:{currentModeId:'default',availableModes:[{id:'default'},{id:'accept_edits'}]},
+  }});
+  const {id} = await f.client.createSession('localhost','/repo',{permission:'workspace_session'});
+  const e = await f.open(id);
+  assert.deepEqual(e.capabilities.permissions?.map(p=>p.id),['ask','workspace_session']);
+  await assert.rejects(f.client.send('localhost',id,'wrong','m',{permission:'auto'}),/不支持/);
+  assert.equal(f.by('session/prompt').length,0);
+  await f.client.send('localhost',id,'ok','m');
+  assert.deepEqual(f.by('session/set_config_option')[0].params,{sessionId:id,configId:'edit_approval_policy',value:'workspace_session'});
+  assert.equal(f.by('session/set_mode').length,0);
+  assert.equal(e.conversation.permission,'workspace_session');
+  f.update(id,{sessionUpdate:'current_mode_update',currentModeId:'default'});
+  assert.equal(e.conversation.permission,'ask');
+});
+
+test('ACP restores user and agent images and allows deletion only when advertised', async t => {
+  const f = fixture(t,undefined,false,false,{name:'Qwen Code',images:true,session:{},
+    capabilities:{loadSession:true,sessionCapabilities:{list:{},delete:{}}}});
+  await f.client.sessions('localhost');
+  const e = await f.open();
+  const items = e.conversation.turns[0].items;
+  assert.equal(items[0].text,'question');
+  assert.equal(items[0].images?.[0].mime,'image/png');
+  assert.equal(items[1].images?.[0].data,'iVBORw0KGgo=');
+  assert.equal(items[2].text,'answer');
+  assert.deepEqual((await f.client.deviceOptions()).actions,['delete']);
+  await f.client.sessionAction('localhost','s','delete');
+  assert.deepEqual(f.by('session/delete')[0].params,{sessionId:'s'});
 });

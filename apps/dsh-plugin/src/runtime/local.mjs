@@ -4,7 +4,7 @@ import { constants, accessSync, statSync, readdirSync } from 'node:fs';
 import { lstat, realpath, open, rename, mkdir, readdir, writeFile, rmdir } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { reservedLaunchArg } from '@agento/core/local-launch';
+import { isACP, reservedLaunchArg } from '@agento/core/local-launch';
 import { visiblePrompt } from '@agento/core/hub';
 import { remoteTransport } from './remote-dsh.mjs';
 
@@ -45,7 +45,7 @@ export class Local {
     // Finder-launched DSH often has a minimal PATH. Do not run a login
     // shell or source startup files just to locate the installed CLIs.
     const paths = ['.local/devtools/node/current/bin', '.local/bin', '.kimi-code/bin', '.opencode/bin',
-      '.bun/bin', 'Library/pnpm/bin', 'Library/pnpm', '.volta/bin', '.npm-global/bin', '.local/share/pnpm']
+      '.bun/bin', 'Library/pnpm/bin', 'Library/pnpm', '.volta/bin', '.npm-global/bin', '.local/share/pnpm', '.hermes/hermes-agent/venv/bin']
       .map(n => join(home, n));
     const nvm = join(home, '.nvm/versions/node');
     try {
@@ -77,7 +77,7 @@ export class Local {
         installed: !!path,
         enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local'].includes(id),
         // ACP clients handle permissions on request, without CLI flags.
-        fullAccess: s.fullAccess ?? !['hermes-local', 'qwen-local'].includes(id),
+        fullAccess: s.fullAccess ?? !isACP(id),
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
         protocolArgs: protocols[id],
@@ -100,6 +100,23 @@ export class Local {
       if (/^[A-Za-z_]\w*$/.test(key) && !['PATH', 'HOME'].includes(key)) env[key] = val;
     const args = [...c.protocolArgs, ...(c.fullAccess ? c.accessArgs : []), ...c.extraArgs, ...session];
     return { path: c.path, args, env };
+  }
+  async openCodeModels() {
+    // The CLI can list its own models without creating a throwaway session.
+    const { path, env } = this.launch('opencode', []);
+    return new Promise(resolve => {
+      execFile(path, ['models'], {
+        cwd: this.home, env, timeout: 6000, maxBuffer: 2 * 1024 * 1024,
+      }, (error, stdout) => {
+        if (error) return resolve([]);
+        const ids = new Set(stdout.split(/\r?\n/).map(v => v.trim())
+          .filter(v => /^[\w.-]+\/[\w.:+/-]+$/.test(v) && v.length <= 200));
+        resolve([...ids].map(id => {
+          const i = id.indexOf('/');
+          return { id, group: id.slice(0, i), name: id.slice(i + 1) };
+        }));
+      });
+    });
   }
   async kimiModels() {
     // ACP reports model choices only after opening a session. Read the

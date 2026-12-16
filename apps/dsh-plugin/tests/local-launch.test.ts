@@ -107,18 +107,19 @@ test('macOS discovery repairs moved binaries, skips directories and keeps custom
   assert.throws(()=>local.launch('opencode',[]),/未安装/);
 });
 
-test('each local agent defaults to full access independently without enabling a disabled CLI', async t => {
+test('ACP asks by default and preserves explicit opt-ins independently of CLI enablement', async t => {
   const home = await mkdtemp(join(tmpdir(), 'ac-local-settings-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const path = join(home,'fixture');
   await writeFile(path,'#!/bin/sh\nexit 0\n',{mode:0o700});
-  const ids = ['codex-local','claude','kimi-local','opencode'];
+  const ids = ['codex-local','claude','kimi-local','opencode','qwen-local','hermes-local'];
   const localAgents: Record<string, {path:string; enabled:boolean; fullAccess?:boolean}> = {};
   for (const id of ids) localAgents[id] = {path,enabled:false};
   const local = new Local(home,{prefs:{localAgents}});
   const config = (id:string) => local.catalog().find(a=>a.id===id)!;
   for (const id of ids) {
-    assert.equal(config(id).fullAccess,true);
+    assert.equal(config(id).fullAccess,['codex-local', 'claude'].includes(id));
+    localAgents[id].fullAccess = true;
     assert.equal(config(id).enabled,false);
     assert.equal(config(id).configuredPath,path);
     assert.throws(()=>local.launch(id,[]),/未启用/);
@@ -134,7 +135,7 @@ test('each local agent defaults to full access independently without enabling a 
       assert.ok(on.includes('approval_policy="never"') && on.includes('sandbox_mode="danger-full-access"'));
       assert.deepEqual(off,['app-server']);
     } else {
-      assert.deepEqual(on,['acp']);
+      assert.deepEqual(on, id === 'hermes-local' ? [] : id === 'qwen-local' ? ['--acp'] : ['acp']);
       assert.deepEqual(off,on);
     }
   }
@@ -153,4 +154,16 @@ echo '{"providers":{"demo":{"key":"private"}},"models":{"demo/one":{"provider":"
   assert.deepEqual(await local.kimiModels(), [{ id: 'demo/one', name: 'demo/one', group: 'group-x' }]);
   prefs.localAgents['kimi-local'].enabled = false;
   await assert.rejects(local.kimiModels(), /未启用/);
+});
+
+test('OpenCode model discovery needs no conversation and filters banners and duplicate IDs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ac-opencode-'));
+  t.after(() => rm(dir, { recursive:true, force:true }));
+  const path = join(dir, 'opencode');
+  await writeFile(path, '#!/bin/sh\n[ "$*" = "models" ] || exit 1\nprintf "%s\\n" "INFO server" "/tmp" "a/model" "a/model" "b/org/other:free"\n', {mode:0o700});
+  const local = new Local(dir, {prefs:{ localAgents:{ opencode:{ enabled:true, path } } }});
+  t.after(() => { local.close(); });
+  assert.deepEqual(await local.openCodeModels(), [
+    {id:'a/model', group:'a', name:'model'}, {id:'b/org/other:free', group:'b', name:'org/other:free'},
+  ]);
 });

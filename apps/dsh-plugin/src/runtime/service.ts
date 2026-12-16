@@ -1,4 +1,3 @@
-import { Endpoints } from './endpoints';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
 import { QuotaStore } from '@agento/core/quota';
@@ -15,7 +14,7 @@ import { KimiCalls } from '@agento/core/kimi-mcp';
 import { mentionNames } from '@agento/core/mentions';
 import { RemoteTools, remoteTool } from '@agento/core/remote-tools';
 import { validateModel } from '../controls';
-import { DispatchJournal, waitHandle, type DispatchRecord } from '@agento/core/dispatch-journal';
+import { DispatchJournal } from '@agento/core/dispatch-journal';
 import { ACPClient } from '@agento/core/acp';
 import { acpAgentIDs, localAgentIDs, localAgentSettings, type LocalAgentID } from '@agento/core/local-launch';
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
@@ -54,13 +53,8 @@ const dsh = new DSHRemoteClient({ load: () => base.load('dsh-remote'), save: val
 dsh.onReading = (device, session, unread, manual) =>
   hub.setRead(JSON.stringify(['deepseek', device, session]), !unread, manual);
 dsh.onUsage = records => emit('usageRecords', { records });
-const endpoints = new Endpoints(base);
 const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
-  ...remote, ...endpoints.groups,
-  'qwen-local': new ACPClient('Qwen Code', () => localAvailable('qwen-local'), () => processRPC('qwen-local'), base.uuid,
-    () => preferences.localAgents?.['qwen-local']?.fullAccess ?? false),
-  'hermes-local': new ACPClient('Hermes', () => localAvailable('hermes-local'), () => processRPC('hermes-local'), base.uuid,
-    () => preferences.localAgents?.['hermes-local']?.fullAccess ?? false),
+  ...remote,
   'codex-local': new CodexClient(codexIO, { available: () => localAvailable('codex-local'), connect: async () => {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
@@ -70,9 +64,13 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   } }),
   deepseek: dsh,
   'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid,
-    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? true, () => platformCall('kimiModels')),
+    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? false, () => platformCall('kimiModels')),
   opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
-    () => preferences.localAgents?.opencode?.fullAccess ?? true),
+    () => preferences.localAgents?.opencode?.fullAccess ?? false, () => platformCall('openCodeModels')),
+  'qwen-local': new ACPClient('Qwen Code', () => localAvailable('qwen-local'), () => processRPC('qwen-local'), base.uuid,
+    () => preferences.localAgents?.['qwen-local']?.fullAccess ?? false),
+  'hermes-local': new ACPClient('Hermes', () => localAvailable('hermes-local'), () => processRPC('hermes-local'), base.uuid,
+    () => preferences.localAgents?.['hermes-local']?.fullAccess ?? false),
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => platformCall('claudeSessions'), history: id => platformCall('claudeHistory', { session: id }), manage: (session, action) => platformCall('claudeManage', { session, action }), uuid: base.uuid }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
@@ -98,9 +96,7 @@ export function releaseIdleReader(key: string) {
   const entry = pool.get(key);
   if (!entry || pool.observed(key) || entry.conversation.interactions.length) return;
   const { client, session, device } = entry;
-  if (endpoints.owns(client)) {
-    if (entry.conversation.turns.some(t => t.status === 'running')) return;
-  } else if (client instanceof ACPClient) {
+  if (client instanceof ACPClient) {
     if (client.busy(session) || entry.conversation.turns.some(t => t.status === 'running')) return;
   } else if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
   if (entry.loaded && entry.conversation.turns.length && cacheWrites.has(key)) {
@@ -162,9 +158,7 @@ const pool = new ConversationPool((entry, frame) => {
     hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame && (['turn.started', 'turn.ended', 'interaction'].includes(frame.type) ||
-      (frame.type === 'turns' && endpoints.owns(entry.client))))
-    hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
+  if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
 }, 32);
 // Startup snapshots hide Codex until its account store is restored. They must
 // not replace the on-disk session index while a slow login is still loading.
@@ -303,16 +297,6 @@ const dispatchJournal = new DispatchJournal(rows => {
   preferences.dispatchTasks = rows; emit('dispatchTasks', { rows }); relayWorkspace.broadcast('dispatchTasks', { rows });
   clearTimeout(dispatchSave); dispatchSave = setTimeout(() => { void platformCall('preferencesSave', preferences).catch(e => emit('fatal', { message: e.message })); }, 400);
 });
-function followWorkBuddy(record: DispatchRecord, device: string, id: string) {
-  const group = endpoints.groups[record.provider as 'workbuddy' | 'workbuddy-pc'];
-  void group.workBuddyResult(device, id, status => {
-    if (record.status !== status) dispatchJournal.update(record.id, { status });
-  }).then(result => {
-    dispatchJournal.update(record.id, { ...result, summary: result.summary?.slice(0, 24000) });
-  }).catch(() => {
-    dispatchJournal.update(record.id, { status: 'unknown', error: '无法确认 WorkBuddy 的结果，请查看任务对话' });
-  });
-}
 async function persistDispatch() { clearTimeout(dispatchSave); await platformCall('preferencesSave', preferences); }
 
 const deviceOptionCache = new Map<string, DeviceOptions>();
@@ -399,14 +383,14 @@ async function deviceOptions(id: string, refresh = false) {
   const d = hub.device(id), client = clients[d.provider];
   if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
   const cached = deviceOptionCache.get(id);
-  if (!refresh && (cached?.models.length || (cached && Object.hasOwn(endpoints.groups, d.provider))) && Date.now() - (optionsAt.get(id) || 0) < 60000) return cached;
+  if (!refresh && cached?.models.length && Date.now() - (optionsAt.get(id) || 0) < 60000) return cached;
   const pending = optionsLoading.get(id);
   if (pending && !refresh) return pending;
   const request: Promise<DeviceOptions> = Promise.resolve().then(async () => {
     let options: DeviceOptions = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
     // Kimi and Codex expose device-wide catalogs. Never open someone else's
     // conversation to fill in a temporary empty result from these endpoints.
-    if (!options.models.length && !Object.hasOwn(endpoints.groups,d.provider) && !['kimi','kimi-local','codex','codex-local'].includes(d.provider) && client.capabilities) {
+    if (!options.models.length && !(client instanceof ACPClient) && !['kimi','codex','codex-local'].includes(d.provider) && client.capabilities) {
       const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
       if (recent) {
         try {
@@ -418,7 +402,7 @@ async function deviceOptions(id: string, refresh = false) {
       }
     }
     if (optionsLoading.get(id) === request && hub.findDevice(id)?.access === 'ready') {
-      if (options.models.length || Object.hasOwn(endpoints.groups,d.provider)) optionsAt.set(id, Date.now());
+      if (options.models.length) optionsAt.set(id, Date.now());
       deviceOptionCache.set(id, options);
       emit('deviceOptions', { id, ...options });
     }
@@ -561,15 +545,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
     }
     case 'list_conversations': return snapshot.sessions.filter(s => (!a.deviceId || s.deviceId === a.deviceId) && (!a.search || (s.title + ' ' + s.cwd).toLowerCase().includes(String(a.search).toLowerCase()))).slice(0, Math.min(100, Math.max(1, Number(a.limit) || 50)));
     case 'read_conversation': case 'get_task': {
-      const key = required(a.conversationId || a.taskId, 'conversationId', 1000);
-      if (name === 'get_task') {
-        const task = dispatchJournal.rows.find(r => r.provider === 'workbuddy-pc' && r.id === key && r.source === source);
-        if (task) return {
-          conversationId: task.taskId, taskStatus: task.status, summary: task.summary, error: task.error,
-          running: ['submitting', 'accepted', 'running'].includes(task.status), needsAttention: task.status === 'needs_attention',
-        };
-      }
-      const entry = await pool.ready(open(key));
+      const key = required(a.conversationId || a.taskId, 'conversationId', 1000), entry = await pool.ready(open(key));
       return { conversationId: key, status: entry.status, error: entry.conversation.error, taskStatus: entry.conversation.error ? 'failed' : entry.conversation.interactions.length ? 'needs_attention' : entry.conversation.turns.some(t => t.status === 'running') ? 'running' : 'idle', running: entry.conversation.turns.some(t => t.status === 'running'), needsAttention: entry.conversation.interactions.length > 0, turns: entry.conversation.turns.slice(-12), plan: entry.conversation.plan, goal: entry.conversation.goal, usage: entry.conversation.usage };
     }
     case 'wait_task': return dispatchJournal.wait(source, required(a.taskId, 'taskId', 1000));
@@ -586,27 +562,22 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         const previous = dispatchJournal.previous(source, requestKey, input);
         if (previous) {
           if (!previous.taskId || ['unknown', 'submitting', 'failed'].includes(previous.status)) throw new Error('该任务已提交过，结果尚未确认；请查看调度记录，不要重复下发。');
-          return { taskId: waitHandle(previous), conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
+          return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
         const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw new Error('Device is not ready');
         if (model) validateModel(await deviceModels(deviceId), model, effort);
-        const workBuddy = d.provider === 'workbuddy-pc' || d.provider === 'workbuddy';
-        if (!firstSend && d.provider === 'workbuddy-pc' && dispatchJournal.rows.some(r => !r.direct && r.deviceId === deviceId &&
-          ['submitting', 'accepted', 'running', 'needs_attention'].includes(r.status)))
-          throw Error('该电脑助手正在处理其他任务，请稍后再派发');
-        const record: DispatchRecord = { id: base.uuid(), requestKey, source, ...input, ...(firstSend && workBuddy && { direct: true }), deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
+        const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
           const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
-          let conversationId = row.id, origin: string | undefined, messageId: string | undefined;
-          if (firstSend || workBuddy) {
-            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend || { model, effort },
-              trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string;messageId?:string} | null;
+          let conversationId = row.id, origin: string | undefined;
+          if (firstSend) {
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend,
+              trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
             origin = sent?.origin;
-            messageId = sent?.messageId;
             conversationId = sent?.key || row.id;
           } else {
             const entry = await pool.ready(open(row.id));
@@ -615,12 +586,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (conversationId !== row.id) dispatchJournal.update(record.id, { taskId: conversationId });
           if (dispatchJournal.rows.find(r => r.id === record.id)?.status === 'submitting') dispatchJournal.update(record.id, { status: 'accepted' });
           await persistDispatch();
-          if (!firstSend && workBuddy) {
-            const id = d.provider === 'workbuddy-pc' ? messageId : hub.findSession(conversationId)?.remoteId;
-            if (id) followWorkBuddy(record, d.remoteId, id);
-            else dispatchJournal.update(record.id, { status: 'unknown', error: 'WorkBuddy 未返回本次任务的标识' });
-          }
-          return { taskId: waitHandle(record), conversationId, deviceId, accepted: true, ...(origin && {origin}) };
+          return { taskId: conversationId, conversationId, deviceId, accepted: true, ...(origin && {origin}) };
         } catch (error) {
           const current = dispatchJournal.rows.find(r => r.id === record.id);
           if (current && !['completed', 'failed', 'stopped'].includes(current.status)) dispatchJournal.update(record.id, { status: 'unknown', error: error instanceof Error ? error.message : String(error) });
@@ -642,18 +608,6 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
   if (method === 'describeDevice') { await saveSettings({ deviceId: p.deviceId, description: p.description }); return mobileWorkspace(); }
   if (method === 'create') return createConversation(p);
   return command(method, p);
-}
-export async function configureEndpoint(p: any) {
-  return endpoints.configure(p, async (kind, removed) => {
-    clearDeviceOptions(kind);
-    if (removed) {
-      const deviceId = JSON.stringify([kind, removed]);
-      for (const row of hub.snapshot().sessions) if (row.deviceId === deviceId) pool.close(row.id);
-      hub.forgetDevice(kind, removed);
-    }
-    await hub.restore([kind]);
-    void hub.refresh(true);
-  });
 }
 async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
@@ -777,12 +731,7 @@ async function command(method: string, p: any) {
           preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
       dispatchJournal.restore(preferences.dispatchTasks || []); await settings();
-      if (!p.localOnly) {
-        await endpoints.restore().catch(e => emit('fatal', { message: e.message }));
-        const cache = await platformCall<Partial<HubSnapshot>>('cacheLoad');
-        hub.seed({ ...cache, devices: Array.isArray(cache?.devices)
-          ? cache.devices.filter(d => d && endpoints.configured(d.provider, d.remoteId)) : [] });
-      }
+      if (!p.localOnly) hub.seed(await platformCall<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined);
       summariesReady = true;
       await settings();
@@ -845,7 +794,7 @@ async function command(method: string, p: any) {
       if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw Error('主 Agent 未连接');
       return remoteTools.call(key, p.arguments);
     }
-    case 'refresh': rearm(); void hub.refresh(true); return null;
+    case 'refresh': await settings(); rearm(); void hub.refresh(true); return null;
     case 'more': await hub.loadMore(p.devices); return null;
     case 'retryDevice': { const d = hub.snapshot().devices.find(x => x.id === p.id); if (d) rearm(d.provider, d.remoteId); await hub.loadDevice(p.id); return null; }
     case 'handoffPreview': {
@@ -896,8 +845,6 @@ async function command(method: string, p: any) {
         const created = hub.upsert(device, result.session);
         return { key: created.id };
       }
-      if (entry.client === endpoints.groups['workbuddy-pc'] && result?.prompt_id)
-        return { messageId: result.prompt_id, ...(p.trackOrigin && { origin: result.prompt_id }) };
       if (p.trackOrigin && (result?.turn?.id || result?.prompt_id))
         return {origin:result.turn?.id || result.prompt_id};
       return null;
@@ -1029,7 +976,7 @@ export function dshSettings(key?: string) {
 export function dshTasks() { return dispatchJournal.rows; }
 export function dshWait(source: string, keys: string[]) {
   return Promise.all(dispatchJournal.rows.filter(r => r.source === source && keys.includes(r.requestKey) && r.taskId)
-    .map(async r => ({ key: r.requestKey, ...await dispatchJournal.wait(source, waitHandle(r), 60000) })));
+    .map(async r => ({ key: r.requestKey, ...await dispatchJournal.wait(source, r.taskId!, 60000) })));
 }
 export function dshPending(key: string) { return remoteTools.pending(key); }
 export { hub, clients, pool, open, command, aiTool };

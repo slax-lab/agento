@@ -1,4 +1,4 @@
-import { managedWorkspace, dispatchProjects, mentionNames } from '@agento/core/mentions';
+import { mentionNames } from './mentions.mjs';
 import { randomUUID } from 'node:crypto';
 import { agentNames } from './origin.mjs';
 import { sessionId } from './history.mjs';
@@ -20,11 +20,8 @@ export function workspaceTarget(source, workspaceId) {
   const row = rows.find((r) => r.cwd?.startsWith('/') && r.cwd !== '/') || rows[0];
   if (!row) {
     const deviceId = [...online].find(id => workspaceId === 'agent-connect-view/agent/' + encodeURIComponent(id));
-    const device = source.index.devices.find(d => d.id === deviceId);
-    if (managedWorkspace(device?.provider)) return { deviceId, cwd: '/' };
     return deviceId ? { deviceId, cwd: '', manual: true } : undefined;
   }
-  if (managedWorkspace(row.provider)) return { deviceId: row.deviceId, cwd: '/' };
   return row.cwd?.startsWith('/') && row.cwd !== '/'
     ? { deviceId: row.deviceId, cwd: row.cwd }
     : { deviceId: row.deviceId, cwd: '', manual: true };
@@ -36,8 +33,7 @@ export function draftTargets(source, previousId) {
   const devices = source.index.devices
     .filter((d) => d.access === 'ready')
     .map((d) => {
-      const projectless = managedWorkspace(d.provider);
-      const rows = projectless ? [] : source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd));
+      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd));
       rows.sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
       return {
         id: d.id,
@@ -48,7 +44,6 @@ export function draftTargets(source, previousId) {
           (agentNames[d.provider] || d.provider) + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name),
         online: d.status === 'online',
         ...(d.reconnecting && { reconnecting: true }),
-        ...(projectless && { projectless }),
         local: d.remoteId === 'localhost',
         projects: [...new Set(rows.map((r) => r.cwd))],
       };
@@ -63,14 +58,6 @@ export function draftTargets(source, previousId) {
       .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })),
     previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd },
   };
-}
-
-export function collaborationTargets(source, names = []) {
-  const explicit = names.filter(n => n !== 'Agent');
-  return draftTargets(source).devices
-    .filter(d => d.online && !d.reconnecting && !d.local && (!explicit.length || explicit.includes(d.agent)))
-    .map(d => ({ ...d, projects: dispatchProjects(d.provider, d.projects) }))
-    .filter(d => d.projects.length);
 }
 
 export async function dispatchDraft(ctx, source, input) {

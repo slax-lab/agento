@@ -128,6 +128,8 @@ export class Environment {
       case 'conversationCacheTouch':
       case 'conversationCacheRemove':
         return store.cache(kind, p);
+      case 'openCodeModels':
+        return this.local.openCodeModels();
       case 'kimiModels':
         return this.local.kimiModels();
       case 'localCatalog':

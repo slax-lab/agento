@@ -12,13 +12,13 @@ const models = [
   { id: 'slax/a', name: 'A', group: 'slax', isDefault: true },
   { id: 'slax/b', name: 'B', group: 'slax-cc', efforts: ['low', 'high'], defaultEffort: 'low' },
 ];
-function fixture(rpc: Function) {
+function fixture(rpc: Function, pickDirectory?: () => Promise<string>) {
   const native: string[] = [];
   const row = { id: 'draft', blank: true, retainedBy: { mainView: true } };
   let hero: any;
   const ctx = {
     sessions: { list: { getSnapshot: () => ({ byId: { draft: row } }) }, create() {} },
-    workspaces: { list: {} }, uiWorkspace: { openSession() {} },
+    workspaces: { list: {} }, uiWorkspace: { pickDirectory, openSession() {} },
     slots: { inject: (_: string, cb: Function) => cb(), register: (v: any) => { hero = v; } },
     conversation: { serializeDraftAttachments: async () => ({ attachments: [] }),
       sendSession: (_: any, text: string) => native.push(text) },
@@ -185,4 +185,44 @@ test('DSH persists only explicit access for the same device, project and thread 
   await second.save(row, undefined);
   assert.equal(second.restore(row), undefined);
   await second.close();
+});
+
+test('local ACP allows the CLI default without opening a session, then refreshes the real model list', async () => {
+  const qwen = { id: 'qwen', provider: 'qwen-local', local: true };
+  let reads = 0;
+  const catalog = draftCatalogs(async (method:string, p:any) => {
+    assert.equal(method,'tools');
+    assert.equal(p.action,'options');
+    return {models: ++reads === 1 ? [] : models, permissions:[{id:'default',name:'Ask'}]};
+  });
+  const first = catalog.forDevice(qwen);
+  await first.complete;
+  assert.equal(first.error,undefined);
+  assert.equal(first.choices.permissions[0].id,'default');
+  const second = catalog.forDevice(qwen);
+  await second.complete;
+  assert.equal(second.choices.models.length,2);
+  assert.equal(catalog.forDevice(qwen),second);
+  catalog.dispose();
+});
+
+test('local folder choice keeps the model but never copies grants or applies a late pick to another Agent', async () => {
+  let resolve!: (cwd:string) => void;
+  const f = fixture(async () => ({models}), () => new Promise<string>(r => {resolve = r;}));
+  f.draft.select({deviceId:'opencode',cwd:'/repo',model:'a'});
+  f.draft.select({...f.draft.get(),permission:'auto'});
+  const request = f.draft.pickLocal();
+  resolve('/next');
+  await request;
+  assert.equal(f.draft.get().cwd,'/next');
+  assert.equal(f.draft.get().permission,undefined);
+  assert.equal(f.draft.get().model,'a');
+  const late = f.draft.pickLocal();
+  f.draft.select({deviceId:'kimi',cwd:'/other'});
+  resolve('/too-late');
+  await late;
+  assert.equal(f.draft.get().cwd,'/other');
+  const web = fixture(async () => ({}), async () => {throw Error('not supported');});
+  web.draft.select({deviceId:'opencode',cwd:''});
+  assert.equal(await web.draft.pickLocal(),false);
 });

@@ -85,10 +85,6 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           }
         }
         if (!device || device.id !== value.deviceId || drafts.get(id) !== draft) return;
-        if (device.projectless && value.manual) {
-          value = { ...value, cwd: '/', manual: false };
-          for (const fn of listeners) fn();
-        }
         draft.device = device;
         place(id, device);
         const entry = catalogs.forDevice(device);
@@ -110,12 +106,23 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       setCatalog(catalog) {
         if (value.deviceId !== catalog.id) return;
         draft.catalog = catalog;
-        if (!value.cwd && value.manual && !value.sending && catalog.choices?.projects?.length === 1 &&
-            catalog.choices.projects[0]?.startsWith('/')) {
-          value = { ...value, cwd: catalog.choices.projects[0], manual: false };
-        }
         value = { ...value };
         for (const fn of listeners) fn();
+      },
+      async pickLocal() {
+        const { deviceId, cwd } = value;
+        if (!deviceId || value.sending) return true;
+        let path;
+        try {
+          path = await ctx.uiWorkspace.pickDirectory();
+        } catch {
+          // DSH Web may not have a native directory picker. Allow manual input.
+          return false;
+        }
+        if (typeof path === 'string' && path.startsWith('/') && drafts.get(id) === draft &&
+            !value.sending && value.deviceId === deviceId && value.cwd === cwd)
+          draft.select({ ...value, cwd: path, manual: false });
+        return true;
       },
       select(next, device) {
         draft.revision++;
@@ -214,7 +221,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           draft.browse ||= (deviceId, path, signal) => rpc('tools', { action: 'projectFolders', deviceId, path }, signal);
           return { draft, open:id => ctx.uiWorkspace.openSession(id), remember,
             warm: catalogs.forDevice, load: draft.load,
-            pickLocal: ctx.uiWorkspace.pickDirectory && (() => ctx.uiWorkspace.pickDirectory()),
+            pickLocal: ctx.uiWorkspace.pickDirectory && draft.pickLocal,
             browse: draft.browse,
           };
         },

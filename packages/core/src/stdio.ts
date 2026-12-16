@@ -24,7 +24,7 @@ export class StdioRPC implements AppStream {
         if (message.error) {
           const { code, data } = message.error;
           const busy = typeof data?.details === 'string' && data.details.includes('session is in use by another Kimi Code');
-          pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code, ...(busy && { sessionInUse: true }) }));
+          pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code, ...(busy && { sessionInUse: true }), ...(data?.details === 'storage_unavailable' && { storageUnavailable: true }) }));
         } else pending.resolve(message.result);
       } else for (const listener of this.listeners) listener(message);
     };

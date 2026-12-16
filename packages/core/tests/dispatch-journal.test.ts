@@ -53,14 +53,13 @@ test('abandoning a wait never cancels or resubmits the child task', async () => 
   assert.equal((await j.wait('source-a', 'target-a')).summary, 'done');
 });
 
-test('multiple WorkBuddy tasks in one mailbox never return old replies or each other’s results', async () => {
-  const journal = new DispatchJournal(() => {});
-  for (const id of ['one', 'two']) journal.add({ ...row(id), provider: 'workbuddy-pc', taskId: 'mailbox' });
-  const old = { turn_id: 'prior', ordinal: 1, status: 'ended', items: [{ item_id: '1', type: 'assistant_message', text: 'old' }] };
-  journal.event('mailbox', { ...emptyConversation(), turns: [old] }, { type: 'turns' });
-  assert.throws(() => journal.wait('source-a', 'mailbox'));
-  journal.update('two', { status: 'completed', summary: 'second' });
-  assert.equal((await journal.wait('source-a', 'two', 0)).summary, 'second');
-  assert.equal((await journal.wait('source-a', 'one', 0)).summary, undefined);
-  assert.throws(() => journal.wait('source-b', 'two'));
+test('An ended ACP turn keeps the interrupted or failed outcome even with partial text', () => {
+  for (const [outcome, expected] of [['interrupted','stopped'],['failed','failed']]) {
+    const journal = new DispatchJournal(() => {});
+    journal.add(row('a'));
+    const c = emptyConversation();
+    c.turns = [{turn_id:'t',ordinal:0,status:'ended',outcome,items:[{item_id:'a',type:'assistant_message',text:'partial'}]}];
+    journal.event('target-a',c,{type:'turn.ended',turn:c.turns[0]});
+    assert.equal(journal.rows[0].status,expected);
+  }
 });

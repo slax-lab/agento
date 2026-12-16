@@ -670,7 +670,6 @@
 .ac-remote-details .ac-line { padding-block: 5px; min-height: 40px }
 .ac-remote-details .ac-line-icon { width: 18px; height: 18px; background: none }
 .ac-account form { padding-block: 6px }
-.ac-launch.ac-service { padding: 0 }
 @container (max-width: 475px) {
   .ac-remote-details { padding-inline: 2px }
   .ac-remote-details .ac-line { flex-wrap: wrap }

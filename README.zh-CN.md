@@ -20,7 +20,7 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.80`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.81`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
@@ -36,19 +36,15 @@ dsh-agent-connect
 
 [插件使用指南](apps/dsh-plugin/README.zh-CN.md) · [手机配对](apps/mobile/README.zh-CN.md) · [开发文档](docs/README.zh-CN.md) · [许可证](LICENSE)
 
-## 更多 Agent
+## 本机 ACP
 
-在 **Agent 连接 → 本机 Agent** 启用 Qwen Code（`qwen --acp`）、Hermes（`hermes-acp`）或 OpenCode（`opencode acp`）。先在命令行完成登录，启用后插件才会启动对应工具。
+先在终端里配置好要使用的 CLI，再打开 **设置 → Agent 连接 → 本机 Agent**，启用对应工具。若没有自动识别，展开「显示未检测到的 Agent」并指定可执行文件路径。
 
-在「Agent 连接 → 远程 Agent」中展开要连接的 Agent。使用 Codex 时，在对应账号下点击「配对设备」。Kimi Code 授权后会列出设备。使用 WorkBuddy 时，先选择电脑助手或云端任务。连接后，回到 DSH 输入框选择目标。
-
-| 服务 | 连接方式 |
+| Agent | 启动命令 |
 | --- | --- |
-| WorkBuddy | 使用已授权应用的 OAuth 访问令牌，选择电脑助手或云端任务。电脑助手沿用账号下同一条对话。令牌过期后需重新连接。 |
-| OpenCode Server | 服务地址和默认 `opencode` 用户的密码（如有） |
-| Qwen Code Serve | HTTP 桥接服务地址和服务令牌，选择已信任的工作区 |
-| Hermes API Server | 支持会话接口的 API 地址和服务密钥 |
-| OpenClaw Gateway | WebSocket 地址和网关令牌，若提示配对请在网关批准设备 |
-| Microsoft AHP | WebSocket 地址和可选的访问令牌。多 Agent 主机需填写提供方 ID |
+| Kimi Code | `kimi acp` |
+| OpenCode | `opencode acp` |
+| Qwen Code | `qwen --acp` |
+| Hermes | `hermes-acp` |
 
-远程地址使用 HTTPS 或 WSS，只有本机回环地址可以使用 HTTP 或 WS。服务连接支持文本对话，附件、模型、审批和会话操作的支持范围因协议而异。
+Kimi Code 和 OpenCode 可在新建对话前读取模型。若 CLI 只在创建会话后返回模型，首次发送使用 CLI 默认配置。权限、命令、分叉和删除以当前 CLI 支持的功能为准。插件的单次自动批准默认关闭。

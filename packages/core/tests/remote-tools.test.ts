@@ -80,28 +80,3 @@ test('Codex registers the tool only on enabled thread/start and responds only to
   assert.equal(replies[0].value.success, true);
   assert.deepEqual(JSON.parse(replies[0].value.contentItems[0].text), { device: 'device', thread: '2', args: { action: 'targets' } });
 });
-
-test('MCP managed destinations have no directory picker, keep explicit agent grants and still require approval', async () => {
-  const devices = ['workbuddy', 'workbuddy-pc', 'openclaw', 'hermes', 'codex'].map(provider => ({
-    provider, id: provider, name: 'Mac', remoteId: provider, access: 'ready', status: 'online',
-  }));
-  const writes: unknown[] = [];
-  const tools = new RemoteTools({
-    snapshot: () => ({ devices, sessions: [] }) as any, changed() {}, uuid: () => 'key',
-    submit: async (_, args) => { writes.push(args); return { taskId: 'child' }; },
-    wait: async () => 'done',
-  });
-  tools.begin('p', '@WorkBuddy 电脑助手 hi');
-  const call = (deviceId: string, cwd = '/') => tools.call('p', { action: 'create_task', deviceId, cwd, prompt: 'hi', requestKey: 'k' });
-  assert.deepEqual(tools.available('p').map(d => d.deviceId), ['workbuddy-pc']);
-  await assert.rejects(call('workbuddy'));
-  await assert.rejects(call('workbuddy-pc', '/private'));
-  const pending = call('workbuddy-pc');
-  const frame = tools.pending('p')[0];
-  assert.match(frame.request.dispatch_task.cwd, /现有对话/);
-  assert.equal(writes.length, 0);
-  tools.answer('p', frame.interaction_id!, true);
-  assert.equal(await pending, 'done');
-  tools.begin('p', '@Agent hi');
-  assert.deepEqual(tools.available('p').map(d => d.deviceId), ['workbuddy', 'workbuddy-pc', 'openclaw', 'hermes']);
-});
