@@ -330,33 +330,3 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
     </div>
   );
 }
-
-// DSH's native permissions change its own sandbox. Supply Agent permissions
-// in the adjacent composer slot, using the host's own Menu and placement.
-export function AgentAccess({ draft }) {
-  const value = useSyncExternalStore(draft.subscribe, draft.get);
-  const [open, setOpen] = useState(false);
-  const { choices, local } = draft.catalog || {};
-  const permissions = choices?.permissions || [];
-  const dispatch = choices?.dispatch && (local || draft.catalog?.agent === 'Codex');
-  if (!value.deviceId || (!permissions.length && !dispatch)) return null;
-  const current = permissions.find(p => p.id === (value.permission || choices.defaults?.permission));
-  return <Menu dense portal align="start" side="top" open={open} onClose={() => setOpen(false)}
-    selectedId={value.permission || 'default'}
-    anchor={<button className="ac-seat ac-access" type="button" aria-label="Agent 权限" aria-haspopup="menu"
-      aria-expanded={open} disabled={value.sending} onClick={() => setOpen(!open)}>
-      <span>{current?.name || '默认权限'}</span>
-      <IconChevronDownOutlineRegular size={12} />
-    </button>}
-    items={[
-      { id: 'default', label: '默认权限' },
-      ...permissions.map(p => ({ id: p.id, label: p.name })),
-      ...(dispatch ? [{ id: 'sep', type: 'separator' },
-        { id: 'dispatch', label: (value.dispatch ? '✓ ' : '') + (local ? 'MCP 调度' : '远程协作工具（实验）') }] : []),
-    ]}
-    onSelect={id => {
-      setOpen(false);
-      draft.select(id === 'dispatch' ? { ...value, dispatch: !value.dispatch }
-        : { ...value, permission: id === 'default' ? undefined : id });
-    }} />;
-}

@@ -21,7 +21,7 @@ const sessionActions = new Set([
   'archive',
   'fork',
 ]);
-const settings = new Set(['access', 'accessSave', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'projectFolders']);
+const settings = new Set(['access', 'accessSave', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'permissionOptions', 'projectFolders']);
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 
@@ -111,6 +111,23 @@ export async function runTool(source, input) {
   if (action === 'rewindPreview' || action === 'rollback') {
     if (!valid(input.messageId, 128)) throw Error('无效的消息');
     return source.rewind(id, input);
+  }
+  if (action === 'permission') {
+    const f = await source.call('features', { key: row.id });
+    if (!f.online || f.readOnly || f.reconnecting || source.recovering)
+      throw Error(f.readOnly || '设备尚未连接');
+    if (!f.permissions?.some(p => p.id === input.permission)) throw Error('当前 Agent 不支持所选权限');
+    if (row.provider.startsWith('codex')) {
+      const allowed = await call({ action: 'permissionOptions', deviceId: row.deviceId, cwd: row.cwd || '' });
+      if (!allowed.some(p => p.id === input.permission)) throw Error('当前项目不允许此权限');
+    }
+    const valid = () => source.rows.get(id)?.row.id === row.id && source.rows.get(id)?.row.cwd === row.cwd;
+    if (!valid()) throw Error('会话已变化');
+    await source.access?.save(row, input.permission);
+    if (!valid()) throw Error('会话已变化');
+    source.controls.set(id, { ...source.controls.get(id), permission: input.permission });
+    source.changed(id);
+    return {};
   }
   if (action === 'controls') return applyControls(source,id,input);
   if (action === 'native') return sessionOperation(source,id,input);

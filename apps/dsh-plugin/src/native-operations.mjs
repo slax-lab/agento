@@ -36,7 +36,11 @@ export async function applyControls(source, id, input) {
     }
   } else Object.assign(values, updates);
   if (source.rows.get(id)?.row.id !== entry.row.id) throw Error('会话已变化');
+  if (Object.hasOwn(input, 'permission')) await source.access?.save(entry.row, values.permission);
+  else values.permission = source.controls.get(id)?.permission;
+  if (source.rows.get(id)?.row.cwd !== entry.row.cwd) throw Error('项目已变化');
   source.controls.set(id, values);
+  source.changed?.(id);
   if (thread) thread.mirror.update(thread, {});
   return {};
 }

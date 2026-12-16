@@ -899,9 +899,12 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   source.recovery={remember:(...args:unknown[])=>tracked.push(args)};
   source.call=async (_:string,p:any)=>{
     assert.equal(p.trackOrigin,true);
+    assert.equal(p.permission, 'manual');
     return {conversationId:row.id,origin:'first-prompt'};
   };
-  await dispatchDraft(ctx,source,{...input,requestKey:'next'});
+  source.controls = new Map();
+  await dispatchDraft(ctx,source,{...input,requestKey:'next',permission:'manual'});
+  assert.deepEqual(source.controls.get(key), {permission:'manual'});
   assert.deepEqual(tracked,[[key,'first-prompt']]);
   source.index.devices[0].status = 'offline';
   await assert.rejects(dispatchDraft(ctx, source, input), /离线/);
@@ -1030,7 +1033,10 @@ test('A prompt sent while the remote turn runs waits in DSH\'s queue and goes ou
   const frames: any[] = [];
   source.projectionListeners.add((f: any) => frames.push(f));
   const prompt = (requestId: string, text: string) => ({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] });
+  source.controls.set(id, { permission: 'manual' });
+  await assert.rejects(source.write('prompt', { ...prompt('steer', 'now'), mode: 'steer' }), /下一轮/);
   assert.deepEqual(await source.write('prompt', prompt('q1', 'first')), { accepted: true });
+  source.controls.set(id, { permission: 'yolo' });
   await source.write('prompt', prompt('q2', 'second'));
   assert.equal(calls.filter((c) => c.method === 'send').length, 0);
   const inbox = frames.at(-1).changes[0].val['next-turn'];
@@ -1046,6 +1052,7 @@ test('A prompt sent while the remote turn runs waits in DSH\'s queue and goes ou
   source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: false }] });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls.filter((c) => c.method === 'send').map((c) => c.params.text), ['first', 'second!']);
+  assert.deepEqual(calls.filter(c => c.method === 'send').map(c => c.params.options.permission), ['manual', 'yolo']);
   await assert.rejects(source.updateQueue({ sessionId: id, itemId: inbox[0].id, action: { kind: 'remove' } }));
   source.close();
 });
@@ -1487,4 +1494,29 @@ test('a features recheck clears a stale Kimi send guard but never overwrites a n
   assert.equal(thread.live,false);
   assert.equal(changes,1);
   assert.equal(flushes,1);
+});
+
+test('changing an existing conversation permission is project-scoped and never takes a writer', async () => {
+  const permissions = [{ id: 'read-only' }, { id: 'full-access' }];
+  const features = { permissions, provider: 'codex', online: true, reconnecting: false };
+  const events: string[] = [];
+  const source = {
+    rows: new Map([['sid', { row: { provider: 'codex', id: 'host', deviceId: 'd', cwd: '/repo' } }]]),
+    controls: new Map<string, any>([['sid', { plan: true, skillName: 'foo' }]]),
+    changed: (id: string) => events.push(id),
+    call: async (method: string, params: any) => {
+      if (method === 'features') return features;
+      assert.equal(method, 'studio');
+      assert.deepEqual(params, { action: 'permissionOptions', deviceId: 'd', cwd: '/repo' });
+      return [permissions[0]];
+    },
+  };
+  const pick = (permission: string) => runTool(source, { sessionId: 'sid', action: 'permission', permission });
+  await assert.rejects(pick('full-access'), /项目/);
+  await assert.rejects(pick('auto'), /不支持/);
+  await pick('read-only');
+  assert.deepEqual(source.controls.get('sid'), { plan: true, skillName: 'foo', permission: 'read-only' });
+  features.reconnecting = true;
+  await assert.rejects(pick('read-only'), /连接/);
+  assert.deepEqual(events, ['sid']);
 });

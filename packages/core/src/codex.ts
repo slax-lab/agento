@@ -1,3 +1,4 @@
+import { codexAccess, codexPermission, codexPermissions } from './codex-permissions';
 import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
 import { codexNative, type NativeRequest } from './session-native';
@@ -16,6 +17,7 @@ import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
 import type { AppStream } from './stdio';
 import { CodexHistoryReader, CodexSubscriptions } from './codex-subscriptions';
 import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget, type ModelOption } from './agent';
+export { codexPermission, codexFullAccess } from './codex-permissions';
 export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; offlineEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
 export type CodexIO = CodexSocketIO & {
   readDesktopLogin?(): Promise<CodexCredentials>; request: Runtime['request']; load(): Promise<CodexCredentials | null>; save(value: CodexCredentials | null): Promise<void>;
@@ -117,9 +119,6 @@ export function codexTurn(turn: any, index: number): Turn {
 /** A timeline entry for errors and warnings Codex reports outside of thread items. */
 export const codexNotice = (id: string, name: string, text: string, detail = ''): Item => ({ item_id: id, type: 'tool_call', status: 'ended', provider: 'codex', name, input_text: text, output: detail });
 /** Server requests a person answers through an interaction card. */
-/** Permission preset that pairs `approvalPolicy: never` with the `dangerFullAccess` sandbox. */
-export const codexFullAccess = 'full-access';
-export function codexPermission(approval: unknown, sandbox: unknown) { return approval === 'never' && (sandbox as any)?.type === 'dangerFullAccess' ? codexFullAccess : typeof approval === 'string' ? approval : undefined; }
 export const codexInteractive = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request', 'execCommandApproval', 'applyPatchApproval']);
 const accessText: Record<string, string> = { read: '读取', write: '写入', deny: '禁止访问' };
 function permissionPath(path: any): string {
@@ -657,13 +656,39 @@ export class CodexClient {
     void value.then(rows => { if (!rows.length) discard(); }, discard);
     return value;
   }
+  // Profiles depend on project policy. Read lazily without opening a thread
+  // or adding an RPC to the model and history bootstrap.
+  private profiles = new WeakMap<AppStream, { cwd: string; until: number; result: Promise<ReturnType<typeof codexPermissions>> }>();
+  async workspacePermissions(device: string, cwd: string) {
+    const stream = await this.stream(device);
+    const cached = this.profiles.get(stream);
+    if (cached && cached.cwd === cwd && cached.until > Date.now()) return cached.result;
+    const result = this.readPermissions(device, stream, cwd);
+    this.profiles.set(stream, { cwd, result, until: Date.now() + 30000 });
+    try { return await result; }
+    catch (error) {
+      if (this.profiles.get(stream)?.result === result) this.profiles.delete(stream);
+      throw error;
+    }
+  }
+  private async readPermissions(device: string, stream: AppStream, cwd: string) {
+    try {
+      const profiles = await this.optional<{ data: { id: string; allowed: boolean }[] }>(
+        device, 'permissionProfile/list', cwd ? { cwd } : {}, 6000, stream);
+      return codexPermissions(profiles.data ?? []);
+    } catch (error) {
+      // Older app-servers support sandbox modes but predate named profiles.
+      if (this.unsupported.get(device)?.has('permissionProfile/list')) return codexPermissions();
+      throw error;
+    }
+  }
   async deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
     const stream = await this.stream(device);
     // Management does not depend on model discovery. A failed catalog
     // request is evicted by listModels so a retry can recover immediately.
     const models = await this.listModels(stream, refresh).catch(() => []);
     const fallback = models.find(m => m.isDefault);
-    return { actions: ['archive', 'delete', 'fork', 'rename'], models,
+    return { permissions: codexPermissions(), actions: ['archive', 'delete', 'fork', 'rename'], models,
       ...(!models.length && { note: '暂时未获取到 Codex 模型' }), ...(fallback && { defaults: { model: fallback.id, effort: fallback.defaultEffort } }), workspace: true, dispatch: true };
   }
   async projectFolders(device: string, requested?: string) {
@@ -719,6 +744,7 @@ export class CodexClient {
     const result = await stream.rpc('thread/start', {
       cwd, ...(options?.model ? { model: options.model } : {}),
       ...this.threadConfig(options?.mcpServers),
+      ...codexAccess(options?.permission, 'thread'),
       ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
@@ -728,9 +754,9 @@ export class CodexClient {
     this.startedSettings.set(this.threadKey(device, result.thread.id), { model: result.model || result.thread.model, effort: result.reasoningEffort ?? undefined, permission: codexPermission(result.approvalPolicy, result.sandbox) });
     return codexSession(result.thread);
   }
-  private resume(stream: AppStream, threadId: string) {
+  private resume(stream: AppStream, threadId: string, permission?: string) {
     const servers = this.dispatchConfigs.get(threadId);
-    return stream.rpc('thread/resume', { threadId, excludeTurns: true, ...this.threadConfig(servers) });
+    return stream.rpc('thread/resume', { threadId, excludeTurns: true, ...this.threadConfig(servers), ...codexAccess(permission, 'thread') });
   }
   async send(device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
     const stream = await this.stream(device);
@@ -739,7 +765,7 @@ export class CodexClient {
     if (!subscriptions) return write();
     return subscriptions.send(stream, threadId, async () => {
       try {
-        const settings = await this.resume(stream, threadId);
+        const settings = await this.resume(stream, threadId, options?.permission);
         if (settings.model) {
           this.threadModels.set(this.threadKey(device, threadId), settings.model);
           this.settingsWatchers.get(this.threadKey(device, threadId))?.({ model: settings.model, effort: settings.reasoningEffort });
@@ -764,8 +790,7 @@ export class CodexClient {
     const extra: any = {};
     if (options?.model) extra.model = options.model;
     if (options?.effort) extra.effort = options.effort;
-    if (options?.permission === codexFullAccess) { extra.approvalPolicy = 'never'; extra.sandboxPolicy = { type: 'dangerFullAccess' }; }
-    else if (options?.permission) extra.approvalPolicy = options.permission;
+    Object.assign(extra, codexAccess(options?.permission, 'turn'));
     if (options?.plan != null || options?.mode) {
       const models = await this.listModels(stream), model = options.model || this.threadModels.get(this.threadKey(device, threadId)) || models.find(m => m.isDefault)?.id || models[0]?.id;
       if (!model) throw new Error('无法确定计划模式使用的模型');
@@ -924,7 +949,7 @@ export class CodexClient {
     if (this.subscriptions) {
       // Keep discovery off the history and first-send path. The DSH controls
       // and skill catalog request the full snapshot on demand.
-      return { ...this.attachmentCapabilities, skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
+      return { ...this.attachmentCapabilities, permissions: codexPermissions(), skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
         plan: false, goal: false, workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
     return this.controls(device, session, cwd);
@@ -932,7 +957,7 @@ export class CodexClient {
   async controls(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
     const stream = await this.stream(device);
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), this.listModels(stream), stream.rpc('thread/goal/get', { threadId: session })]);
-    return { goalControl: goal.status === 'fulfilled', permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], ...this.attachmentCapabilities, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
+    return { goalControl: goal.status === 'fulfilled', permissions: codexPermissions(), ...this.attachmentCapabilities, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? models.value : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
@@ -1233,14 +1258,14 @@ export class CodexClient {
           // thread/start already subscribes this connection. Before the first
           // turn there is no persisted rollout for thread/resume to load.
           const fresh = this.freshThreads.get(key) === stream, started = this.startedSettings.get(key);
-          if (fresh && started?.model) onFrame({ session_id: session, agent_id: 'main', type: 'model', model: started.model, ...(started.effort ? { effort: started.effort } : {}), ...(started.permission ? { permission: started.permission } : {}) });
+          if (fresh && (started?.model || started?.permission)) onFrame({ session_id: session, agent_id: 'main', type: 'model', model: started.model, ...(started.effort ? { effort: started.effort } : {}), ...(started.permission ? { permission: started.permission } : {}) });
           // A thread another Codex window is writing (VS Code, the ChatGPT app) refuses
           // thread/resume, but its history still reads; show it read-only and leave the
           // host's backoff alone, so one busy thread does not delay every other one.
           if (!fresh && !this.subscriptions) {
             const resumed = await this.resume(stream, session)
               .catch(error => { if (error instanceof Error && codexActiveWriter.test(error.message)) { readOnly = true; return {}; } throw error; });
-            if (typeof resumed.model === 'string') onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model, ...(typeof resumed.reasoningEffort === 'string' ? { effort: resumed.reasoningEffort } : {}), ...(codexPermission(resumed.approvalPolicy, resumed.sandbox) ? { permission: codexPermission(resumed.approvalPolicy, resumed.sandbox) } : {}) });
+            if (typeof resumed.model === 'string' || resumed.approvalPolicy) onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model, ...(typeof resumed.reasoningEffort === 'string' ? { effort: resumed.reasoningEffort } : {}), ...(codexPermission(resumed.approvalPolicy, resumed.sandbox) ? { permission: codexPermission(resumed.approvalPolicy, resumed.sandbox) } : {}) });
             if (resumed.model || resumed.thread?.model) this.threadModels.set(key, resumed.model || resumed.thread.model);
           }
           // Recent turns can contain large image/tool payloads. Keep bootstrap
@@ -1260,6 +1285,8 @@ export class CodexClient {
           if (stopped || stream.isClosed) { unsubscribe(); unclose?.(); return; }
           if (!fresh && this.subscriptions) this.rememberHistoryMode(key, metadata);
           const settings = metadata?.threadSettings ?? metadata;
+          const permission = codexPermission(settings?.approvalPolicy, settings?.sandboxPolicy ?? settings?.sandbox);
+          if (permission) reportSettings({ permission });
           const latest = page.data.find((turn: any) => typeof turn.model === 'string' && turn.model);
           const model = settings?.model || latest?.model || this.threadModels.get(key);
           if (typeof model === 'string' && model) {

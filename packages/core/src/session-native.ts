@@ -29,8 +29,8 @@ function label(input: any[]) {
     .split('<agent_connect_media>')[0]
     .trim();
 }
-export function kimiProfile(api: any) {
-  const op = api.paths?.['/api/v1/sessions/{session_id}/profile']?.post;
+export function kimiProfile(api: any, path = '/api/v1/sessions/{session_id}/profile') {
+  const op = api.paths?.[path]?.post;
   const resolve = (schema: any) =>
     schema?.$ref ? api.components?.schemas?.[schema.$ref.split('/').pop()] : schema;
   const body = resolve(op?.requestBody?.content?.['application/json']?.schema);
@@ -69,6 +69,7 @@ export function kimiActions(api: any) {
 }
 export function profileChange(options: SendOptions) {
   return {
+    ...(options.permission && { permission_mode: options.permission }),
     ...(options.plan != null && { plan_mode: options.plan }),
     ...(options.swarm != null && { swarm_mode: options.swarm }),
     ...(options.tower != null && { tower_mode: options.tower }),

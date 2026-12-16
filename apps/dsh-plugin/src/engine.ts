@@ -2,6 +2,7 @@ import {
   aiTool,
   cachedOptions,
   deviceModels,
+  permissionsFor,
   clients,
   command,
   dshPending,
@@ -49,6 +50,8 @@ function features(key: string) {
       reconnecting: device.status !== 'online' || !entry?.loaded || entry.status !== '已连接',
     }),
     readOnly: caps?.readOnly,
+    permissions: caps?.permissions ?? cached?.permissions,
+    permission: entry?.conversation.permission,
     nativeWriter: row.provider==='kimi' || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
     nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
     rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && entry.client.revert && !caps?.readOnly &&
@@ -162,19 +165,12 @@ async function studio(p: any): Promise<any> {
     const d = hub.device(p.deviceId);
     if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
     if (p.modelsOnly === true) return { models: await deviceModels(d.id) };
-    const options = await command('deviceOptions', { id: d.id });
-    return {
-      ...options,
-      permissions:
-        options.permissions ||
-        (['codex', 'codex-local'].includes(d.provider)
-          ? [
-              { id: 'untrusted', name: '始终询问' },
-              { id: 'on-request', name: '必要时询问' },
-              { id: 'never', name: '不询问' },
-            ]
-          : []),
-    };
+    return command('deviceOptions', { id: d.id });
+  }
+  if (action === 'permissionOptions') {
+    if (typeof p.cwd !== 'string' || p.cwd.length > 4096 || (p.cwd && !p.cwd.startsWith('/')))
+      throw Error('请选择项目目录');
+    return permissionsFor(p.deviceId, p.cwd);
   }
   const row = hub.session(key),
     device = hub.device(row.deviceId);
@@ -316,6 +312,7 @@ async function studio(p: any): Promise<any> {
     const caps = await pool.controls(entry);
     return {
       ...caps,
+      ...(entry.client.workspacePermissions && { permissions: await permissionsFor(device.id, row.cwd) }),
       turnNumbers:entry.conversation.turns.map(t=>t.turn_number).filter(Number.isSafeInteger).reverse(),
       latest:entry.conversation.turns.at(-1)?.turn_id,
       proposal:entry.conversation.turns.at(-1)?.items.find(i=>i.type==='plan' && i.status==='ended' && i.text)?.item_id,
@@ -436,7 +433,7 @@ async function dispatch(method: string, params: any) {
         (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
     if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
-      params.options.goal || params.options.skillName || params.options.permission || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
+      params.options.goal || params.options.skillName || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
       await pool.controls(entry);
     if (method === 'send' && params.options && !params.options.skillName) {
       const name = /^\/([\w.:-]+)(?:\s|$)/.exec(params.text || '')?.[1];
@@ -562,8 +559,9 @@ async function dispatch(method: string, params: any) {
       return null;
     }
     const entry = open(key);
+    // A cached transcript cannot attest to the active sandbox on a new connection.
     if (cached?.conversation && !entry.loaded && !entry.conversation.turns.length)
-      pool.hydrate(key, { ...cached, capabilities: entry.capabilities });
+      pool.hydrate(key, { conversation: { ...cached.conversation, permission: entry.conversation.permission }, capabilities: entry.capabilities });
     function readPool() {
       const entry = pool.get(key);
       status = entry?.status || '会话已断开';

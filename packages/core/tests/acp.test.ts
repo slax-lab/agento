@@ -4,7 +4,7 @@ import { ACPClient } from '../src/acp';
 import { StdioRPC, type ProcessTransport } from '../src/stdio';
 import { ConversationPool } from '../src/conversation-pool';
 
-function fixture(t: TestContext, fullAccess?: () => boolean, fork = false) {
+function fixture(t: TestContext, fullAccess?: () => boolean, fork = false, kimi = false) {
   const calls: any[] = [];
   let transport: ProcessTransport, serial = 0;
   const update = (sessionId: string, update: object) =>
@@ -14,16 +14,18 @@ function fixture(t: TestContext, fullAccess?: () => boolean, fork = false) {
   });
   const config = (currentValue = 'user-default') => ({configOptions:[
     {id:'model', currentValue, options:[{value:'user-default'}, {value:'other'}]},
-    {id:'mode', currentValue:'standard', options:[{value:'standard'}]},
+    kimi ? {id:'mode', currentValue:'default', options:[{value:'default'},{value:'auto'}]}
+      : {id:'mode', currentValue:'standard', options:[{value:'standard'}]},
   ]});
-  const client = new ACPClient('Agent', async () => true, async () => {
+  const client = new ACPClient(kimi ? 'Kimi Code' : 'Agent', async () => true, async () => {
     transport = {
       close() {},
       async write({method, params, id, ...rest}) {
         calls.push({method, params, id, ...rest});
         if (!method || id == null || method === 'session/prompt') return;
         let result: any;
-        if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{
+        if (method === 'initialize') result = {protocolVersion:1,
+          ...(kimi && {agentInfo:{name:'Kimi Code CLI', version:'2.9.0'}}), agentCapabilities:{
           loadSession:true, promptCapabilities:{image:true}, sessionCapabilities:{list:{}, close:{}, ...(fork && { fork:{} })} }};
         if (method === 'session/list') result = {sessions:[{sessionId:'s', cwd:'/repo', title:'existing'}], nextCursor:params.cursor ? null : 'next'};
         if (method === 'session/fork') result = {sessionId:'copy', ...config()};
@@ -152,4 +154,22 @@ test('ACP branches only when advertised and replays the child without loading th
   await other.client.sessions('localhost');
   await assert.rejects(other.client.sessionAction('localhost', 's', 'fork'), /未提供/);
   assert.equal(other.by('session/fork').length, 0);
+});
+
+test('Kimi ACP validates the session modes and a manual selection stops automatic approvals', async t => {
+  const f = fixture(t, () => true, false, true);
+  assert.deepEqual((await f.client.deviceOptions()).permissions?.map(p => p.id), ['default','yolo','auto','plan']);
+  assert.equal(f.by('session/new').length, 0);
+  const row = await f.client.createSession('localhost', '/repo');
+  const entry = await f.open(row.id);
+  assert.deepEqual(entry.capabilities.permissions?.map(p => p.id), ['default','auto']);
+  await assert.rejects(f.client.send('localhost', row.id, 'test', 'invalid', { permission: 'plan' }), /权限/);
+  await assert.rejects(f.client.send('localhost', row.id, 'test', 'ignored', { permission: 'auto' }), /未应用/);
+  assert.equal(f.by('session/prompt').length, 0);
+  await f.client.send('localhost', row.id, 'hello', 'm', { permission: 'default' });
+  f.input({id:99,method:'session/request_permission',params:{sessionId:row.id,toolCall:{title:'run'},options:[
+    {kind:'allow_once',optionId:'once'}, {kind:'reject_once',optionId:'deny'},
+  ]}});
+  assert.equal(entry.conversation.permission, 'default');
+  assert.equal(entry.conversation.interactions.length, 1);
 });

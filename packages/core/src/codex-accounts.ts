@@ -212,6 +212,7 @@ export class CodexAccounts {
   sessionAction = this.route(c => c.sessionAction);
   createSession = this.route(c => c.createSession);
   createWorkspace = this.route(c => c.createWorkspace);
+  workspacePermissions = this.route(c => c.workspacePermissions);
   deviceOptions = this.route(c => c.deviceOptions);
   send = this.route(c => c.send);
   steer = this.route(c => c.steer);

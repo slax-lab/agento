@@ -2,7 +2,8 @@ import { extend, recoverModelSeat } from './service-extension.mjs';
 import { ReconnectDock } from './reconnect.jsx';
 import { reconnectReason } from './reconnect.mjs';
 import { registerNewConversation } from './draft-client.mjs';
-import { AgentAccess, AgentChoice } from './new-conversation.jsx';
+import { AgentAccess } from './agent-access.jsx';
+import { AgentChoice } from './new-conversation.jsx';
 import { rpc } from './requests.jsx';
 import { guideRules } from './workspace-access.mjs';
 import { registerVisuals } from './visualize.jsx';
@@ -193,6 +194,7 @@ export function apply(ctx) {
       selection = store(undefined),
       link = store(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true)),
       questions = store(null),
+      access = store(null),
       rewind = store(false);
     const life = new AbortController();
     const guide = document.createElement('style');
@@ -296,6 +298,8 @@ export function apply(ctx) {
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
           entry.workspace = f.workspace;
+          if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
+            access.set(f.access ?? null);
           const canRewind = !!f.rollback && typeof binding.session.resync === 'function';
           if (rewind.getSnapshot() !== canRewind) rewind.set(canRewind);
           restrictGuide(f.workspace || {});
@@ -306,6 +310,7 @@ export function apply(ctx) {
           if (life.signal.aborted) return;
           // A failed catalog request tells us nothing about a live chat socket.
           entry.workspace = undefined;
+          if (access.getSnapshot()) access.set({ ...access.getSnapshot(), disabled: true });
           if (rewind.getSnapshot()) rewind.set(false);
           restrictGuide({});
           catalog.set({ value: catalog.getSnapshot().value, status: 'error', error: e.message });
@@ -338,17 +343,41 @@ export function apply(ctx) {
       selection,
       () => false,
     );
+    let unblock;
     const entry = {
       binding,
       linkRevision: 0,
       link,
       questions,
+      access,
+      async selectPermission(permission) {
+        if (life.signal.aborted) return;
+        const blocks = ctx.conversation.blocks;
+        const block = { reason: '正在切换权限' };
+        const store = blocks?.storeFor(id);
+        if (store && !store.getSnapshot()) {
+          blocks.set(id, block);
+          unblock = () => { if (store.getSnapshot() === block) blocks.set(id, undefined); };
+        }
+        try {
+          await rpc('tools', { action: 'permission', sessionId: id, permission }, life.signal);
+          await refresh();
+        } catch (error) {
+          if (!life.signal.aborted) ctx.conversation.input.for(binding.ctx).notify('error', error.message);
+        } finally {
+          unblock?.();
+          unblock = undefined;
+        }
+      },
       rewind,
       directory,
       refresh,
       release() {
         if (life.signal.aborted) return;
+        unblock?.();
+        unblock = undefined;
         life.abort();
+        access.set(null);
         if (rewind.getSnapshot()) rewind.set(false);
         guide.remove();
         clear();
@@ -367,10 +396,14 @@ export function apply(ctx) {
       return {};
     },
   });
-  const draftOf = registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />, id => {
-    const binding = ctx.sessions.binding(id);
-    return binding ? attach(binding).directory : undefined;
-  });
+  const draftOf = registerNewConversation(
+    ctx, extend, rpc, AgentChoice,
+    (draft, binding) => <AgentAccess key={binding?.sessionId || 'new'} draft={draft} chat={binding && attach(binding)} />,
+    id => {
+      const binding = ctx.sessions.binding(id);
+      return binding ? attach(binding).directory : undefined;
+    },
+  );
   recoverModelSeat(ctx.slots, React.createElement);
   if (ctx.sidebarRight.openTabFromTarget) extend(ctx, ctx.sidebarRight, 'openTabFromTarget',
     original => (kind, target) => {

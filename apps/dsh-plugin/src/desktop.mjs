@@ -127,6 +127,12 @@ export function describe(source, id, f) {
   }
   return {
     selected,
+    ...(f.permissions?.length && { access: {
+      provider: f.provider, deviceId: row?.deviceId, cwd: row?.cwd,
+      permissions: f.permissions,
+      permission: source.controls?.get(id)?.permission ?? f.permission,
+      disabled: !f.online || !!f.readOnly || !!f.reconnecting,
+    } }),
     ...(origin && { origin }),
     ...(f.reconnecting !== undefined && { reconnecting: f.reconnecting }),
     ...(f.rollback && { rollback: true }),

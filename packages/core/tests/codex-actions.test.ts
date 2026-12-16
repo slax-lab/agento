@@ -537,3 +537,51 @@ test('Codex shares all model pages across warmup, new sessions and capability di
   assert.equal(options.defaults?.model, 'b');
   assert.deepEqual(f.calls.map(c => c.method), ['model/list', 'model/list']);
 });
+
+test('Codex filters project access without claiming a conversation, and caches only the same project', async t => {
+  const f = local({
+    'permissionProfile/list': ({ cwd }) => ({ data: [
+      { id: ':read-only', allowed: true }, { id: ':workspace', allowed: cwd === '/work' },
+      { id: ':danger-full-access', allowed: false }, { id: 'other', allowed: true },
+    ] }),
+  });
+  t.after(() => f.client.suspend());
+  const read = (cwd: string) => f.client.workspacePermissions('localhost', cwd).then(rows => rows.map(p => p.id));
+  const [a, b] = await Promise.all([read('/work'), read('/work')]);
+  assert.deepEqual(a, ['read-only', 'workspace-write']);
+  assert.deepEqual(b, a);
+  assert.deepEqual(await read('/limited'), ['read-only']);
+  assert.deepEqual(f.calls.map(c => c.method), ['permissionProfile/list', 'permissionProfile/list']);
+});
+
+test('new and resumed Codex conversations set both sandbox and approval before prompting', async t => {
+  const f = local({
+    'thread/start': () => ({ thread: { id: 'fresh' }, approvalPolicy: 'never', sandbox: { type: 'readOnly' } }),
+    'thread/resume': () => ({}),
+    'turn/start': () => ({ turn: { id: 't' } }),
+    'thread/unsubscribe': () => ({}),
+  });
+  f.client.useOnDemandThreads();
+  t.after(() => f.client.suspend());
+  const modes = await f.client.workspacePermissions('localhost', '/repo');
+  assert.deepEqual(modes.map(p => p.id), ['read-only', 'workspace-write', 'full-access']);
+  await f.client.createSession('localhost', '/repo', { permission: 'read-only' });
+  const first = f.calls.find(c => c.method === 'thread/start')!.params;
+  assert.deepEqual([first.sandbox, first.approvalPolicy], ['read-only', 'never']);
+  await f.client.send('localhost', 'fresh', 'first', 'm0', { permission: 'read-only' });
+  assert.equal(f.calls.at(-1)?.params.sandboxPolicy.type, 'readOnly');
+  for (const [permission, sandbox, type, approval] of [
+    ['full-access', 'danger-full-access', 'dangerFullAccess', 'never'],
+    ['workspace-write', 'workspace-write', 'workspaceWrite', 'on-request'],
+    ['read-only', 'read-only', 'readOnly', 'never'],
+  ]) {
+    await f.client.send('localhost', permission, 'hello', permission, { permission });
+    const [resume, turn] = f.calls.slice(-2);
+    assert.equal(resume.method, 'thread/resume');
+    assert.deepEqual([resume.params.sandbox, resume.params.approvalPolicy], [sandbox, approval]);
+    assert.equal(turn.method, 'turn/start');
+    assert.deepEqual([turn.params.sandboxPolicy.type, turn.params.approvalPolicy], [type, approval]);
+    if (permission !== 'full-access') assert.equal(turn.params.sandboxPolicy.networkAccess, false);
+  }
+  await assert.rejects(f.client.createSession('localhost', '/repo', { permission: 'auto' }), /权限/);
+});

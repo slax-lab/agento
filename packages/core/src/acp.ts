@@ -11,8 +11,16 @@ type Approval = { id: number | string; allow?: string; deny?: string };
 type State = {
   row: Session; turns: Turn[]; listeners: Set<Watch>; requests: Map<string, Approval>;
   config: Config[]; ready: boolean; reconnect?: boolean; loading?: Promise<void>; busy: boolean; active?: Turn;
-  cancelling?: boolean; initialModel?: string; capabilities: AgentCapabilities; closing?: ReturnType<typeof setTimeout>;
+  explicitMode?: boolean; cancelling?: boolean; initialModel?: string; capabilities: AgentCapabilities; closing?: ReturnType<typeof setTimeout>;
 };
+// Kimi ACP 2.9 exposes approval and planning as mutually exclusive modes.
+// Do not treat arbitrary ACP agent/persona names as permissions.
+const kimiModes = [
+  { id: 'default', name: '始终询问', detail: '按操作请求审批' },
+  { id: 'yolo', name: '必要时询问', detail: '常规操作自动执行，高风险操作需要确认' },
+  { id: 'auto', name: '完全自动', detail: '自动执行操作，包括敏感操作，保留明确的拒绝规则' },
+  { id: 'plan', name: '只读规划', detail: '只生成计划，不执行工具' },
+];
 const now = () => new Date().toISOString();
 const selected = (config: Config[], name: string) => config.find(c => c.id === name || c.category === name);
 function choices(config?: Config): ModelOption[] {
@@ -42,6 +50,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
   private states = new Map<string, State>();
   private servers = new Map<string, MCPServer[]>();
   private models: ModelOption[] = [];
+  private kimiPermissions?: typeof kimiModes;
   constructor(private name: string, private available: () => Promise<boolean>,
     private spawn: () => Promise<StdioRPC>, private uuid: () => string,
     private fullAccess: () => boolean = () => false,
@@ -80,6 +89,10 @@ export class ACPClient implements ChatAgent, HubAdapter {
         if (init.protocolVersion !== 1 || !init.agentCapabilities?.loadSession)
           throw Error(this.name + ' 不支持 ACP 历史读取，请升级本机 CLI');
         this.caps = init.agentCapabilities;
+        // initialize has no mode catalog. Use only the known CLI protocol
+        // for drafts, then verify against the new session before prompting.
+        this.kimiPermissions = this.name === 'Kimi Code' && init.agentInfo?.name === 'Kimi Code CLI'
+          && /^2\.(9|[1-9]\d+)\./.test(init.agentInfo.version) ? kimiModes : undefined;
         // Only reattach open views. A list refresh never loads another conversation.
         for (const s of this.states.values()) {
           if (!s.reconnect) continue;
@@ -115,7 +128,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
       const known = new Map(this.models.map(m => [m.id, m]));
       this.models = configured.map(m => ({ ...known.get(m.id), ...m }));
     }
-    return { models: this.models, actions: this.caps.sessionCapabilities?.fork ? ['fork'] : [],
+    return { models: this.models, permissions: this.kimiPermissions, actions: this.caps.sessionCapabilities?.fork ? ['fork'] : [],
       workspace: true, dispatch: !!this.caps.mcpCapabilities?.http };
   }
   async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
@@ -160,10 +173,15 @@ export class ACPClient implements ChatAgent, HubAdapter {
       return { ...m, ...(group && { group }), ...(efforts.length && { efforts, defaultEffort: thinking?.currentValue }) };
     });
     if (models.length) this.models = models;
-    s.capabilities = { ...noCapabilities(), models, modes: choices(mode),
+    const modes = choices(mode);
+    const permissions = this.kimiPermissions?.filter(p => modes.some(m => m.id === p.id));
+    s.capabilities = { ...noCapabilities(), models, permissions, modes: permissions?.length ? [] : modes,
       images: !!this.caps?.promptCapabilities?.image, files: true };
     this.emit(s, { type: 'capabilities', capabilities: s.capabilities });
-    if (model) this.emit(s, { type: 'model', model: model.currentValue, effort: thinking?.currentValue });
+    if (model || permissions?.length) this.emit(s, {
+      type: 'model', model: model?.currentValue, effort: thinking?.currentValue,
+      ...(permissions?.length && (s.explicitMode || !this.fullAccess()) && { permission: mode?.currentValue }),
+    });
   }
   async createSession(_device: string, cwd: string, options?: CreateOptions): Promise<Session> {
     const rpc = await this.connect();
@@ -244,7 +262,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
         return rpc.respond(message.id, { outcome: { outcome: 'cancelled' } });
       // Grant only this tool use. Never persist an allow_always rule in the
       // user's CLI, or confirm an interaction that isn't a permission request.
-      if (typeof allow === 'string' && allow && this.fullAccess())
+      if (typeof allow === 'string' && allow && !s.explicitMode && this.fullAccess())
         return rpc.respond(message.id, { outcome: { outcome: 'selected', optionId: allow } });
       const key = this.uuid(), tool = params.toolCall;
       s.requests.set(key, { id: message.id, allow, deny });
@@ -326,12 +344,19 @@ export class ACPClient implements ChatAgent, HubAdapter {
     s.busy = true;
     try {
       const model = options?.model || s.initialModel;
-      for (const [name, value] of [['model', model], ['mode', options?.mode], ['thinking', options?.effort]]) {
+      if (options?.permission && !s.capabilities.permissions?.some(p => p.id === options.permission))
+        throw Error('当前会话不支持所选权限');
+      for (const [name, value] of [['model', model], ['thinking', options?.effort], ['mode', options?.permission ?? options?.mode]]) {
         if (!value || !name) continue;
         const option = selected(s.config, name) || (name === 'thinking' && (selected(s.config, 'thought_level') || selected(s.config, 'reasoning_effort')));
         if (!option || !choices(option).some(c => c.id === value)) throw Error('当前会话不支持所选模型或模式');
         if (option.currentValue !== value) this.configure(s, await rpc.rpc('session/set_config_option',
           { sessionId: id, configId: option.id, value }));
+        if (name === 'mode' && options?.permission) {
+          if (selected(s.config, 'mode')?.currentValue !== value) throw Error('未应用所选权限，消息尚未发送');
+          s.explicitMode = true;
+          this.emit(s, { type: 'model', permission: value });
+        }
       }
       s.initialModel = undefined;
       const body = text + textAttachments(options);

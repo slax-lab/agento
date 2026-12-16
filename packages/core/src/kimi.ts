@@ -39,10 +39,10 @@ export function kimiModels(items: any[]): ModelOption[] {
 }
 /** Kimi Code's own wording for its permission modes. */
 const kimiPermissionDetail: Record<string, string> = { manual: '仅自动读取，其余操作逐一向你确认', yolo: '自动完成常规修改和命令；高危操作、提问和计划仍会问你', auto: '所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅' };
-function kimiPermissions(api:any) {
+function kimiPermissions(api: any): { id: string; name: string; detail?: string }[] {
   const body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
   const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-  return (prompt?.permission_mode?.enum || []).map((id:string) => ({ id, name:({ manual:'始终询问', yolo:'必要时询问', auto:'完全自动' } as Record<string,string>)[id] || id, detail:kimiPermissionDetail[id] }));
+  return (kimiProfile(api).permission_mode?.enum ?? prompt?.permission_mode?.enum ?? []).map((id:string) => ({ id, name:({ manual:'始终询问', yolo:'必要时询问', auto:'完全自动' } as Record<string,string>)[id] || id, detail:kimiPermissionDetail[id] }));
 }
 export class ApiError extends Error { constructor(public status: number, public code: number, message: string) { super(message); } }
 const AUTH = 'https://auth.kimi.com';
@@ -439,9 +439,13 @@ export class KimiClient {
     await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
-  createSession(device: string, cwd: string, options?: { model?: string }) {
+  async createSession(device: string, cwd: string, options?: { model?: string; permission?: string }) {
+    const config: { model?: string; permission_mode?: string } = {};
+    if (options?.model) config.model = options.model;
+    if (options?.permission && kimiProfile(await this.schema(device), '/api/v1/sessions')
+      .permission_mode?.enum?.includes(options.permission)) config.permission_mode = options.permission;
     return this.request<Session>(this.path(device, '/api/v1/sessions'), {
-      metadata: { cwd }, ...(options?.model && { agent_config: { model: options.model } }),
+      metadata: { cwd }, ...(Object.keys(config).length && { agent_config: config }),
     });
   }
   private async promptContent(device: string, text: string, options?: SendOptions) {
@@ -469,17 +473,27 @@ export class KimiClient {
   }
   async send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
     const content = await this.promptContent(device, text, options);
-    const config = profileChange(options || {});
-    let configured = false;
+    let config = profileChange(options || {});
     if (Object.keys(config).length) {
       const api = await this.schema(device);
-      // KAP 2.9 accepts legacy prompt keys but silently ignores plan and goal.
-      if (Object.keys(kimiProfile(api)).length) {
-        await this.native(device, session, '', { op: 'configure', options });
-        configured = true;
-      } else if (options?.swarm != null || options?.tower != null || /^2\.(9|\d{2,})\./.test(api.info?.version || '')) throw Error('当前 Kimi 版本未提供所选模式');
+      const profile = kimiProfile(api);
+      if (options?.permission && !kimiPermissions(api).some(p => p.id === options.permission))
+        throw Error('当前 Kimi 版本未提供所选权限');
+      // KAP 2.9 moved these settings to the session profile. Older hosts
+      // may only accept permission_mode on the individual prompt.
+      if (Object.keys(profile).length) {
+        const permission = profile.permission_mode ? options?.permission : undefined;
+        const update = { ...options, permission };
+        if (Object.keys(profileChange(update)).length) {
+          const agent = await this.native(device, session, '', { op: 'configure', options: update });
+          if (permission && agent?.permission_mode && agent.permission_mode !== permission)
+            throw Error('Kimi 未应用所选权限，消息尚未发送');
+        }
+        config = !permission && options?.permission ? { permission_mode: options.permission } : {};
+      } else if (options?.swarm != null || options?.tower != null ||
+        ((options?.plan != null || options?.goal) && /^2\.(9|\d{2,})\./.test(api.info?.version || ''))) throw Error('当前 Kimi 版本未提供所选模式');
     }
-    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(!configured && config), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...config, ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}) });
   }
   async quota(device: string) {
     return readAccountQuota(this.request(this.path(device, '/api/v1/oauth/usage')).then(kimiQuota),

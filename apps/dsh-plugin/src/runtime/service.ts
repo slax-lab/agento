@@ -404,6 +404,14 @@ async function deviceOptions(id: string, refresh = false) {
   return request;
 }
 
+export async function permissionsFor(id: string, cwd: string) {
+  const d = hub.device(id);
+  if (d.access !== 'ready' || d.status !== 'online') throw Error('设备尚未连接');
+  const client = clients[d.provider];
+  if (client.workspacePermissions) return client.workspacePermissions(d.remoteId, cwd);
+  return (await deviceOptions(id)).permissions ?? [];
+}
+
 export async function deviceModels(id: string) {
   const device = hub.device(id);
   if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备尚未连接');
@@ -480,7 +488,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
       const model = firstSend?.model ?? (a.model == null ? undefined : required(a.model, 'model', 200));
       const effort = firstSend?.effort ?? (a.effort == null ? undefined : required(a.effort, 'effort', 100));
       if (effort && !model) throw Error('推理强度需要对应的模型');
-      const input = { deviceId, cwd, prompt, model, effort };
+      const input = { deviceId, cwd, prompt, model, effort, permission: firstSend?.permission };
       let deduplicator = tasks.get(source); if (!deduplicator) { deduplicator = new TaskDeduplicator(); tasks.set(source, deduplicator); }
       return deduplicator.run(requestKey, input, async () => {
         const previous = dispatchJournal.previous(source, requestKey, input);
@@ -490,10 +498,10 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         }
         const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('Device is not ready');
         if (model) validateModel(await deviceModels(deviceId), model, effort);
-        const record = { id: base.uuid(), requestKey, source, model, effort, deviceId, deviceName: d.name, provider: d.provider, cwd, prompt, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
+        const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
-          const row = await createConversation({deviceId,cwd,model,dispatch});
+          const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
@@ -537,6 +545,11 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
 async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
       const options: CreateOptions = p.model ? { model: required(p.model, 'model', 200) } : {};
+      if (p.permission) {
+        const permissions = await permissionsFor(d.id, p.cwd);
+        if (!permissions.some(item => item.id === p.permission)) throw Error('当前 Agent 不支持所选权限');
+        options.permission = p.permission;
+      }
       const dispatchScope = p.dispatch ? 'pending:' + base.uuid() : '';
       if (p.dispatch) {
         const supported = deviceOptionCache.get(d.id) || await deviceOptions(d.id);
@@ -731,7 +744,12 @@ async function command(method: string, p: any) {
       if (options.goal && !entry.capabilities.goal || options.plan != null && !entry.capabilities.plan ||
         options.swarm != null && !entry.capabilities.swarm || options.tower != null && !entry.capabilities.tower ||
         options.mode && !entry.capabilities.modes.some(m => m.id === options.mode) || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
-      if (options.permission && !entry.capabilities.permissions?.some(v => v.id === options.permission)) throw new Error('当前 Agent 不支持所选权限');
+      if (options.permission) {
+        const row = hub.session(p.key);
+        const permissions = entry.client.workspacePermissions || !entry.capabilities.permissions
+          ? await permissionsFor(row.deviceId, entry.cwd) : entry.capabilities.permissions;
+        if (!permissions.some(v => v.id === options.permission)) throw Error('当前 Agent 不支持所选权限');
+      }
       for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
       let text = p.text;
       textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);

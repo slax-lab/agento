@@ -1,5 +1,6 @@
 import { installRecovery } from './session-recovery.mjs';
 import { installSessionEndpoints } from './session-endpoints.mjs';
+import { SessionAccess } from './session-access.mjs';
 import { SessionMirror } from './session-mirror.mjs';
 import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
@@ -388,6 +389,7 @@ export class SessionSource {
       }
       if (this.recovering || this.reconnecting(id) || !this.rows.get(id)?.summary.agentAvailable)
         throw Error('设备正在重连，消息仍在队列中');
+      this.checkSteerPermission(id, item.request.agentOptions);
       queue.steering = item;
       try {
         const result = await this.deliver(id, { ...item.request, mode: 'steer' });
@@ -433,6 +435,7 @@ export class SessionSource {
     return sessionId(key).slice(prefix.length, prefix.length + 12);
   }
   async start() {
+    if (this.access && !this.ready) await this.access.ready;
     if (this.disposed) return Promise.reject(Error('插件已卸载'));
     if (this.ready) return this.ready;
     clearTimeout(this.retry);
@@ -565,6 +568,11 @@ export class SessionSource {
       const id = this.rowIds.get(row.id) ?? sessionId(row.id),
         old = this.rows.get(id);
       if (!old) this.rowIds.set(row.id, id);
+      if (!old || old.row.cwd !== row.cwd || old.row.deviceId !== row.deviceId) {
+        const permission = this.access?.restore(row);
+        if (permission) this.controls.set(id, { permission });
+        else this.controls.delete(id);
+      }
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       const previous = old?.summary;
       if (previous && previous.projections.values.title !== title)
@@ -866,6 +874,12 @@ export class SessionSource {
       done();
     }
   }
+  // turn/steer cannot replace a running turn's sandbox. Check both direct
+  // steering and a queued prompt promoted to the current turn.
+  checkSteerPermission(id, controls) {
+    if (controls?.permission && controls.permission !== this.threads.get(id)?.history?.conversation?.permission)
+      throw Error('新权限从下一轮生效，请排队发送或等待当前任务结束');
+  }
   async write(action, request) {
     const id = request.sessionId;
     if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
@@ -887,7 +901,11 @@ export class SessionSource {
     if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
     if (request.mode === 'steer' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
-    request = { ...request, submittedAt: Date.now(), ...(request.mode !== 'steer' && { agentOptions: this.controls.get(id) }) };
+    if (this.access?.failed) throw Error('无法读取已保存的会话权限，消息尚未发送，请重新加载插件');
+    const controls = this.controls.get(id);
+    if (request.mode === 'steer') this.checkSteerPermission(id, controls);
+    request = { ...request, submittedAt: Date.now(), permissionProject: row.cwd,
+      ...(request.mode !== 'steer' && { agentOptions: controls }) };
     if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length || this.threads.get(id)?.mirror?.rows.length)) {
       const mirror=this.threads.get(id)?.mirror;
       if (mirror?.canQueue(request)) {
@@ -905,7 +923,7 @@ export class SessionSource {
       // A direct steer can race with completion too. Only a definite rejection
       // can become a normal queued send. Preserve the same receipt and uploads.
       if (request.mode !== 'steer' || error.code !== 'turn-inactive' || !this.rows.has(id)) throw error;
-      this.enqueue(id, { ...request, mode: 'queue', agentOptions: this.controls.get(id) });
+      this.enqueue(id, { ...request, mode: 'queue', agentOptions: controls });
       this.touch(id, request.submittedAt);
       this.flushQueue(id);
       return { accepted: true };
@@ -921,6 +939,8 @@ export class SessionSource {
   async deliver(id, request) {
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('找不到该会话');
+    if (request.agentOptions?.permission && request.permissionProject !== row.cwd)
+      throw Error('项目目录已变化，请重新选择权限后发送');
     if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
     this.delivering.set(id, (this.delivering.get(id) || 0) + 1);
     const parts = request.content;
@@ -993,6 +1013,9 @@ export class SessionSource {
 
 export function apply(ctx) {
   const source = new SessionSource(ctx);
+  source.access = new SessionAccess(ctx.storage);
+  source.access.ready.then(() => { if (source.access.failed) ctx.logger.warn('无法载入会话权限设置'); });
+  ctx.effect(() => () => source.access.close());
   ctx.inject(['sessionStatus'], (c) => {
     c.provide('agentConnectReading', {
       native: c.sessionStatus,

@@ -113,6 +113,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         draft.revision++;
         const changed = next.deviceId !== value.deviceId;
         if (changed) draft.catalog = draft.entry = draft.device = undefined;
+        // Never carry an explicit grant over to a different device or project.
+        if ((changed || next.cwd !== value.cwd) && next.permission) next = { ...next, permission: undefined };
         value = next;
         if (changed) place(id, device);
         if (device) void draft.loadCatalog(device);
@@ -184,8 +186,11 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     ctx.slots.register({
       name: 'conversation.input.left',
       id: 'agent-connect.access',
-      inject: id => ({ draft: ctx.sessions.list.getSnapshot().byId[id]?.blank ? draftOf(id) : null }),
-    }, ({ draft }) => draft ? renderAccess(draft) : null),
+      inject: id => ({
+        draft: !imported(id) && ctx.sessions.list.getSnapshot().byId[id]?.blank ? draftOf(id) : null,
+        binding: imported(id) ? ctx.sessions.binding(id) : null,
+      }),
+    }, ({ draft, binding }) => draft || binding ? renderAccess(draft, binding) : null),
   );
 
   ctx.slots.inject('conversation.hero.options', () =>

@@ -62,6 +62,7 @@ export function draftTargets(source, previousId) {
 
 export async function dispatchDraft(ctx, source, input) {
   const { draftId, deviceId, cwd, requestKey, text, attachments = [] } = input;
+  if (source.access?.failed && input.permission) throw Error('无法保存会话权限，请重新加载插件');
   const agent = ctx.agents.get(draftId);
   if (!agent || draftId.startsWith('agent-connect-')) throw Error('请在 DSH 新对话页选择 Agent');
   if (
@@ -124,6 +125,13 @@ export async function dispatchDraft(ctx, source, input) {
   if (source.rows.get(id)?.row.deviceId !== deviceId)
     throw Error('尚未找到所选 Agent 创建的会话，请刷新远程会话列表');
   if (result.origin) source.recovery?.remember(id, result.origin);
+  if (input.permission) {
+    source.controls.set(id, { ...source.controls.get(id), permission: input.permission });
+    // The first prompt has already been accepted. Never replay it on a disk error.
+    await source.access?.save(source.rows.get(id).row, input.permission)
+      .catch(() => source.ctx.logger.warn('无法保存会话权限，重启后请重新选择'));
+    source.changed?.(id);
+  }
   if (input.model) source.selections.set(id, {
     model: input.model, ...(input.effort && { reasoningEffort: input.effort }),
   });

@@ -716,7 +716,9 @@ function Controls({ cap, run, sid, open, ctx }) {
     [arg, setArg] = useState('');
   const [servers, show] = useState(),
     [done, setDone] = useState('');
+  const permissionEdited = useRef(false);
   const change = (k, v) => {
+    if (k === 'permission') permissionEdited.current = true;
     set({ ...c, [k]: v });
     setDone('');
   };
@@ -788,7 +790,12 @@ function Controls({ cap, run, sid, open, ctx }) {
       <button
         className="ac-primary"
         onClick={async () => {
-          if (await run('controls', c)) setDone(cap.nativeActions?.includes('configure') ? '设置已保存，技能随下一条消息发送。' : '已保存，下次发送时生效。');
+          const updates = { ...c };
+          if (!permissionEdited.current) delete updates.permission;
+          if (await run('controls', updates)) {
+            permissionEdited.current = false;
+            setDone(cap.nativeActions?.includes('configure') ? '设置已保存，技能随下一条消息发送。' : '已保存，下次发送时生效。');
+          }
         }}
       >
         应用到对话

@@ -4,7 +4,7 @@ export type DispatchRecord = {
   id: string; requestKey: string; source: string; deviceId: string; deviceName: string; provider: string;
   cwd: string; prompt: string; reason: string; createdAt: number; updatedAt: number;
   status: 'submitting' | 'accepted' | 'running' | 'needs_attention' | 'completed' | 'failed' | 'stopped' | 'unknown';
-  model?: string; effort?: string; taskId?: string; finalTurnId?: string; error?: string; summary?: string;
+  permission?: string; model?: string; effort?: string; taskId?: string; finalTurnId?: string; error?: string; summary?: string;
 };
 
 // Persist before any remote write. An uncertain submission must never be replayed.
@@ -15,9 +15,9 @@ export class DispatchJournal {
     this.rows = rows.filter(r => r.id && r.requestKey).map(r => ['submitting', 'accepted', 'running', 'needs_attention'].includes(r.status) ? { ...r, status: 'unknown' } : r) as DispatchRecord[];
     this.changed(this.rows);
   }
-  previous(source: string, key: string, input: Pick<DispatchRecord, 'deviceId' | 'cwd' | 'prompt' | 'model' | 'effort'>) {
+  previous(source: string, key: string, input: Pick<DispatchRecord, 'deviceId' | 'cwd' | 'prompt' | 'model' | 'effort' | 'permission'>) {
     const row = this.rows.find(r => r.source === source && r.requestKey === key);
-    if (row && (row.deviceId !== input.deviceId || row.cwd !== input.cwd || row.prompt !== input.prompt || row.model !== input.model || row.effort !== input.effort)) throw new Error('requestKey has already been used for a different task');
+    if (row && (row.deviceId !== input.deviceId || row.cwd !== input.cwd || row.prompt !== input.prompt || row.model !== input.model || row.effort !== input.effort || row.permission !== input.permission)) throw new Error('requestKey has already been used for a different task');
     return row;
   }
   add(row: DispatchRecord) { this.rows.push(row); this.changed(this.rows); }

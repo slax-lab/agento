@@ -144,3 +144,45 @@ test('a restored destination can open /model before the hero component mounts', 
   assert.equal(snapshot.status, 'ready');
   assert.equal(snapshot.groups[1].name, 'slax-cc');
 });
+
+test('a draft keeps permissions on send failure, clears them on project switch and never grants them to another agent', async () => {
+  const f = fixture(async (method: string, body: any) => {
+    if (method === 'dispatch') {
+      assert.equal(body.permission, 'full-access');
+      throw Error('offline');
+    }
+    return { models, permissions: [{ id: 'full-access' }] };
+  });
+  f.draft.select({ deviceId: codex.id, cwd: '/a' }, codex);
+  f.draft.select({ ...f.draft.get(), permission: 'full-access' });
+  await assert.rejects(f.send(), /offline/);
+  assert.equal(f.draft.get().permission, 'full-access');
+  f.draft.select({ ...f.draft.get(), cwd: '/b' });
+  assert.equal(f.draft.get().permission, undefined);
+  f.draft.select({ ...f.draft.get(), permission: 'full-access' });
+  f.draft.select({ ...f.draft.get(), deviceId: kimi.id }, kimi);
+  assert.equal(f.draft.get().permission, undefined);
+});
+
+test('DSH persists only explicit access for the same device, project and thread across a restart', async () => {
+  const { SessionAccess } = await import('../src/session-access.mjs');
+  let global: Record<string, string> = {};
+  const storage = { backend: { get: () => ({ kv: { open: async () => ({
+    loadAll: async () => ({ global }), setGlobal: async (value: typeof global) => { global = value; }, close() {},
+  }) } }) } };
+  const row = { provider: 'codex', deviceId: 'mac-1', id: 'thread', cwd: '/private/project' };
+  const first = new SessionAccess(storage);
+  await first.save(row, 'full-access');
+  await first.save(row, 'read-only');
+  await first.close();
+  assert.deepEqual(Object.values(global), ['read-only']);
+  assert.equal(JSON.stringify(global).includes(row.cwd), false);
+  const second = new SessionAccess(storage);
+  await second.ready;
+  assert.equal(second.restore(row), 'read-only');
+  for (const change of [{ id: 'fork' }, { deviceId: 'mac-2' }, { cwd: '/elsewhere' }, { provider: 'kimi' }])
+    assert.equal(second.restore({ ...row, ...change }), undefined);
+  await second.save(row, undefined);
+  assert.equal(second.restore(row), undefined);
+  await second.close();
+});

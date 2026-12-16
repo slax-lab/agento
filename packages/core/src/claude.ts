@@ -27,7 +27,7 @@ export class ClaudeClient implements ChatAgent {
   private state(id: string) { const s = this.states.get(id); if (!s) throw new Error(this.name + ' 会话不存在，请刷新'); return s; }
   private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { children: new SDKSubagents(), session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: claudePermissions, images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
   async sessions(_device: string, cursor?: string) { const rows = await this.io.sessions(); for (const row of rows) this.add(row); const at = Number(cursor) || 0; return { items: rows.slice(at, at + 50), has_more: rows.length > at + 50, next_page_token: rows.length > at + 50 ? String(at + 50) : undefined }; }
-  async deviceOptions(): Promise<DeviceOptions> { return { actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, dispatch: true }; }
+  async deviceOptions(): Promise<DeviceOptions> { return { permissions: claudePermissions, actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, dispatch: true }; }
   async sessionAction(_device: string, id: string, action: SessionAction) {
     if (!this.io.manage || (action !== 'archive' && action !== 'delete')) throw new Error(this.name + ' 未提供此会话操作');
     const s = this.state(id);
