@@ -1,11 +1,13 @@
 /** Launch customisation for the local stream-protocol Agents. */
-export const acpAgentIDs = ['kimi-local', 'opencode'] as const;
+export const acpAgentIDs = ['kimi-local', 'opencode', 'hermes-local', 'qwen-local'] as const;
 export type LocalAgentID = 'codex-local' | 'claude' | typeof acpAgentIDs[number];
 export const localAgentIDs: LocalAgentID[] = ['codex-local', ...acpAgentIDs, 'claude'];
 
 // The app drives these flags itself; replacing them would break the connection.
 const reserved: Record<LocalAgentID, string[]> = {
   'kimi-local': ['acp', '--login', '--auto', '--yolo', '-y', '--prompt', '-p', '--session', '-S'],
+  'qwen-local': ['--acp', '--experimental-acp', '--yolo', '-y', '--approval-mode', '--prompt', '-p', '--resume', '--continue'],
+  'hermes-local': ['--yolo', '--resume', '--continue'],
   opencode: ['acp', '--port', '--hostname', '--mdns', '--cwd'],
   'codex-local': ['app-server', '--listen'],
   claude: ['--print', '-p', '--input-format', '--output-format', '--permission-prompt-tool', '--session-id', '--resume', '-r', '--continue', '-c', '--fork-session', '--include-partial-messages', '--verbose', '--mcp-config', '--append-system-prompt'],
@@ -57,5 +59,5 @@ export function localAgentSettings(agent: LocalAgentID, input: any, previous: Pa
   const blocked = reservedLaunchArg(agent, extraArgs);
   if (blocked) throw new Error(`${blocked} 由 App 控制，不能写在附加参数里`);
   const environment = typeof input.environment === 'string' ? parseEnvironment(input.environment) : input.environment && typeof input.environment === 'object' ? parseEnvironment(Object.entries(input.environment).map(([k, v]) => `${k}=${v}`).join('\n')) : previous.environment || {};
-  return { enabled: input.enabled ?? previous.enabled ?? true, path: typeof input.path === 'string' ? input.path.trim() : previous.path || '', fullAccess: input.fullAccess ?? previous.fullAccess ?? true, extraArgs, environment };
+  return { enabled: input.enabled ?? previous.enabled ?? true, path: typeof input.path === 'string' ? input.path.trim() : previous.path || '', fullAccess: input.fullAccess ?? previous.fullAccess ?? !['hermes-local', 'qwen-local'].includes(agent), extraArgs, environment };
 }

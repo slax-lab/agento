@@ -31,7 +31,8 @@ for (const file of ['gateway.mjs', 'registry.mjs', 'runtime.mjs'])
   await cp('src/' + file, stage + '/' + file);
 for (const file of ['cordis.patch.yml', 'README.md', 'README.zh-CN.md', 'icon.svg', 'locale'])
   await cp(file, stage + '/' + file, { recursive: true });
-await cp('../../LICENSE', stage + '/LICENSE');
+await writeFile(stage + '/LICENSE', (await readFile('../../LICENSE', 'utf8')) +
+  '\n\n' + await readFile('THIRD_PARTY_NOTICES.txt', 'utf8'));
 await build({
   entryPoints: ['src/host.mjs'],
   outfile: stage + '/host.mjs',

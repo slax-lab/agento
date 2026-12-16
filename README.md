@@ -20,7 +20,7 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.78`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.79`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -35,3 +35,20 @@ In supported Codex and remote Kimi Code sessions, hover over your message and ch
 To continue on your phone, open **Phone App** in the plugin settings. Scan the one-time code with Agent Connect and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
 
 [Using the plugin](apps/dsh-plugin/README.md) · [Phone pairing](apps/mobile/README.md) · [Developer guide](docs/README.md) · [License](LICENSE)
+
+## More agents
+
+Open **Agent connections → Local agents** to enable Qwen Code (`qwen --acp`), Hermes (`hermes-acp`) or OpenCode (`opencode acp`). Sign in with the CLI first. These agents start only when enabled.
+
+Under **Agent connections → Accounts → Service connections**, choose **Add service**. Each connection has its own name and credentials. Choose the destination in the DSH composer.
+
+| Service | Connection |
+| --- | --- |
+| WorkBuddy | Use an OAuth access token from an authorized WorkBuddy application. Choose the account's PC assistant or cloud tasks. The PC assistant continues one conversation. Renew expired tokens by reconnecting. |
+| OpenCode Server | Server URL and optional password for the default `opencode` user |
+| Qwen Code Serve | HTTP bridge URL and server token. Select a trusted workspace. |
+| Hermes API Server | API URL and server key. The server must expose the sessions API. |
+| OpenClaw Gateway | WebSocket URL and gateway token. Approve the device in the gateway if requested. |
+| Microsoft AHP | WebSocket URL, optional bearer token and provider ID when the host offers multiple agents |
+
+Use HTTPS or WSS for remote hosts. Plain HTTP and WS work only on loopback. Service connections support text chats. File transfer, models, approvals and session actions vary by protocol.

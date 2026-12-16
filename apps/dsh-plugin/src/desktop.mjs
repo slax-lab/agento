@@ -1,3 +1,4 @@
+import { services } from './services.mjs';
 import { catalogGroups, modelProvider } from './draft-models.mjs';
 import { workspaceAccess } from './workspace-access.mjs';
 import { originOf } from './origin.mjs';
@@ -119,6 +120,9 @@ export function describe(source, id, f) {
   // DSH label the live selection, without adding an unverified send target.
   const groups = catalogGroups(provider, f.provider, models);
   const routableProviders = groups.map(g => g.id);
+  // A label for host-managed defaults, never a selectable or transmitted model ID.
+  if (!models.length && !f.model && (services[f.provider] || ['hermes-local', 'qwen-local'].includes(f.provider)))
+    groups.push({ id: provider, name: origin?.agent || f.provider, models: [{ id: model, name: '默认模型' }] });
   if (f.model && f.model === model && !models.some(m=>m.id===model)) {
     const current = groups.find(g=>g.id===provider);
     const item = {id:model,name:model};

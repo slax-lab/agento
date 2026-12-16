@@ -1,4 +1,5 @@
 import {
+  configureEndpoint,
   aiTool,
   cachedOptions,
   canLead,
@@ -117,6 +118,7 @@ async function studio(p: any): Promise<any> {
     await command('kimiSetup', { op: p.op, deviceId: p.deviceId });
     return true;
   }
+  if (action === 'endpoints') return configureEndpoint(p);
   if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {

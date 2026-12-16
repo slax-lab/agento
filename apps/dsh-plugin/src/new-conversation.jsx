@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { ProjectPicker } from './project-picker.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
@@ -203,7 +203,11 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   }, [load, refreshCatalog]);
   const devices = catalog?.devices || [];
   const online = devices.filter((d) => d.online);
-  const picked = devices.find((d) => d.id === selection.deviceId);
+  const found = devices.find((d) => d.id === selection.deviceId);
+  const folders = draft.catalog?.id === found?.id && draft.catalog?.choices?.projects;
+  const picked = useMemo(() => found && folders?.length
+    ? { ...found, projects: [...new Set([...found.projects, ...folders.filter(isPath)])] }
+    : found, [found, folders]);
   const deviceId = picked?.online ? picked.id : undefined;
   useEffect(() => {
     if (!deviceId) return;
@@ -222,7 +226,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       if (!selection.cwd && canBrowse(device)) openFolders();
       return;
     }
-    const cwd = device.projects[0];
+    const cwd = device.projectless ? '/' : device.projects[0];
     draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true }, device);
     if (!cwd && canBrowse(device)) openFolders();
   }
@@ -282,7 +286,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         items={agentItems}
         onSelect={chooseAgent}
       />
-      {remote && picked && (
+      {remote && picked && !picked.projectless && (
         <button
           ref={projectSeat}
           className="ac-seat"
@@ -301,7 +305,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       )}
       {!!catalog?.recent?.length && <Menu dense portal align="start" open={menu === 'recent'} onClose={close}
         anchor={<button type="button" disabled={selection.sending} className="ac-seat" onClick={() => setMenu(menu === 'recent' ? '' : 'recent')}>最近<IconChevronDownOutlineRegular size={12}/></button>}
-        items={[...devices.filter(d => d.online && d.projects.length).slice(0,6).map(d => ({
+        items={[...devices.filter(d => d.online && !d.projectless && d.projects.length).slice(0,6).map(d => ({
           id:'project:'+d.id, label:menuLabel('新建 · '+leaf(d.projects[0]),d.label), icon:<Mark provider={d.provider}/> })),
           {id:'divider',type:'separator'}, ...catalog.recent.map(r => { const d = devices.find(x => x.id === r.deviceId);
             return { id:r.id, label:menuLabel(r.title, [d?.label,leaf(r.cwd)].join(' · ')), icon:<Mark provider={d?.provider}/> }; })]}
@@ -316,7 +320,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         <ProjectPicker key={picked.id} device={picked} browse={browse} initial={folderStart}
           cancel={close} choose={cwd => chooseProject({ cwd })} />
       )}
-      {remote && picked && selection.manual && !canBrowse(picked) && (
+      {remote && picked && !picked.projectless && selection.manual && !canBrowse(picked) && (
         <Input
           className="ac-manual-path"
           aria-label="目标设备上的项目路径"

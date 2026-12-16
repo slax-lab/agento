@@ -2,6 +2,15 @@ import { interrupted, type Device, type Frame, type Item, type Session } from '.
 import { classifyFailure } from './request-governor';
 
 export const providers = [
+  { id: 'qwen-local', name: 'Qwen Code', available: true },
+  { id: 'hermes-local', name: 'Hermes', available: true },
+  { id: 'opencode-server', name: 'OpenCode', available: true },
+  { id: 'qwen', name: 'Qwen Code', available: true },
+  { id: 'hermes', name: 'Hermes', available: true },
+  { id: 'workbuddy', name: 'WorkBuddy', available: true },
+  { id: 'workbuddy-pc', name: 'WorkBuddy 电脑助手', available: true },
+  { id: 'openclaw', name: 'OpenClaw', available: true },
+  { id: 'ahp', name: 'Microsoft AHP', available: true },
   { id: 'codex', name: 'Codex', available: true },
   { id: 'kimi', name: 'Kimi', available: true },
   { id: 'codex-local', name: 'Codex', available: true },
@@ -492,6 +501,13 @@ export class AgentHub {
     if (!row || turn === row.completionId) return;
     this.sessions.set(id, { ...row, unread: true, completionId: turn,
       completionFailed: failed || undefined, readVersion: (row.readVersion ?? 0) + 1 });
+    this.emit();
+  }
+  forgetDevice(provider: ProviderID, remoteId: string) {
+    this.generations.set(provider, (this.generations.get(provider) || 0) + 1);
+    const id = identity(provider, remoteId);
+    this.devices.delete(id); this.cursors.delete(id); this.failures.delete(id); this.emptyListings.delete(id);
+    for (const s of this.sessions.values()) if (s.deviceId === id) this.sessions.delete(s.id);
     this.emit();
   }
   forget(provider: ProviderID) {

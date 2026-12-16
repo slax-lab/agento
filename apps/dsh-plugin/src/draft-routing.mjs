@@ -6,6 +6,7 @@ import { projectFeed } from './workspaces.mjs';
 
 // A sidebar group stands for the Agent that last worked in it, so picking the
 // group (or its New Session button) also picks that Agent and project.
+import { services } from './services.mjs';
 export function workspaceTarget(source, workspaceId) {
   if (typeof workspaceId !== 'string' || !workspaceId.startsWith('agent-connect-')) return;
   if (workspaceId === 'agent-connect-view/dsh') return {};
@@ -20,8 +21,11 @@ export function workspaceTarget(source, workspaceId) {
   const row = rows.find((r) => r.cwd?.startsWith('/') && r.cwd !== '/') || rows[0];
   if (!row) {
     const deviceId = [...online].find(id => workspaceId === 'agent-connect-view/agent/' + encodeURIComponent(id));
+    const device = source.index.devices.find(d => d.id === deviceId);
+    if (services[device?.provider]?.projectless) return { deviceId, cwd: '/' };
     return deviceId ? { deviceId, cwd: '', manual: true } : undefined;
   }
+  if (services[row.provider]?.projectless) return { deviceId: row.deviceId, cwd: '/' };
   return row.cwd?.startsWith('/') && row.cwd !== '/'
     ? { deviceId: row.deviceId, cwd: row.cwd }
     : { deviceId: row.deviceId, cwd: '', manual: true };
@@ -44,6 +48,7 @@ export function draftTargets(source, previousId) {
           (agentNames[d.provider] || d.provider) + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name),
         online: d.status === 'online',
         ...(d.reconnecting && { reconnecting: true }),
+        ...(services[d.provider]?.projectless && { projectless: true }),
         local: d.remoteId === 'localhost',
         projects: [...new Set(rows.map((r) => r.cwd))],
       };

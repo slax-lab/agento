@@ -85,6 +85,10 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           }
         }
         if (!device || device.id !== value.deviceId || drafts.get(id) !== draft) return;
+        if (device.projectless && value.manual) {
+          value = { ...value, cwd: '/', manual: false };
+          for (const fn of listeners) fn();
+        }
         draft.device = device;
         place(id, device);
         const entry = catalogs.forDevice(device);
@@ -106,6 +110,10 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       setCatalog(catalog) {
         if (value.deviceId !== catalog.id) return;
         draft.catalog = catalog;
+        if (!value.cwd && value.manual && !value.sending && catalog.choices?.projects?.length === 1 &&
+            catalog.choices.projects[0]?.startsWith('/')) {
+          value = { ...value, cwd: catalog.choices.projects[0], manual: false };
+        }
         value = { ...value };
         for (const fn of listeners) fn();
       },

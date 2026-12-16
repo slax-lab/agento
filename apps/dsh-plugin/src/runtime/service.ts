@@ -1,3 +1,4 @@
+import { Endpoints } from './endpoints';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
 import { QuotaStore } from '@agento/core/quota';
@@ -53,8 +54,13 @@ const dsh = new DSHRemoteClient({ load: () => base.load('dsh-remote'), save: val
 dsh.onReading = (device, session, unread, manual) =>
   hub.setRead(JSON.stringify(['deepseek', device, session]), !unread, manual);
 dsh.onUsage = records => emit('usageRecords', { records });
+const endpoints = new Endpoints(base);
 const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
-  ...remote,
+  ...remote, ...endpoints.groups,
+  'qwen-local': new ACPClient('Qwen Code', () => localAvailable('qwen-local'), () => processRPC('qwen-local'), base.uuid,
+    () => preferences.localAgents?.['qwen-local']?.fullAccess ?? false),
+  'hermes-local': new ACPClient('Hermes', () => localAvailable('hermes-local'), () => processRPC('hermes-local'), base.uuid,
+    () => preferences.localAgents?.['hermes-local']?.fullAccess ?? false),
   'codex-local': new CodexClient(codexIO, { available: () => localAvailable('codex-local'), connect: async () => {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
@@ -92,7 +98,9 @@ export function releaseIdleReader(key: string) {
   const entry = pool.get(key);
   if (!entry || pool.observed(key) || entry.conversation.interactions.length) return;
   const { client, session, device } = entry;
-  if (client instanceof ACPClient) {
+  if (endpoints.owns(client)) {
+    if (entry.conversation.turns.some(t => t.status === 'running')) return;
+  } else if (client instanceof ACPClient) {
     if (client.busy(session) || entry.conversation.turns.some(t => t.status === 'running')) return;
   } else if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
   if (entry.loaded && entry.conversation.turns.length && cacheWrites.has(key)) {
@@ -154,7 +162,9 @@ const pool = new ConversationPool((entry, frame) => {
     hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
+  if (frame && (['turn.started', 'turn.ended', 'interaction'].includes(frame.type) ||
+      (frame.type === 'turns' && endpoints.owns(entry.client))))
+    hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
 }, 32);
 // Startup snapshots hide Codex until its account store is restored. They must
 // not replace the on-disk session index while a slow login is still loading.
@@ -379,14 +389,14 @@ async function deviceOptions(id: string, refresh = false) {
   const d = hub.device(id), client = clients[d.provider];
   if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
   const cached = deviceOptionCache.get(id);
-  if (!refresh && cached?.models.length && Date.now() - (optionsAt.get(id) || 0) < 60000) return cached;
+  if (!refresh && (cached?.models.length || (cached && Object.hasOwn(endpoints.groups, d.provider))) && Date.now() - (optionsAt.get(id) || 0) < 60000) return cached;
   const pending = optionsLoading.get(id);
   if (pending && !refresh) return pending;
   const request: Promise<DeviceOptions> = Promise.resolve().then(async () => {
     let options: DeviceOptions = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
     // Kimi and Codex expose device-wide catalogs. Never open someone else's
     // conversation to fill in a temporary empty result from these endpoints.
-    if (!options.models.length && !['kimi','kimi-local','codex','codex-local'].includes(d.provider) && client.capabilities) {
+    if (!options.models.length && !Object.hasOwn(endpoints.groups,d.provider) && !['kimi','kimi-local','codex','codex-local'].includes(d.provider) && client.capabilities) {
       const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
       if (recent) {
         try {
@@ -398,7 +408,7 @@ async function deviceOptions(id: string, refresh = false) {
       }
     }
     if (optionsLoading.get(id) === request && hub.findDevice(id)?.access === 'ready') {
-      if (options.models.length) optionsAt.set(id, Date.now());
+      if (options.models.length || Object.hasOwn(endpoints.groups,d.provider)) optionsAt.set(id, Date.now());
       deviceOptionCache.set(id, options);
       emit('deviceOptions', { id, ...options });
     }
@@ -570,8 +580,8 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           let conversationId = row.id, origin: string | undefined;
-          if (firstSend) {
-            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend,
+          if (firstSend || d.provider === 'workbuddy') {
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend || { model, effort },
               trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
             origin = sent?.origin;
             conversationId = sent?.key || row.id;
@@ -604,6 +614,18 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
   if (method === 'describeDevice') { await saveSettings({ deviceId: p.deviceId, description: p.description }); return mobileWorkspace(); }
   if (method === 'create') return createConversation(p);
   return command(method, p);
+}
+export async function configureEndpoint(p: any) {
+  return endpoints.configure(p, async (kind, removed) => {
+    clearDeviceOptions(kind);
+    if (removed) {
+      const deviceId = JSON.stringify([kind, removed]);
+      for (const row of hub.snapshot().sessions) if (row.deviceId === deviceId) pool.close(row.id);
+      hub.forgetDevice(kind, removed);
+    }
+    await hub.restore([kind]);
+    void hub.refresh(true);
+  });
 }
 async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
@@ -727,7 +749,12 @@ async function command(method: string, p: any) {
           preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
       dispatchJournal.restore(preferences.dispatchTasks || []); await settings();
-      if (!p.localOnly) hub.seed(await platformCall<Partial<HubSnapshot>>('cacheLoad'));
+      if (!p.localOnly) {
+        await endpoints.restore().catch(e => emit('fatal', { message: e.message }));
+        const cache = await platformCall<Partial<HubSnapshot>>('cacheLoad');
+        hub.seed({ ...cache, devices: Array.isArray(cache?.devices)
+          ? cache.devices.filter(d => d && endpoints.configured(d.provider, d.remoteId)) : [] });
+      }
       await hub.restore(p.localOnly ? ['codex-local'] : undefined);
       summariesReady = true;
       await settings();

@@ -1,6 +1,6 @@
 // The native DSH terminal is a local shell. A background process reported
 // by a remote Agent never grants a terminal on this Mac.
-const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode']);
+const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local']);
 export function workspaceAccess(row, origin, workspaceFiles) {
   const cwd = row?.cwd;
   const project = !!origin?.online && cwd?.startsWith('/') && cwd !== '/';

@@ -11,7 +11,7 @@ import { remoteTransport } from './remote-dsh.mjs';
 const protocols = {
   'codex-local': ['app-server'],
   'kimi-local': ['acp'],
-  opencode: ['acp'],
+  opencode: ['acp'], 'qwen-local': ['--acp'], 'hermes-local': [],
   claude: [
     '--print',
     '--input-format',
@@ -23,11 +23,11 @@ const protocols = {
   ],
 };
 const accessArgs = {
-  'kimi-local': [], opencode: [],
+  'kimi-local': [], opencode: [], 'qwen-local': [], 'hermes-local': [],
   'codex-local': ['-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"'],
   claude: ['--permission-mode', 'bypassPermissions', '--allow-dangerously-skip-permissions'],
 };
-const programs = { 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude' };
+const programs = { 'hermes-local': 'hermes-acp', 'qwen-local': 'qwen', 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude' };
 const executable = (path) => {
   try {
     accessSync(path, constants.X_OK);
@@ -75,9 +75,9 @@ export class Local {
         path,
         configuredPath: s.path || '',
         installed: !!path,
-        enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode'].includes(id),
+        enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local'].includes(id),
         // ACP clients handle permissions on request, without CLI flags.
-        fullAccess: s.fullAccess ?? true,
+        fullAccess: s.fullAccess ?? !['hermes-local', 'qwen-local'].includes(id),
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
         protocolArgs: protocols[id],

@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
-const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode']);
+const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local']);
 const owns = (v) => typeof v === 'string' && v.startsWith('agent-connect-');
 const maximum = 2 * 1024 * 1024;
 

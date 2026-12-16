@@ -669,6 +669,8 @@
   gap: 6px;
   min-width: 0;
 }
+.ac-launch.ac-service { padding: 14px; }
+.ac-launch select,
 .ac-launch textarea {
   border: 1px solid var(--dsw-alias-settings-card-stroke);
   background: var(--dsw-alias-settings-card-fill);

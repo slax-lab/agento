@@ -1,3 +1,4 @@
+import { services } from './services.mjs';
 import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, ConnectionOptions, Trends } from './tools.jsx';
@@ -24,6 +25,15 @@ const names = {
   'codex-local': 'Codex',
   'kimi-local': 'Kimi Code',
   opencode: 'OpenCode',
+  'qwen-local': 'Qwen Code',
+  'hermes-local': 'Hermes',
+  'opencode-server': 'OpenCode',
+  'qwen': 'Qwen Code',
+  'hermes': 'Hermes',
+  'workbuddy': 'WorkBuddy',
+  'workbuddy-pc': 'WorkBuddy 电脑助手',
+  'openclaw': 'OpenClaw',
+  'ahp': 'Microsoft AHP',
   claude: 'Claude Code',
   deepseek: 'DSH',
 };
@@ -259,6 +269,66 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   );
 }
 
+function ServiceConnections({ refresh }) {
+  const q = useRequest('tools', { action: 'endpoints' }, rows => rows.length ? 15000 : 0);
+  const [kind, choose] = useState('');
+  const [removing, remove] = useState('');
+  const preset = services[kind];
+  async function change(input) {
+    if (await q.load(input)) {
+      choose('');
+      remove('');
+      await refresh();
+    }
+  }
+  return (
+    <Group title="服务连接" list action={!kind &&
+      <Button size="sm" variant="ghost" icon={<IconPlusOutlineRegular size={14} />}
+        onClick={() => choose('workbuddy-pc')}>添加服务</Button>}>
+      {q.data?.map(s => (
+        <Line key={s.id} image={brandIcon(s.kind)} title={s.name}
+          detail={s.error || [services[s.kind].name, s.host].join(' · ')}>
+          {s.error && <Button {...btn} disabled={q.busy} onClick={() => change({ op:'retry', id:s.id })}>重试</Button>}
+          {removing === s.id &&
+            <Button variant="ghost" size="sm" onClick={() => remove('')}>取消</Button>}
+          <Button variant="ghost" size="sm" disabled={q.busy}
+            onClick={() => removing === s.id ? change({ op:'remove', id:s.id }) : remove(s.id)}>
+            {removing === s.id ? '确认断开' : '断开'}
+          </Button>
+        </Line>
+      ))}
+      {!kind && !q.data?.length &&
+        <Line title="连接已有服务" detail="WorkBuddy、OpenCode、Qwen Code、Hermes、OpenClaw 和 Microsoft AHP" />}
+      {kind && (
+        <form className="ac-launch ac-service" aria-label="添加服务" onSubmit={e => {
+          e.preventDefault();
+          void change({ ...Object.fromEntries(new FormData(e.currentTarget)), op:'add', kind });
+        }}>
+          <label>服务
+            <select value={kind} disabled={q.busy} onChange={e => choose(e.target.value)}>
+              {Object.entries(services).map(([id, s]) => <option key={id} value={id}>{s.name}</option>)}
+            </select>
+          </label>
+          <div className="ac-muted">{preset.fixed ?
+            (kind === 'workbuddy-pc' ? '使用当前账号的电脑助手，会继续同一条对话。' : '列出云端任务，打开任务后连接对应的 ACP 会话。')
+            : '本机可用回环地址。远程服务请使用 HTTPS 或 WSS。'}</div>
+          <label>名称<Input name="name" autoComplete="off" placeholder="选填，用于区分设备或账号" maxLength={80} /></label>
+          {!preset.fixed && <label>服务地址<Input key={kind} name="url" required defaultValue={preset.url} autoComplete="off" spellCheck={false} /></label>}
+          {kind === 'ahp' && <label>Provider<Input name="provider" placeholder="多个 Agent 时填写提供方 ID" /></label>}
+          <label>{kind === 'opencode-server' ? '服务密码' : preset.fixed ? 'OAuth 访问令牌' : '访问令牌'}
+            <Input key={'secret-'+kind} name="token" type="password" required={!!preset.fixed}
+              autoComplete="new-password" placeholder={preset.fixed ? '仅填写 access_token' : '按服务端的认证设置填写'} />
+          </label>
+          <div className="ac-actions">
+            <Button type="button" variant="ghost" size="sm" disabled={q.busy} onClick={() => choose('')}>取消</Button>
+            <Button type="submit" variant="primary" size="sm" disabled={q.busy}>保存并连接</Button>
+          </div>
+        </form>
+      )}
+      <Status {...q} />
+    </Group>
+  );
+}
 function LocalAgents({ connections: c }) {
   const [expanded, setExpanded] = useState('');
   const { local, installed, fullAccess } = c.data;
@@ -517,6 +587,7 @@ function Connections() {
               </Button>
             </Line>
           </Group>
+          <ServiceConnections refresh={c.load} />
           <Group title="其他 Agent" list>
             <Line image={brandIcon('kimi')} title={names.kimi}>
               <Indicator tone={kimiConnected ? 'on' : ''}>{kimiConnected ? '已连接' : '待登录'}</Indicator>
