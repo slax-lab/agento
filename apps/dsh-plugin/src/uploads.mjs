@@ -88,6 +88,15 @@ export class Uploads {
   constructor(store) {
     this.store = store;
   }
+  async exportFile(history, messageId, attachmentId, signal) {
+    if (!messageId || !attachmentId) throw Error('附件不存在');
+    const message = history?.records.find(r => r.type === 'user/message' && r.data.id === messageId);
+    const ref = message?.data.content.find(b => b.type === 'file' && b.attachment.attachmentId === attachmentId)?.attachment;
+    if (!ref) throw Error('附件不存在');
+    const data = await collect(this.store.readFileStream(ref), signal);
+    if (data.length !== ref.bytes) throw Error('附件读取不完整');
+    return data;
+  }
   async stage(id, features, request) {
     const url = new URL(request.url),
       mime = url.searchParams.get('mediaType'),

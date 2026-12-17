@@ -7,7 +7,7 @@ import { approvalIdentity, validateModel } from './controls.ts';
 
 export function bindDesktop(ctx, source) {
   // Connection raw routes are owner-only. A paired peer cannot submit a decision for the desktop owner.
-  for (const operation of ['features', 'upload', 'answer']) {
+  for (const operation of ['features', 'upload', 'answer', 'saveAttachment']) {
     ctx.effect(() =>
       ctx.connection.fetch.register({
         path: '/api/agent-connect/' + operation,
@@ -21,6 +21,12 @@ export function bindDesktop(ctx, source) {
             await source.start();
             const row = source.rows.get(id)?.row;
             if (!row) throw Error('该会话已移除或设备未配对');
+            // Stored message attachments are local to this session. No provider lease or reconnect.
+            if (operation === 'saveAttachment') {
+              const data = await source.uploads.exportFile(source.threads.get(id)?.history,
+                url.searchParams.get('messageId'), url.searchParams.get('attachmentId'), request.signal);
+              return new Response(data, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
+            }
             lease = source.acquire(id);
             const { thread } = lease;
             const watch = thread.watch;
@@ -86,6 +92,7 @@ export function bindDesktop(ctx, source) {
             }
             return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } });
           } catch (e) {
+            if (operation === 'saveAttachment') return new Response(null, { status: 404 });
             return Response.json(
               { ok: false, error: { code: 'agent-connect/unavailable', message: e.message, details: {} } },
               { headers: { 'cache-control': 'no-store' } },

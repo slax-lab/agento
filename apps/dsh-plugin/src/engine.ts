@@ -25,7 +25,7 @@ import { emptyConversation, type Frame, type KimiClient } from '@agento/core/kim
 import { isACP, localAgentIDs } from '@agento/core/local-launch';
 
 import { codexDeliveryPath } from '@agento/core/artifacts';
-import { sessionMetadata } from '@agento/core/hub';
+import { cloudProviders, sessionMetadata } from '@agento/core/hub';
 import { activity } from '@agento/core/activity';
 import {
   asyncReply,
@@ -45,13 +45,13 @@ function features(key: string) {
   const cached = cachedOptions(device.id);
   const early = device.provider === 'kimi' ? (clients.kimi as KimiClient).cachedModels(device.remoteId) : undefined;
   const activeACP = isACP(row.provider) && entry?.loaded;
-  const models = activeACP || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
+  const models = row.provider === 'cursor' ? [] : activeACP || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
     prediction: watches.get(key)?.prediction.value,
     canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
-    ...((row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) && {
+    ...((row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider) || cloudProviders.some(id => row.provider === id)) && {
       reconnecting: !caps?.readOnly && (device.status !== 'online' || !entry?.loaded || entry.status !== '已连接'),
     }),
     readOnly: caps?.readOnly,
@@ -635,7 +635,7 @@ const commands = new Set([
   'codexAccounts',
   'removedDevices', 'removeDevice', 'restoreDevice',
   'cancelLogin',
-  'dshRemoteSave',
+  'dshRemoteSave', 'cloudSave', 'cloudProjects',
   'localAgent',
   'shutdown',
 ]);

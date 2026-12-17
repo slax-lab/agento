@@ -46,3 +46,22 @@ test('running, blank and hidden sessions do not light up a clean folder', () => 
   ]);
   assert.deepEqual(folderSignals(Object.keys(byId), { byId }, statuses, new Set()), clear);
 });
+
+test('a previous unread Kimi reply cannot turn a running or waiting folder green', () => {
+  const id = 'agent-connect-kimi';
+  const row = { running: true, projectionValues: { agentConnectPending: '' } };
+  const list = { byId: { [id]: row, other: {} } };
+  const status = { ...done, running: false };
+  const statuses = new Map([[id, status], ['other', { ...status }]]);
+  const signals = (ids = [id]) => folderSignals(ids, list, statuses, new Set());
+  assert.deepEqual(signals(), clear);
+  assert.deepEqual(signals([id, 'other']), { ...clear, done: true });
+  row.running = false;
+  status.running = true;
+  assert.deepEqual(signals(), clear);
+  status.running = false;
+  row.projectionValues.agentConnectPending = 'question';
+  assert.deepEqual(signals(), { ...clear, pending: true });
+  row.projectionValues.agentConnectPending = '';
+  assert.deepEqual(signals(), { ...clear, done: true });
+});

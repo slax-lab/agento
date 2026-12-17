@@ -216,3 +216,46 @@ test('background reconnect leaves an active Codex thread writable and preserves 
   assert.equal(hub.session(row.id).unread, true);
   background.closeAll();
 });
+
+test('Kimi hides an old unread success while running or pending without sending a read receipt', async () => {
+  const s = new SessionSource({ emit() {} });
+  const hub = new AgentHub({ kimi: adapter }, snap => s.updateIndex(snap));
+  await hub.restore();
+  await hub.refresh();
+  const row = hub.snapshot().sessions[0];
+  const id = sessionId(row.id);
+  const state = () => s.reading.records.get(id);
+  const unread = () => state().completedTurn > state().readTurn;
+  s.call = async () => assert.fail('unexpected read receipt');
+  hub.observeReading(row.id, ended('one'));
+  assert.equal(unread(), true);
+  hub.activity(row.id, true);
+  assert.equal(unread(), false);
+  await s.reading.mark(assert.fail, id, { type: 'acknowledge', throughTurn: state().completedTurn });
+  assert.equal(hub.session(row.id).unread, true);
+  hub.activity(row.id, false, true, 'approval');
+  assert.equal(unread(), false);
+  hub.observeReading(row.id, ended('two'));
+  hub.activity(row.id, false, false);
+  assert.equal(unread(), true);
+});
+
+test('slow Kimi list and partial metadata cannot finish a new live turn', async () => {
+  let finish!: (page: any) => void;
+  const f = { ...adapter };
+  const hub = new AgentHub({ kimi: f }, () => {});
+  await hub.restore();
+  await hub.refresh();
+  const [row] = hub.snapshot().sessions;
+  const item = { id: row.remoteId, title: 'renamed', updated_at: row.updatedAt };
+  f.sessions = () => new Promise(resolve => { finish = resolve; });
+  const pending = hub.loadDevice(row.deviceId);
+  hub.activity(row.id, true);
+  finish({items: [{...item, activity:'idle'}], has_more:false});
+  await pending;
+  hub.observeSession(row.deviceId, {type:'session',session:item});
+  assert.equal(hub.session(row.id).isRunning, true);
+  assert.ok(!hub.session(row.id).unread);
+  hub.observeSession(row.deviceId, {type:'session',session:{...item,activity:'idle'}});
+  assert.equal(hub.session(row.id).unread, true);
+});

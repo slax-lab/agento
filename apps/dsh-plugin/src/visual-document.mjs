@@ -12,7 +12,7 @@ export async function readVisual(files, sid, path, signal) {
   if (!result.ok) throw Error(result.error?.message || '读取文件失败');
   const { data, eof, offset } = result.value;
   if (!eof || offset !== 0 || !data?.byteLength) throw Error('文件为空或读取不完整');
-  return new TextDecoder('utf-8', { fatal: true }).decode(data);
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
 }
 
 // The sandbox may resize, dismiss or save state for its own preview only.

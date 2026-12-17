@@ -105,6 +105,8 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       const rpcId = receipt?.id;
       const media = splitMedia(item.text);
       const blocks = receipt?.blocks?.length ? receipt.blocks : item[mediaBlocks] || [];
+      const files = blocks.filter(b => b.type === 'file').map(({ attachment: { name, attachmentId } }) =>
+        ({ name, attachmentId, messageId: id }));
       const replies = answeredQuestions(stripRouting(media.text));
       const plain = replies.length
         ? replies.map((q,i) => replies.length > 1 ? (i+1) + '. ' + q.answer : q.answer).join('\n')
@@ -117,7 +119,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         {
           id,
           role: 'user',
-          source: { kind: 'user', ...(rpcId && { rpcId }), ...(replies.length && {agentConnectQuestions:replies.map(q=>q.question)}) },
+          source: { kind: 'user', ...(rpcId && { rpcId }), ...(files.length && { agentConnectFiles: files }), ...(replies.length && {agentConnectQuestions:replies.map(q=>q.question)}) },
           content: blocks.length ? [...(plain ? [block(plain)] : []), ...blocks] : [block(fallback)],
         },
         itemTime(item) ?? start,

@@ -1,6 +1,7 @@
 import { agentNames } from '@agento/core/mentions';
 
-export const remoteAgents = ['codex', 'kimi', 'deepseek'];
+import { cloudProviders } from '@agento/core/hub';
+export const remoteAgents = ['codex', 'kimi', 'deepseek', ...cloudProviders];
 export const remoteName = id => agentNames[id];
 
 export function agentConnections(data) {

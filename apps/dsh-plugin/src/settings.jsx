@@ -326,6 +326,43 @@ function CodexConnections({ connections: c, hosts, disabled }) {
   );
 }
 
+const cloudForms = {
+  'opencode-web': ['https://… · OpenCode Server', '服务密码'],
+  openclaw: ['wss://… · OpenClaw Gateway', 'Gateway Token'],
+  cursor: ['', 'Cursor Cloud Agents API Key'],
+  'hermes-web': ['https://… · Hermes API Server', 'API Server Key'],
+};
+
+function CloudForm({ id, connected, connections: c, close }) {
+  const [url, setUrl] = useState('');
+  const [username, setUsername] = useState('');
+  const [token, setToken] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [address, credential] = cloudForms[id];
+  const submit = async event => {
+    event.preventDefault();
+    if (!token.trim() || c.busy || (address && !url.trim())) return;
+    if (await c.load({ action: 'cloud', provider: id, url: url.trim(), username, token })) close();
+  };
+  return <form className="ac-stack" onSubmit={submit}>
+    {address && <Input aria-label={address} placeholder={address} autoComplete="off" spellCheck={false}
+      value={url} onChange={e => setUrl(e.target.value)} />}
+    {id === 'opencode-web' && <Input placeholder="用户名（默认 opencode）" aria-label="OpenCode 用户名"
+      value={username} onChange={e => setUsername(e.target.value)} />}
+    <Input placeholder={credential} aria-label={credential} autoComplete="off" spellCheck={false}
+      type="password" value={token} onChange={e => setToken(e.target.value)} />
+    <div className="ac-actions">
+      {connected && <Button {...btn} type="button" disabled={c.busy} onClick={async () => {
+        if (!confirm) return setConfirm(true);
+        if (await c.load({action:'cloud',provider:id,disconnect:true})) close();
+      }}>{confirm ? '确认断开并移除凭据' : '断开'}</Button>}
+      <Button type="submit" variant="primary" size="sm" disabled={c.busy || !token.trim() || !!address && !url.trim()}>
+        {connected ? '验证并替换连接' : '验证并连接'}
+      </Button>
+    </div>
+  </form>;
+}
+
 function RemoteAgents({ connections: c }) {
   const login = c.data.login;
   const pending = login && !login.complete;
@@ -366,6 +403,10 @@ function RemoteAgents({ connections: c }) {
                   <Button {...btn} disabled={disabled} onClick={() => c.load({ action: 'login', provider: 'kimi' })}>
                     {account?.connected ? '重新授权' : '授权登录'}
                   </Button>
+                </>}
+                {cloudForms[id] && <>
+                  <DeviceRows connections={c} devices={hosts} />
+                  <CloudForm id={id} connected={account?.connected} connections={c} close={() => setExpanded('')} />
                 </>}
                 {id === 'deepseek' && <>
                   <DeviceRows connections={c} devices={hosts} />

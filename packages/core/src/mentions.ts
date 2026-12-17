@@ -7,6 +7,10 @@ export const agentNames: Record<string, string> = {
   'qwen-local': 'Qwen Code',
   'hermes-local': 'Hermes',
   claude: 'Claude Code',
+  'opencode-web': 'OpenCode',
+  'openclaw': 'OpenClaw',
+  'cursor': 'Cursor',
+  'hermes-web': 'Hermes',
   deepseek: 'DSH',
 };
 

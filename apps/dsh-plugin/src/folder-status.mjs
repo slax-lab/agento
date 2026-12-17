@@ -9,10 +9,13 @@ export function folderSignals(ids, list, statuses, archived) {
     if (!row || archived.has(id) || row.blank || row.parentSessionId ||
         row.origin === 'subagent' || row.origin === 'side') continue;
     const status = statuses.get(id);
-    if (status?.pendingInteraction || attentionOf(list, id)) pending = true;
+    const waiting = status?.pendingInteraction || attentionOf(list, id);
+    if (waiting) pending = true;
     if (status?.completionUnread) {
       if (status.completionFailed) failed = true;
-      else done = true;
+      // DSH may still have the previous unread receipt while a new turn
+      // is already running. Both feeds must be idle before showing green.
+      else if (!waiting && !status.running && !row.running) done = true;
     }
     if (done && pending && failed) break;
   }

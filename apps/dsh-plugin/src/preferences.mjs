@@ -19,6 +19,9 @@ export function registerPreferences(ctx, source) {
             if (route === 'tools') {
               await source.start();
               value = await runTool(source, input);
+            } else if (route === 'targets' && input.action === 'cloudProjects') {
+              await source.start();
+              value = await source.call('cloudProjects', { deviceId: input.deviceId });
             } else if (route === 'projects') {
               value = {
                 projects: source.nativeProjects.map(({ workspaceId, path, sessionIds }) => ({
@@ -69,6 +72,12 @@ export function registerPreferences(ctx, source) {
                     }
                   }
                   await source.call(action, { deviceId });
+                } else if (action === 'cloud') {
+                  const { url, username, token, disconnect } = input;
+                  if (disconnect !== true && (typeof token !== 'string' || typeof url !== 'string' ||
+                    url.length > 2048 || typeof username !== 'string')) throw Error('请检查连接参数');
+                  await source.call('cloudSave', { provider, url, username, token, disconnect });
+                  source.updateIndex(await source.call('index'));
                 } else if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
                   source.login = null;
                   await source.call('login', { provider, accountId });

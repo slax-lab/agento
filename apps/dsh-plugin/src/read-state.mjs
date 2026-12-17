@@ -42,12 +42,15 @@ export class AgentReading {
       } else if (changed) completedTurn++;
       else if (!row.manualUnread) completedTurn ||= 1;
     }
+    // Hide stale success in the native row too. Do not write a read receipt
+    // to the provider, or acknowledge the new turn while it is in flight.
+    const busy = !!(row.isRunning || row.needsAttention) && !row.completionFailed;
     const state = {
       sessionId: id,
       completedTurn,
       failed: !!row.completionFailed,
-      readTurn: row.unread ? 0 : completedTurn,
-      manualUnread: !!(row.unread && row.manualUnread),
+      readTurn: row.unread && !busy ? 0 : completedTurn,
+      manualUnread: !!(row.unread && !busy && row.manualUnread),
     };
     if (previous && Object.keys(state).every((k) => previous[k] === state[k])) return;
     this.records.set(id, state);
@@ -63,7 +66,7 @@ export class AgentReading {
     const read = action.type !== 'unread';
     if (read && (!Number.isSafeInteger(action.throughTurn) || action.throughTurn !== current.completedTurn))
       return;
-    if (action.type === 'acknowledge' && (current.manualUnread || !row.unread)) return;
+    if (action.type === 'acknowledge' && (current.manualUnread || !row.unread || current.readTurn >= current.completedTurn)) return;
     await this.source.call('readState', { key: row.id, read, readVersion: row.readVersion ?? 0 });
   }
 

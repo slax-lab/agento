@@ -65,3 +65,13 @@ dialog.ac-visual:modal {
 .ac-visual iframe { display: block; width: 100%; height: var(--ac-visual-height, 360px); border: none; }
 .ac-visual[data-wide=true] iframe { height: var(--ac-visual-height, 520px); }
 .ac-visual:modal iframe { flex: 1; min-height: 0; height: auto; }
+.ac-save-attachments { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
+.ac-save-file {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  border: 0; border-radius: 6px; background: transparent; padding: 5px;
+  color: var(--dsw-alias-label-secondary, inherit); font: inherit; font-size: 12px; cursor: pointer;
+}
+.ac-save-file svg { flex: none; }
+.ac-save-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-save-file:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.ac-save-file:disabled { opacity: .55; cursor: progress; }

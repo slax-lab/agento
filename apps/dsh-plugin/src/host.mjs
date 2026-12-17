@@ -591,7 +591,8 @@ export class SessionSource {
         reader.live = false;
         this.watchThread(reader);
       }
-      if (!old || old.row.unread !== row.unread || old.row.readVersion !== row.readVersion)
+      if (!old || old.row.unread !== row.unread || old.row.readVersion !== row.readVersion ||
+          old.row.isRunning !== row.isRunning || old.row.needsAttention !== row.needsAttention)
         this.reading.update(id, row, reader?.received ? reader.history : undefined);
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&

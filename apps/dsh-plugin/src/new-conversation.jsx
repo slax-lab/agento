@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { isACP } from '@agento/core/local-launch';
+import { rpc } from './requests.jsx';
 import { ProjectPicker } from './project-picker.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
 
@@ -33,6 +34,12 @@ function projectRows(device, query) {
   const rows = device.projects
     .filter((cwd) => !q || leaf(cwd).toLowerCase().includes(q) || cwd.toLowerCase().includes(q))
     .map((cwd) => ({ key: cwd, choice: { cwd }, title: leaf(cwd), detail: tilde(parent(cwd)) }));
+  if (device.provider === 'cursor') {
+    const repo = query.trim().replace(/^https:\/\/github.com\//i, '').replace(/^\//,'');
+    if (/^[\w-]+\/[\w.-]+$/.test(repo) && !device.projects.includes('/' + repo))
+      rows.unshift({ key: 'repo', choice: { cwd: '/' + repo }, title: repo, detail: 'GitHub' });
+    return rows;
+  }
   if (isPath(query)) rows.unshift({ key: 'path', choice: { cwd: query.trim(), browse: canBrowse(device) },
     title: (canBrowse(device) ? '前往 ' : '使用 ') + query.trim(), detail: device.label });
   else rows.push({ key: 'manual', choice: { cwd: '', manual: true },
@@ -46,7 +53,19 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
   const [place, setPlace] = useState(null);
   const panel = useRef(null),
     input = useRef(null);
-  const rows = projectRows(device, query);
+  const [extra, setExtra] = useState([]);
+  const [hint, setHint] = useState(['cursor', 'opencode-web'].includes(device.provider) ? '正在加载项目…' : '');
+  useEffect(() => {
+    if (!['cursor', 'opencode-web'].includes(device.provider)) return;
+    const controller = new AbortController();
+    rpc('targets', { action: 'cloudProjects', deviceId: device.id }, controller.signal).then(paths => {
+      if (controller.signal.aborted) return;
+      setExtra(paths);
+      setHint(!paths.length && device.provider === 'cursor' ? '输入 owner/repo 选择仓库' : '');
+    }, e => { if (!controller.signal.aborted) setHint(e.message); });
+    return () => controller.abort();
+  }, [device.id, device.provider]);
+  const rows = projectRows({ ...device, projects: [...new Set([...device.projects, ...extra])] }, query);
   useLayoutEffect(() => {
     const measure = () => {
       const r = anchor.current?.getBoundingClientRect();
@@ -104,12 +123,13 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
         <input
           ref={input}
           value={query}
-          placeholder={'搜索 ' + device.agent + ' 的项目，或粘贴路径'}
+          placeholder={device.provider === 'cursor' ? '搜索或输入 GitHub owner/repo' : '搜索 ' + device.agent + ' 的项目，或粘贴路径'}
           aria-label="搜索项目"
           onChange={(e) => { setQuery(e.target.value); setActive(0); }}
           onKeyDown={onKeyDown}
         />
       </label>
+      {hint && <small className="ac-muted" role="status">{hint}</small>}
       <div className="ac-options" role="listbox" aria-label="项目">
         {rows.map((row, i) => {
           const picked = !row.choice.manual && !selection.manual && row.choice.cwd === selection.cwd;
@@ -136,7 +156,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
             </div>
           );
         })}
-        {!rows.length && <div className="ac-opt-empty">没有匹配的项目，可以粘贴绝对路径</div>}
+        {!hint && !rows.length && <div className="ac-opt-empty">{device.provider === 'cursor' ? '请输入 GitHub owner/repo' : '没有匹配的项目，可以粘贴绝对路径'}</div>}
       </div>
     </div>
   );
@@ -223,12 +243,18 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       if (!selection.cwd) chooseFolder(device);
       return;
     }
+    if (['hermes-web', 'openclaw'].includes(device.provider)) return draft.select({deviceId:id,cwd:'/'},device);
+    if (device.provider === 'cursor') {
+      draft.select({deviceId:id,cwd:''},device);
+      return setMenu('project');
+    }
     const cwd = device.projects[0];
     draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true }, device);
     if (!cwd) chooseFolder(device);
   }
   function chooseFolder(device) {
-    if (canBrowse(device)) openFolders();
+    if (['opencode-web','cursor'].includes(device.provider)) setMenu('project');
+    else if (canBrowse(device)) openFolders();
     else if (device.local && isACP(device.provider) && pickLocal) void pickLocal();
   }
   function openFolders(initial) {
@@ -281,7 +307,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         items={agentItems}
         onSelect={chooseAgent}
       />
-      {remote && picked && (
+      {remote && picked && !['hermes-web','openclaw'].includes(picked.provider) && (
         <button
           ref={projectSeat}
           className="ac-seat"
@@ -294,7 +320,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
           onClick={() => !picked.projects.length && canBrowse(picked) ? openFolders(selection.cwd) : setMenu(menu === 'project' ? '' : 'project')}
         >
           <IconFolderCloseRegular size={15} aria-hidden="true" />
-          <span>{selection.manual ? (canBrowse(picked) ? '选择项目' : '其他路径') : leaf(selection.cwd) || '选择项目'}</span>
+          <span>{picked.provider === 'cursor' ? selection.cwd?.slice(1) || '选择仓库' : selection.manual ? (canBrowse(picked) ? '选择项目' : '其他路径') : leaf(selection.cwd) || '选择项目'}</span>
           <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
         </button>
       )}
@@ -309,7 +335,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
           } else open(id); }}/>}
       {(error || draft.catalog?.error) && remote && <small role="alert">{error || draft.catalog.error}</small>}
       {menu === 'project' && picked && (
-        <ProjectPopover anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
+        <ProjectPopover key={picked.id} anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
       )}
       {menu === 'folders' && canBrowse(picked) && (
         <ProjectPicker key={picked.id} device={picked} browse={browse} initial={folderStart}

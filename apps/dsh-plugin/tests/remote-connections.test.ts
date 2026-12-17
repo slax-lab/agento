@@ -14,7 +14,7 @@ test('one entry per remote Agent, without retired service profiles or local CLI 
     access: remoteId === 'account-b' ? 'pairing-required' : 'ready',
   }));
   const agents = agentConnections({ devices: [...hosts, hosts[0]], accounts: [{ id: 'kimi', connected: true }] });
-  assert.deepEqual(agents.map(a => remoteName(a.id)), ['Codex', 'Kimi Code', 'DSH']);
+  assert.deepEqual(agents.map(a => remoteName(a.id)), ['Codex', 'Kimi Code', 'DSH', 'OpenCode', 'OpenClaw', 'Cursor', 'Hermes']);
   assert.deepEqual(agents[0].hosts, hosts.slice(0, 2));
   assert.match(agents[0].status, /待配对/);
   assert.equal(agents[1].status, '在线');

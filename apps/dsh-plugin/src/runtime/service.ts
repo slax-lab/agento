@@ -24,7 +24,8 @@ import { platform, platformCall, emit, socket } from './platform';
 import { CodexAccounts } from '@agento/core/codex-accounts';
 import { CodexClient, type CodexIO } from '@agento/core/codex';
 import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
-import { AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
+import { CloudAgent } from './cloud';
+import { cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
 import { RelayHost } from '@agento/transport/host';
 import { RequestMeter } from '@agento/core/request-governor';
 import { RelayWorkspace, shareConversations } from '@agento/transport/workspace';
@@ -63,6 +64,11 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
+  'opencode-web': new CloudAgent('opencode-web', base),
+  'openclaw': new CloudAgent('openclaw', base),
+  'cursor': new CloudAgent('cursor', base),
+  'hermes-web': new CloudAgent('hermes-web', base),
+
   'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid,
     () => preferences.localAgents?.['kimi-local']?.fullAccess ?? false, () => platformCall('kimiModels')),
   opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
@@ -96,7 +102,9 @@ export function releaseIdleReader(key: string) {
   const entry = pool.get(key);
   if (!entry || pool.observed(key) || entry.conversation.interactions.length) return;
   const { client, session, device } = entry;
-  if (client instanceof ACPClient) {
+  if (client instanceof CloudAgent) {
+    if (entry.conversation.turns.some(t => t.status === 'running')) return;
+  } else if (client instanceof ACPClient) {
     if (client.busy(session) || entry.conversation.turns.some(t => t.status === 'running')) return;
   } else if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
   if (entry.loaded && entry.conversation.turns.length && cacheWrites.has(key)) {
@@ -158,7 +166,10 @@ const pool = new ConversationPool((entry, frame) => {
     hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
+  // A Kimi reconnect may start with a running snapshot and no turn.started.
+  if (frame?.type === 'turns' && entry.client === remote.kimi && entry.conversation.turns.at(-1)?.status === 'running')
+    hub.activity(entry.key, true);
+  if (frame && (['turn.started', 'turn.ended', 'interaction'].includes(frame.type) || (frame.type === 'turns' && entry.client instanceof CloudAgent))) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
 }, 32);
 // Startup snapshots hide Codex until its account store is restored. They must
 // not replace the on-disk session index while a slow login is still loading.
@@ -569,6 +580,17 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         dispatchJournal.add(record); await persistDispatch();
         let created = false;
         try {
+          const cloud = clients[d.provider];
+          if (cloud instanceof CloudAgent && (firstSend?.attachments?.length || dispatch || firstSend?.permission))
+            throw Error('云端连接目前仅支持文本消息');
+          if (d.provider === 'cursor' && cloud instanceof CloudAgent) {
+            const session = await cloud.launch(d.remoteId, cwd, prompt, model);
+            const row = hub.upsert(d, session);
+            hub.userSent(row.id, Date.now());
+            dispatchJournal.update(record.id, {taskId:row.id,status:'accepted'});
+            await persistDispatch();
+            return {taskId:row.id,conversationId:row.id,deviceId,accepted:true};
+          }
           const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
           created = true;
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
@@ -770,6 +792,22 @@ async function command(method: string, p: any) {
     case 'relayPair': relay.pair(); return null;
     case 'relayRevoke': await relay.revoke(p.deviceId); return null;
     case 'relayDisable': await relay.disable(); return null;
+    case 'cloudProjects': {
+      const d = hub.device(p.deviceId), client = clients[d.provider];
+      if (!(client instanceof CloudAgent)) throw Error('不支持该项目列表');
+      return client.projects(d.remoteId);
+    }
+    case 'cloudSave': {
+      if (!cloudProviders.includes(p.provider)) throw Error('未知云端 Agent');
+      const provider = p.provider as typeof cloudProviders[number];
+      const client = clients[provider] as CloudAgent;
+      await client.configure(p.disconnect === true ? null : p);
+      clearDeviceOptions(provider);
+      hub.forget(provider);
+      await hub.restore([provider]);
+      void hub.refresh(true);
+      return null;
+    }
     case 'dshRemoteSave':
       await dsh.configure(p.url ? { url: p.url, name: p.name || 'DSH' } : null); hub.forget('deepseek');
       await hub.restore(['deepseek']); void hub.refresh(true); await settings(); return dsh.publicConfig;
