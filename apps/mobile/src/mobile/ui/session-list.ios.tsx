@@ -28,7 +28,7 @@ const Rows = memo(function Rows({ sections, plain, refresh, renderSession }: Pic
   return <Host style={{ flex: 1 }}>
     <List modifiers={[listStyle(plain || pooled ? 'plain' : 'insetGrouped'), refreshable(refresh)]}>
       {pooled ? <List.ForEach data={pooled} keyExtractor={listKey} estimatedItemSize={72}>{render}</List.ForEach>
-        : sections.map((section, index) => <Section key={section.id} title={section.title}>
+        : sections.map((section, index) => <Section key={section.id} title={section.title || undefined}>
           <List.ForEach data={section.data} keyExtractor={listKey} overscanCount={index ? 5 : 10} estimatedItemSize={78}>
             {render}
           </List.ForEach>

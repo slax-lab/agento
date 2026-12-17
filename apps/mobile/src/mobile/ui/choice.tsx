@@ -12,7 +12,11 @@ export function ChoiceSheet({ title, rows, selected, onSelect, close }: Props) {
   const insets = useSafeAreaInsets();
   const checked = (id: string) => Array.isArray(selected) ? selected.includes(id) : selected === id;
   const query = search.trim().toLowerCase();
-  const data = query ? rows.filter(r => [r.label, r.detail, r.group, r.id].join(' ').toLowerCase().includes(query)) : rows;
+  const terms = query.split(/\s+/);
+  const data = query ? rows.filter(r => {
+    const text = [r.label, r.detail, r.group, r.id].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  }) : rows;
   return <Modal transparent animationType="fade" onRequestClose={close}>
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0005' }}>
       <Pressable onPress={close} accessibilityLabel="取消" style={{ position: 'absolute', inset: 0 }} />

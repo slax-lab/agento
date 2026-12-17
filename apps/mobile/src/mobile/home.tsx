@@ -43,6 +43,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const { focus, unread } = prefs;
   const chosen = (id: FocusFilter) => id === 'unread' ? unread : focus === id;
   const toggle = (id: FocusFilter) => prefs.set(id === 'unread' ? { unread: !unread } : { focus: id === focus ? undefined : id });
+  const [showScope, setShowScope] = useState(false);
   const [choices, setChoices] = useState<Choice[]>();
   const sidebar = useRelayState(s => s.sidebar);
   const hosts = useMemo(() => hostLabels(snapshot.devices), [snapshot.devices]);
@@ -107,6 +108,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   }, [focused, online, snapshot.hasMore, query, paging, sections, more]);
   const hideIcon = useMemo(() => new Set(prefs.grouping === 'agent'
     ? sections.filter(g => g.id.startsWith('agent/')).flatMap(g => g.data.map(s => s.id)) : []), [prefs.grouping, sections]);
+  const displaySections = useMemo(() => group && sections.length === 1 ? [{ ...sections[0], title: '' }] : sections, [sections, group]);
   const renderSession = useCallback((item: HubSession) => (
     <SessionRow session={item} hideIcon={hideIcon.has(item.id)} device={devices.get(item.deviceId)?.name || ''} offline={!!devices.get(item.deviceId)?.offline} actions={actions[item.deviceId] || noActions}
       open={open} act={act} onAppear={item === sections.at(-1)?.data.at(-1) ? more : undefined} />
@@ -119,7 +121,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const androidMenu = [
     { id: 'all', label: '全部对话' }, ...filterItems,
     ...grouping.map(g => ({ id: 'group/' + g.id, label: g.title, group: '分组' })),
-    ...scopes.map(s => ({ id: s.id, label: s.title, group: 'Agent 与设备' })),
+    { id: 'scope', label: '设备与 Agent…', detail: title },
   ];
   const empty = sections.length ? <></> : !online ? <Empty icon="wifiSlash" title="等待 Mac 连接" detail={`${hostName} 恢复中转后，对话会自动同步。`} />
     : !listReady || snapshot.refreshing && !snapshot.sessions.length ? <Empty busy title="正在同步对话" />
@@ -138,7 +140,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
       if (id === 'all') clear();
       else if (id.startsWith('group/')) chooseGroup(id.slice(6) as ListGrouping);
       else if (id.startsWith('focus/')) toggle(id.slice(6) as FocusFilter);
-      else { setGroup(''); prefs.set({ scope: id }); }
+      else if (id === 'scope') setShowScope(true);
     }} />}
   </> : <>
     <Stack.Screen options={{ title: heading, headerLargeTitleEnabled: true }} />
@@ -151,7 +153,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
       <Stack.Toolbar.Menu icon={filtered ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'} accessibilityLabel="筛选与分组">
         <Stack.Toolbar.Menu inline title="显示">
           <Stack.Toolbar.MenuAction icon="tray.full" isOn={!filtered} onPress={clear}>全部对话</Stack.Toolbar.MenuAction>
-          {scopes.map(s => <Stack.Toolbar.MenuAction key={s.id} isOn={prefs.scope === s.id} onPress={() => { setGroup(''); prefs.set({ scope: s.id }); }}>{s.title}</Stack.Toolbar.MenuAction>)}
+          <Stack.Toolbar.MenuAction icon="desktopcomputer" isOn={prefs.scope !== 'all'} onPress={() => setShowScope(true)}>设备与 Agent…</Stack.Toolbar.MenuAction>
         </Stack.Toolbar.Menu>
         <Stack.Toolbar.Menu inline title="筛选">
           {counts.map(f => <Stack.Toolbar.MenuAction key={f.id} isOn={chosen(f.id)} onPress={() => toggle(f.id)}>{f.label + ' · ' + f.count}</Stack.Toolbar.MenuAction>)}
@@ -168,8 +170,12 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     </Stack.Toolbar>
   </>;
   return <>{header}
-    {showGroups && <ChoiceSheet title="查找分组" rows={groups} selected={group} close={() => setShowGroups(false)} onSelect={setGroup} />}
-    <SessionList sections={sections} plain={prefs.grouping === 'recent'} refresh={refresh} renderSession={renderSession}
+    {showScope && <ChoiceSheet title="设备与 Agent" selected={prefs.scope} close={() => setShowScope(false)}
+      rows={[{ id: 'all', label: '全部设备' }, ...scopes.map(s => ({
+        id: s.id, label: s.title.replace(/^设备 · /, ''), group: s.id.startsWith('host/') ? '设备' : 'Agent',
+      }))]} onSelect={scope => { setGroup(''); prefs.set({ scope }); }} />}
+    {showGroups && <ChoiceSheet title="分组" rows={groups} selected={group} close={() => setShowGroups(false)} onSelect={setGroup} />}
+    <SessionList sections={displaySections} plain={prefs.grouping === 'recent'} refresh={refresh} renderSession={renderSession}
       refreshing={refreshing} more={more} empty={empty} />
     {online && snapshot.hasMore && (!!search || filtered || !sections.length) && <Pressable disabled={paging} onPress={more}
       style={{ alignItems: 'center', padding: 12, backgroundColor: color.background }}>
