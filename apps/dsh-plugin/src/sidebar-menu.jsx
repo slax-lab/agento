@@ -109,8 +109,7 @@ export function SidebarMenu({ state, select, create }) {
   }, [menu, active]);
 
   const pins = view?.folders?.filter(f => f.pinned).map(f =>
-    '[data-row-key="workspace:' + CSS.escape(folderPrefix + f.id) + '"] > span:nth-child(3)::after' +
-    '{content:"置顶";font-size:10px;opacity:.62;margin-left:6px;white-space:nowrap}').join('');
+    '[data-row-key="workspace:' + CSS.escape(folderPrefix + f.id) + '"]{--ac-folder-pin:""}').join('');
   const choices = menu && <>
     {views.filter(v => v.mode !== 'projects').map(({ mode, label }) => (
       <MenuItemButton

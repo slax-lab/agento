@@ -832,4 +832,20 @@
   background: transparent; border: 1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius: 9px;
 }
 .ac-rewind .ac-folder-save:not(:disabled) { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-primary, Canvas) }
-:is([data-row-key^="workspace:agent-connect-view/folder/"],[data-row-key="workspace:agent-connect-view/all"]) > span:last-child > button:last-child:not([aria-haspopup]) { display: none }
+:is([data-row-key^="workspace:agent-connect-view/folder/"],[data-row-key="workspace:agent-connect-view/all"]) > span:last-child > button:has([data-icon*="new-chat"]) { display: none }
+
+/* Keep the title column intact. The 16px trailing seat belongs to the
+   resting pin or DSH's menu button, never both. */
+[data-row-key^="workspace:agent-connect-view/folder/"]::after {
+  content: var(--ac-folder-pin, none);
+  flex: 0 0 16px;
+  height: 20px;
+  background: var(--dsw-alias-label-caption);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M10 1.6 13.2 4 11 8.1l.6 3.6-.8 1L2.5 7l.8-1.2 3.5-.6Z' stroke='black' stroke-linejoin='round'/%3E%3Cpath d='m6.6 9.7-3 4.4' stroke='black' stroke-width='1.25'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  [data-row-key^="workspace:agent-connect-view/folder/"]:hover::after { display: none }
+}
+[data-row-key^="workspace:agent-connect-view/folder/"]:has([data-context-menu-trigger][aria-expanded="true"])::after,
+[data-row-key^="workspace:agent-connect-view/folder/"]:focus-within:has([data-context-menu-trigger]:focus-visible)::after { display: none }
