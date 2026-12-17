@@ -823,3 +823,5 @@
 @keyframes ac-reconnecting { to { transform: rotate(1turn); } }
 
 .ac-pending { flex: none; color: var(--dsw-alias-state-business-primary); white-space: nowrap; font-size: 11px; }
+.ac-removed > summary { cursor: pointer; padding: 8px 0 }
+.ac-removed > summary:hover { color: var(--dsw-alias-label-primary) }

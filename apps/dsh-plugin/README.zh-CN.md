@@ -18,13 +18,15 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.81`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.82`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
 进入「设置 → Agent 连接」，添加远程设备或启用配置好的本机 Codex、Kimi Code、Claude Code、OpenCode 等 CLI。启用前请检查各 Agent 的启动权限。完全访问允许 CLI 修改文件和运行命令，关闭后遵循 CLI 自身的权限配置。
 
 ## 在项目里工作
+
+- 右键点击离线设备的分组或对话，选择「移除离线设备」，也可以在「设置 → Agent 连接 → 远程 Agent」中移除。此操作保留远端对话和配对。展开「已移除的设备」可恢复显示。
 
 - 新建对话时先选 Agent。远程 Codex 和 Kimi Code 支持浏览目标设备的目录，或输入那台设备上的绝对路径。
 - 点击模型选择器或输入 `/model` 切换模型。Kimi 按提供方分组，本机 Kimi 需要 CLI 支持 `kimi provider list --json` 才能读取模型列表。

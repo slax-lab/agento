@@ -20,11 +20,13 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.81`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.82`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
 ## Connect your first agent
+
+Right-click an offline device group or conversation and choose **Remove offline device** (移除离线设备). You can also remove it under **Settings → Agent connections → Remote agents**. Remote conversations and pairing are preserved. Expand **Removed devices** to restore visibility.
 
 Open **Settings → Agent Connect**. Select your agent under **Remote agents** to sign in, or enable a configured CLI under **Local Agents**. Start a conversation, choose an agent and select its project and model.
 

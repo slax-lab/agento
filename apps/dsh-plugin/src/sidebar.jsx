@@ -3,7 +3,8 @@ import { attentionOf } from './agent-activity.mjs';
 import { pendingLabel } from './agent-activity.jsx';
 import { trackFork } from './fork-progress.mjs';
 import React, { useMemo, useSyncExternalStore } from 'react';
-import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
+import { RemoveDevice } from './device-removal.jsx';
+import { groupMarks, offlineDevices, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
@@ -49,6 +50,11 @@ function GroupMarks({ useSessions, useWorkspaces }) {
       folder + ' > svg{visibility:hidden}';
   }).join('\n'), [marks]);
   return <style>{rules}</style>;
+}
+
+function RemovalDialog({ store }) {
+  const device = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return device ? <RemoveDevice device={device} close={() => store.set(null)} /> : null;
 }
 
 function ForkNotice({ store }) {
@@ -97,6 +103,20 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
       name, id: 'agent-connect.mark', order: 20, inject: rowHooks,
     }, AgentMark);
   });
+  const removal = storeFactory(null);
+  for (const target of ['session', 'workspace']) ctx.effect(() => ctx.contextMenus.register({
+    id: 'agent-connect.remove-device.' + target, target, order: 280,
+    observe: () => [ctx.sessions.list, ctx.workspaces.list],
+    resolve: item => {
+      const devices = offlineDevices(item, ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot().items);
+      return devices.map((device, index) => ({
+        id: 'remove-device-' + index,
+        label: '移除离线设备' + (devices.length > 1 ? ' · ' + device.agent + ' · ' + device.name : ''),
+        danger: true, icon: { key: 'workspace.delete' },
+        run: () => removal.set(device),
+      }));
+    },
+  }));
   const notice = storeFactory(null);
   let hide;
   function publish(value) {
@@ -134,6 +154,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     name: 'shell.overlay', id: 'agent-connect.sidebar',
   }, props => <>
     <ForkNotice store={notice} />
+    <RemovalDialog store={removal} />
     <GroupMarks {...props} />
     <SidebarMenu state={state} select={selectFromMenu} />
   </>));

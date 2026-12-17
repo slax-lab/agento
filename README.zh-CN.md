@@ -20,11 +20,13 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.81`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.82`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
 ## 接入第一个 Agent
+
+右键点击离线设备的分组或对话，选择「移除离线设备」，也可以在「设置 → Agent 连接 → 远程 Agent」中移除。此操作保留远端对话和配对。展开「已移除的设备」可恢复显示。
 
 打开「设置 → Agent 连接」。在「远程 Agent」中选择要连接的 Agent 并授权。使用本机 Agent 时，在「本机 Agent」中启用已配置的 CLI。新建对话时先选 Agent，再选对应的项目和模型。
 

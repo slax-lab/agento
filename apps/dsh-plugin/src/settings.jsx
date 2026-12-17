@@ -1,4 +1,5 @@
 import { agentNames as names } from '@agento/core/mentions';
+import { RemoveDevice } from './device-removal.jsx';
 import { agentConnections, remoteName } from './remote-connections.mjs';
 import { localAgentIDs, isACP } from '@agento/core/local-launch';
 import { registerBalance } from './balance.jsx';
@@ -238,21 +239,27 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   );
 }
 
-function DeviceRows({ devices, pair, disabled }) {
-  return devices.map(d => {
-    const pending = d.access === 'pairing-required';
-    const ready = d.access === 'ready' && !d.reconnecting;
-    const online = ready && d.status === 'online';
-    const text = pending ? '待配对' : d.reconnecting ? '重连中' : online ? '在线' :
-      ready && d.status === 'offline' ? '离线' : '待核验';
-    return (
-      <Line key={d.id} icon={IconGlobeOutlineRegular} title={d.name}>
-        {pending && pair ?
-          <Button {...btn} disabled={disabled} onClick={() => pair(d)}>配对</Button> :
-          <Indicator tone={online ? 'on' : !ready ? 'wait' : ''}>{text}</Indicator>}
-      </Line>
-    );
-  });
+function DeviceRows({ devices, pair, disabled, connections }) {
+  const [selected, select] = useState(null);
+  return <>
+    {devices.map(d => {
+      const pending = d.access === 'pairing-required';
+      const ready = d.access === 'ready' && !d.reconnecting;
+      const online = ready && d.status === 'online';
+      const text = pending ? '待配对' : d.reconnecting ? '重连中' : online ? '在线' :
+        d.status === 'offline' ? '离线' : '待核验';
+      return (
+        <Line key={d.id} icon={IconGlobeOutlineRegular} title={d.name}>
+          {pending && pair ?
+            <Button {...btn} disabled={disabled} onClick={() => pair(d)}>配对</Button> :
+            <Indicator tone={online ? 'on' : !ready ? 'wait' : ''}>{text}</Indicator>}
+          {d.status === 'offline' && !d.reconnecting && !d.local &&
+            <Button size="sm" variant="ghost" disabled={disabled || connections.busy} onClick={() => select(d)}>移除</Button>}
+        </Line>
+      );
+    })}
+    {selected && <RemoveDevice device={selected} close={() => select(null)} refresh={connections.load} />}
+  </>;
 }
 
 function LinkForm({ accountId, device, connections: c, close }) {
@@ -304,11 +311,11 @@ function CodexConnections({ connections: c, hosts, disabled }) {
             </Line>
             {active && <LinkForm key={pairing.device?.id || 'new'} accountId={a.id} device={pairing.device}
               connections={c} close={() => setPairing(undefined)} />}
-            <DeviceRows devices={devices} pair={a.authorized ? pair : undefined} disabled={disabled} />
+            <DeviceRows connections={c} devices={devices} pair={a.authorized ? pair : undefined} disabled={disabled} />
           </section>
         );
       })}
-      <DeviceRows devices={hosts.filter(d => !accounts.some(a => a.id === d.accountId))} />
+      <DeviceRows connections={c} devices={hosts.filter(d => !accounts.some(a => a.id === d.accountId))} />
       <div className="ac-actions">
         <Button size="sm" variant="outline" icon={<IconPlusOutlineRegular size={14} />}
           disabled={disabled} onClick={() => login()}>添加账号</Button>
@@ -355,13 +362,13 @@ function RemoteAgents({ connections: c }) {
               {open && <div className="ac-remote-details" id={'ac-details-' + id}>
                 {id === 'codex' && <CodexConnections connections={c} hosts={hosts} disabled={disabled} />}
                 {id === 'kimi' && <>
-                  <DeviceRows devices={hosts} />
+                  <DeviceRows connections={c} devices={hosts} />
                   <Button {...btn} disabled={disabled} onClick={() => c.load({ action: 'login', provider: 'kimi' })}>
                     {account?.connected ? '重新授权' : '授权登录'}
                   </Button>
                 </>}
                 {id === 'deepseek' && <>
-                  <DeviceRows devices={hosts} />
+                  <DeviceRows connections={c} devices={hosts} />
                   <LinkForm connections={c} close={() => setExpanded('')} />
                 </>}
                 {account?.error && <p className="ac-alert" role="alert">{account.error}</p>}
@@ -370,6 +377,19 @@ function RemoteAgents({ connections: c }) {
           );
         })}
       </div>
+      {c.data.removedDevices?.length > 0 && <details className="ac-removed">
+        <summary className="ac-muted">已移除的设备（{c.data.removedDevices.length}）</summary>
+        <div className="ac-card ac-list">
+          {c.data.removedDevices.map(d => {
+            const account = c.data.codexAccounts?.find(a => a.id === d.accountId);
+            return <Line key={d.id} title={d.name} image={brandIcon(d.provider)}
+              detail={[remoteName(d.provider), account?.email || account?.label].filter(Boolean).join(' · ')}>
+              <Button size="sm" variant="ghost" disabled={disabled}
+                onClick={() => c.load({ action: 'restoreDevice', deviceId: d.id, confirm: d.id })}>恢复显示</Button>
+            </Line>;
+          })}
+        </div>
+      </details>}
     </>
   );
 }

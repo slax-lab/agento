@@ -65,3 +65,17 @@ export class SidebarPreferences {
     await this.unit.close();
   }
 }
+
+// Bonjour groups can contain several independent accounts or providers.
+export function offlineDevices(item, list, items) {
+  const { sessionId, workspaceId } = item;
+  const ids = sessionId ? [sessionId] : /^agent-connect-view\/(agent|host|device)\//.test(workspaceId)
+    ? items.find(w => w.workspaceId === workspaceId)?.sessionIds : [];
+  const devices = new Map();
+  for (const id of ids || []) {
+    const o = rowOrigin(list, id);
+    if (o?.online !== false || o.local || o.reconnecting || !o.id) continue;
+    devices.set(o.id, { id: o.id, name: o.device, provider: o.provider, agent: o.agent });
+  }
+  return [...devices.values()];
+}

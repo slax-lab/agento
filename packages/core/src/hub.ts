@@ -31,6 +31,11 @@ export type HubAdapter = {
   readonly listsOffline?: boolean;
 };
 export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
+type RemovedDevice = Pick<HubDevice, 'id' | 'name' | 'provider' | 'remoteId'>;
+function remoteDevice(d: RemovedDevice) {
+  return d && ['codex', 'kimi', 'deepseek'].includes(d.provider) && typeof d.name === 'string' &&
+    typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
+}
 export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
@@ -68,6 +73,7 @@ export function sessionMetadata(device: HubDevice, session: Session): HubSession
 export class AgentHub {
   private accounts = new Map<ProviderID, HubAccount>();
   private devices = new Map<string, HubDevice>();
+  private removed = new Map<string, RemovedDevice>();
   private sessions = new Map<string, HubSession>();
   private cursors = new Map<string, string>();
   private loadingDevices = new Set<string>();
@@ -89,6 +95,32 @@ export class AgentHub {
   private refreshTask?: Promise<void>;
   constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void,
     private enabled: (id: ProviderID) => boolean = () => true) {}
+  // Keep exclusions separate from the rotating conversation index. A stale
+  // cache or a discovery already in flight must not recreate a removed device.
+  seedRemoved(value: unknown) {
+    if (Array.isArray(value)) for (const d of value) if (remoteDevice(d)) this.removed.set(d.id, d);
+  }
+  removedDevices() { return [...this.removed.values()]; }
+  removeDevice(id: string, persist: (devices: RemovedDevice[]) => void) {
+    const d = this.device(id);
+    if (!remoteDevice(d) || d.status !== 'offline' || d.reconnecting || this.adapters[d.provider]?.hasLiveConnection?.(d.remoteId))
+      throw Error('只能移除已离线的远程设备，请刷新后重试');
+    const record = { id, name: d.name, provider: d.provider, remoteId: d.remoteId };
+    persist([...this.removedDevices(), record]);
+    this.removed.set(id, record);
+    this.devices.delete(id);
+    this.cursors.delete(id);
+    this.emptyListings.delete(id);
+    this.failures.delete(id);
+    this.catchUp.delete(id);
+    for (const [key, row] of this.sessions) if (row.deviceId === id) this.sessions.delete(key);
+    this.emit();
+  }
+  restoreDevice(id: string, persist: (devices: RemovedDevice[]) => void) {
+    if (!this.removed.has(id)) throw Error('设备已恢复，请刷新列表');
+    persist(this.removedDevices().filter(d => d.id !== id));
+    this.removed.delete(id);
+  }
   snapshot(): HubSnapshot {
     const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
     const visible = [...this.sessions.values()].filter(s => {
@@ -115,7 +147,7 @@ export class AgentHub {
   }
   seed(value?: Partial<HubSnapshot>) {
     for (const device of Array.isArray(value?.devices) ? value.devices : []) {
-      if (!device || typeof device.id !== 'string' || typeof device.remoteId !== 'string' ||
+      if (!device || typeof device.id !== 'string' || this.removed.has(device.id) || typeof device.remoteId !== 'string' ||
           !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek') continue;
       const { reconnecting: _, ...cached } = device;
       this.devices.set(device.id, { ...cached, offlineCache:false, status: 'unknown', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
@@ -187,7 +219,9 @@ export class AgentHub {
           if (localCodex) account.connected = devices.some(d => d.status === 'online');
           const found = new Set<string>();
           for (const d of devices) {
-            const id = identity(account.id, d.device_id); found.add(id);
+            const id = identity(account.id, d.device_id);
+            if (this.removed.has(id)) continue;
+            found.add(id);
             const access = account.id !== 'codex' || d.pairing === 'paired' ? 'ready' : d.pairing === 'unknown' ? 'unknown' : 'pairing-required';
             const prior = this.devices.get(id);
             const offlineCache = (access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache))
@@ -204,6 +238,7 @@ export class AgentHub {
               continue;
             }
             this.devices.set(id, { ...prior, id, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
+              reconnecting: d.status === 'online' ? prior?.reconnecting : undefined,
               status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });
             if (access !== 'ready') { this.cursors.delete(id); this.failures.delete(id); }
@@ -213,6 +248,7 @@ export class AgentHub {
             const unavailable = missed.has(d.id);
             if (unavailable && this.live(d) && this.adapters.codex?.canReadOffline?.(d.remoteId)) continue;
             d.status = unavailable ? 'unknown' : 'offline';
+            d.reconnecting = undefined;
             if (account.id === 'deepseek') d.offlineCache = false;
             this.emptyListings.delete(d.id);
             if (account.id === 'codex') {
@@ -346,6 +382,7 @@ export class AgentHub {
   device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
   session(id: string) { const value = this.sessions.get(id); if (!value) throw new Error('会话不存在，请刷新'); return value; }
   upsert(device: HubDevice, session: Session, emit = true) {
+    if (this.removed.has(device.id)) throw Error('设备已移除');
     const value = sessionMetadata(device, session);
     const id = value.id;
     const previous = this.sessions.get(id);

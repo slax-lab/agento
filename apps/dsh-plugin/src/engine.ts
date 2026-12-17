@@ -627,6 +627,7 @@ const commands = new Set([
   'kimiAttachment',
   'mapModel',
   'codexAccounts',
+  'removedDevices', 'removeDevice', 'restoreDevice',
   'cancelLogin',
   'dshRemoteSave',
   'localAgent',

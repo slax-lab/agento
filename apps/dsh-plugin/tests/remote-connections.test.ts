@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { offlineDevices } from '../src/sidebar-view.mjs';
 import { agentConnections, remoteName } from '../src/remote-connections.mjs';
 import { registerPreferences } from '../src/preferences.mjs';
 
@@ -33,6 +34,7 @@ test('a Codex pairing stays with its selected account and refuses changed device
   } } }, {
     index: { accounts: [], devices }, start() {},
     call(method: string, p: any) {
+      if (method === 'removedDevices') return [];
       if (method === 'codexAccounts') return [{ id: 'primary' }, { id: accountId }];
       writes.push([method, p]);
     },
@@ -49,4 +51,47 @@ test('a Codex pairing stays with its selected account and refuses changed device
   assert.deepEqual(writes, [['pair', { accountId, code: '12345678', environmentId: remoteId }]]);
   assert.equal((await request({ action: 'pair', code: 'test', accountId: 'primary' })).ok, true);
   assert.deepEqual(writes[1], ['pair', { code: 'test', accountId: 'primary' }]);
+});
+
+test('offline device actions resolve a session or an Agent/device group, never a whole mixed project', () => {
+  const byId: any = {};
+  for (const [key, id, state] of [['a','one','offline'], ['b','one','offline'], ['c','two','offline'],
+    ['d','three','online'], ['e','four','local'], ['f','five','reconnecting']]) {
+    byId['agent-connect-' + key] = { projectionValues: { agentConnectOrigin: {
+      id, device: 'Mac mini', provider: 'kimi', online: state === 'online',
+      local: state === 'local', reconnecting: state === 'reconnecting',
+    } } };
+  }
+  const group = (kind: string) => {
+    const workspaceId = 'agent-connect-view/' + kind + '/mac';
+    return offlineDevices({ workspaceId }, { byId }, [{ workspaceId, sessionIds: Object.keys(byId) }]);
+  };
+  assert.deepEqual(group('host').map(d => d.id), ['one','two']);
+  assert.deepEqual(group('project'), []);
+  assert.deepEqual(offlineDevices({ sessionId: 'agent-connect-b' }, { byId }, []).map(d => d.id), ['one']);
+});
+
+test('device removal rejects unconfirmed requests and protects queued or in-flight messages', async () => {
+  let handler: any;
+  const calls: string[] = [];
+  const queue = { items: ['draft'], inFlight: false };
+  const delivering = new Map();
+  registerPreferences({ effect: (fn: any) => fn(), connection: { fetch: {
+    register(route: any) { if (route.path.endsWith('/connections')) handler = route.fetch; },
+  } } }, {
+    index: { accounts: [], devices: [] }, start() {},
+    rows: new Map([['a', { row: { deviceId: 'mac' } }]]), queues: new Map([['a',queue]]), delivering,
+    call(method: string) { if (method === 'removeDevice') calls.push(method); return []; },
+  });
+  const request = async (confirm: string) => (await handler({ json: () => ({ action: 'removeDevice', deviceId: 'mac', confirm }) })).json();
+  assert.equal((await request('other')).ok, false);
+  assert.equal((await request('mac')).ok, false);
+  queue.items = []; queue.inFlight = true;
+  assert.equal((await request('mac')).ok, false);
+  queue.inFlight = false; delivering.set('a', 1);
+  assert.equal((await request('mac')).ok, false);
+  delivering.clear();
+  assert.deepEqual(calls, []);
+  assert.equal((await request('mac')).ok, true);
+  assert.deepEqual(calls, ['removeDevice']);
 });

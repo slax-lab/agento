@@ -50,7 +50,19 @@ export function registerPreferences(ctx, source) {
                 const { action, provider, code, accountId } = input;
                 if (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 64))
                   throw Error('无效的 Codex 账号');
-                if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
+                if (action === 'removeDevice' || action === 'restoreDevice') {
+                  const { deviceId } = input;
+                  if (typeof deviceId !== 'string' || !deviceId || deviceId !== input.confirm) throw Error('请确认设备后重试');
+                  if (action === 'removeDevice') {
+                    for (const [id, { row }] of source.rows) {
+                      if (row.deviceId !== deviceId) continue;
+                      const queue = source.queues.get(id);
+                      if (queue?.items.length || queue?.inFlight || source.delivering.has(id))
+                        throw Error('该设备还有未发送的消息，请先处理后再移除');
+                    }
+                  }
+                  await source.call(action, { deviceId });
+                } else if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
                   source.login = null;
                   await source.call('login', { provider, accountId });
                 } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096) {
@@ -73,6 +85,9 @@ export function registerPreferences(ctx, source) {
                 const { accounts, devices } = source.index;
                 value = {
                   accounts,
+                  removedDevices: (await source.call('removedDevices')).map(({ id, name, provider, remoteId }) => ({
+                    id, name, provider, ...(provider === 'codex' && { accountId: codexDeviceOwner(remoteId) }),
+                  })),
                   codexAccounts: await source.call('codexAccounts'),
                   devices: devices.map(({ id, name, status, access, provider, remoteId, reconnecting }) => ({
                     id,

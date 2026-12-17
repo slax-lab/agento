@@ -20,7 +20,7 @@ import { acpAgentIDs, localAgentIDs, localAgentSettings, type LocalAgentID } fro
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
 import { agentTools, TaskDeduplicator } from '@agento/core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
-import { platformCall, emit, socket } from './platform';
+import { platform, platformCall, emit, socket } from './platform';
 import { CodexAccounts } from '@agento/core/codex-accounts';
 import { CodexClient, type CodexIO } from '@agento/core/codex';
 import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
@@ -731,6 +731,7 @@ async function command(method: string, p: any) {
           preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
       dispatchJournal.restore(preferences.dispatchTasks || []); await settings();
+      hub.seedRemoved(platform().store.load('removed-devices'));
       if (!p.localOnly) hub.seed(await platformCall<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined);
       summariesReady = true;
@@ -920,6 +921,23 @@ async function command(method: string, p: any) {
       const e = open(p.key), c = e.conversation; if (!c.turns.length || !c.agentId) return null;
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);
       e.conversation = { ...e.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...e.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) }; cacheConversation(e); return null;
+    }
+    case 'removedDevices': return hub.removedDevices();
+    case 'removeDevice':
+      hub.removeDevice(p.deviceId, rows => platform().store.write('removed-devices', rows));
+      desktopSnapshots.flush();
+      return null;
+    case 'restoreDevice': {
+      hub.restoreDevice(p.deviceId, rows => platform().store.write('removed-devices', rows));
+      // Return the refreshed list when available, without waiting on an unrelated slow account.
+      let timer;
+      try {
+        await Promise.race([hub.refresh(true), new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
+      } finally {
+        clearTimeout(timer);
+        desktopSnapshots.flush();
+      }
+      return null;
     }
     case 'codexAccounts': {
       if (!(activeCodex instanceof CodexAccounts)) throw Error('当前未启用多账号');
