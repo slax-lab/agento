@@ -1,0 +1,47 @@
+import { randomUUID } from 'node:crypto';
+import { pinImportedSession } from './workspaces.mjs';
+import { sessionId } from './history.mjs';
+
+// Translate only imported sessions. Never pass a phone-supplied DSH id to the registry.
+export async function phoneAction(source, method, input) {
+  if (source.disposed || source.recovering) throw Error('DSH 正在重连');
+  const id = source.rowIds.get(input.key);
+  if (method === 'mobileRewind') {
+    if (!id) throw Error('会话不可用');
+    const { thread, done } = source.acquire(id);
+    try {
+      await thread.watch;
+      const deadline = Date.now() + 8000;
+      while (!thread.closed && !thread.live && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 80));
+      await thread.mediaQueue;
+      const turn = thread.history.turns().find(t => t.turn_id === input.turn);
+      if (!turn || thread.history.rewindOpener(turn)?.item_id !== input.item ||
+          thread.history.turns().at(-1)?.turn_id !== input.tail) throw Error('历史已变化，请重新选择已结束的轮次');
+      const messageId = sessionId(JSON.stringify([input.key, input.turn, input.item]));
+      if (input.revision === undefined) return await source.rewind(id, { action: 'rewindPreview', messageId });
+      return await source.rewind(id, { action: 'rollback', messageId, confirm: id, revision: input.revision });
+    } finally { done(); }
+  }
+  if (method !== 'sidebar') throw Error('不支持的手机操作');
+  await source.preferences.ready;
+  const registry = source.ctx.workspaceRegistry;
+  if (input.action !== 'list') {
+    if (!id || !source.rows.has(id) || source.archives.rows.has(id)) throw Error('会话已不可用');
+    if (input.action === 'pin') {
+      if (input.pinned) await pinImportedSession(source, id);
+      else await registry.unpinSession(id);
+    } else {
+      if (!['create','move','folderPin'].includes(input.action)) throw Error('无法整理会话');
+      await source.preferences.edit({ ...input, sessionId: id, action: input.action === 'folderPin' ? 'pin' : input.action }, randomUUID);
+      source.invalidateGroups();
+    }
+  }
+  const keys = ids => ids.map(k => source.rows.get(k)?.row.id).filter(Boolean);
+  return {
+    pins: keys(registry?.pinnedSessionIds || []),
+    folders: (source.preferences.state.folders || []).map(f => ({
+      id: f.id, name: f.name, pinned: f.pinned, members: keys(f.members),
+    })),
+  };
+}

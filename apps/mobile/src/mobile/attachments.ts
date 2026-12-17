@@ -37,11 +37,3 @@ export async function pickFiles(caps: AgentCapabilities, count: number): Promise
   }
   return out;
 }
-// Chunked upload over the relay; the Mac assembles the Attachment for this reader only.
-export async function uploadAttachments(request: (method: string, params: any) => Promise<any>, key: string, attachments: Attachment[]) {
-  for (const a of attachments) {
-    const field = a.text != null ? 'text' : 'data', content = a[field] || '';
-    for (let offset = 0; offset < content.length || offset === 0; offset += 40000) await request('attachment', { key, id: a.id, name: a.name, mime: a.mime, size: a.size, field, offset, total: content.length, chunk: content.slice(offset, offset + 40000) });
-  }
-  return attachments.map(a => a.id);
-}

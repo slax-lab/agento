@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { phoneAction } from '../src/phone-actions.mjs';
 import { Uploads } from '../src/uploads.mjs';
 import { approvalFor, approvalIdentity, decisionFor } from '../src/controls';
 import { bindDesktop, describe, selectModel } from '../src/desktop.mjs';
@@ -96,6 +97,10 @@ test('DSH confirms the exact rewind point, blocks stale or busy writes and opens
   await assert.rejects(runTool(source, { ...request, confirm: id }), /重新选择/);
   const last = await preview();
   assert.equal(last.count, 2);
+  const phone = { key: row.id, turn: '1', item: 'user_message', tail: '2' };
+  assert.deepEqual(await phoneAction(source, 'mobileRewind', phone), last);
+  await assert.rejects(phoneAction(source, 'mobileRewind', { ...phone, tail: '1' }), /历史已变化/);
+  await assert.rejects(phoneAction(source, 'mobileRewind', { ...phone, revision }), /重新选择/);
   source.queues.set(id, { items: [{}] });
   await assert.rejects(preview(), /排队/);
   source.queues.delete(id);
@@ -1532,4 +1537,24 @@ test('changing an existing conversation permission is project-scoped and never t
   features.reconnecting = true;
   await assert.rejects(pick('read-only'), /连接/);
   assert.deepEqual(events, ['sid']);
+});
+
+test('phone sidebar projects only imported sessions and maps folder operations to the DSH registry', async () => {
+  const id = sessionId(row.id);
+  const seen: any[] = [];
+  const source = {
+    rowIds: new Map([[row.id, id]]), rows: new Map([[id, { row }]]), archives: { rows: new Map() },
+    ctx: { workspaceRegistry: { pinnedSessionIds: ['native', id] } },
+    preferences: {
+      state: { folders: [{ id: 'f', name: 'Folder', pinned: true, members: [id, 'native'] }] },
+      edit(input: any) { seen.push(input); },
+    }, invalidateGroups() { seen.push('changed'); },
+  };
+  const sidebar = await phoneAction(source, 'sidebar', { action: 'list' });
+  assert.deepEqual(sidebar.pins, [row.id]);
+  assert.deepEqual(sidebar.folders[0].members, [row.id]);
+  await assert.rejects(phoneAction(source, 'sidebar', { action: 'move', key: 'native', id: 'f' }), /不可用/);
+  await phoneAction(source, 'sidebar', { action: 'move', key: row.id, id: 'f' });
+  assert.equal(seen[0].sessionId, id);
+  assert.equal(seen[1], 'changed');
 });

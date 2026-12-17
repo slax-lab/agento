@@ -1,9 +1,9 @@
+import { ReminderOptions } from "./notifications";
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import { Stack, router } from 'expo-router';
 import Constants from 'expo-constants';
-import { Gauge, HStack, ProgressView, Text, VStack } from '@expo/ui/swift-ui';
-import { font, foregroundStyle, gaugeStyle, tint } from '@expo/ui/swift-ui/modifiers';
+import { Quota } from './ui/quota';
 import type { DeviceQuota } from '@agento/core/quota';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage, relayServer } from '@agento/transport/protocol';
@@ -12,24 +12,8 @@ import { Action, Group, Row, Sheet, Value } from './ui/form';
 import { success } from './ui/haptics';
 import { forgetDeviceActions } from './session-actions';
 
-const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
-function Quota({ row }: { row: DeviceQuota }) {
-  const title = `${agentName(row.provider)} · ${row.accountName || deviceName(row.deviceName)}`;
-  if (Platform.OS !== 'ios') return <Row title={title} detail={row.windows.map(w => `${w.label} 剩余 ${Math.round(w.remainingPercent)}%`).concat(row.balances.map(b => `${b.label} ${b.amount}`)).join('  ') || row.error || row.note} />;
-  return <VStack alignment="leading" spacing={8}>
-    <HStack spacing={6}><Text modifiers={[font({ weight: 'medium' })]}>{title}</Text>{row.plan ? <Text modifiers={[font({ size: 13 }), secondary]}>{row.plan}</Text> : <></>}</HStack>
-    {row.status === 'loading' ? <ProgressView /> : <></>}
-    {row.windows.map(w => <Gauge key={w.id} value={w.remainingPercent / 100} modifiers={[gaugeStyle('linearCapacity'), tint(w.remainingPercent < 15 ? 'red' : w.remainingPercent < 40 ? 'orange' : 'green')]}>
-      <Text modifiers={[font({ size: 13 })]}>{`${w.label} · 剩余 ${Math.round(w.remainingPercent)}%${w.resetsAt ? ` · ${relativeReset(w.resetsAt)}重置` : ''}`}</Text>
-    </Gauge>)}
-    {row.balances.map(b => <Text key={b.label} modifiers={[font({ size: 13 }), secondary]}>{`${b.label}：${b.amount}${b.unit ? ' ' + b.unit : ''}`}</Text>)}
-    {row.error || row.note ? <Text modifiers={[font({ size: 12 }), secondary]}>{row.error || row.note || ''}</Text> : <></>}
-  </VStack>;
-}
-function relativeReset(at: string) { const ms = Date.parse(at) - Date.now(); if (!Number.isFinite(ms) || ms <= 0) return ''; const h = Math.round(ms / 3600000); return h < 1 ? `${Math.max(1, Math.round(ms / 60000))} 分钟后` : h < 48 ? `${h} 小时后` : `${Math.round(h / 24)} 天后`; }
-
 export default function Settings() {
-  const { credentials, request, reconnect, forget } = useRelay();
+  const { hosts, switchHost, credentials, request, reconnect, forget } = useRelay();
   const status = useRelayState(s => s.status), online = useRelayState(s => s.connected && s.online), devices = useRelayState(s => s.snapshot.devices);
   const features = useRelayState(s => s.workspace.features), tasks = useRelayState(s => s.workspace.dispatchTasks), pushed = useRelayState(s => s.quotas);
   const [quotas, setQuotas] = useState<DeviceQuota[] | null>(null), [loading, setLoading] = useState(false);
@@ -50,7 +34,10 @@ export default function Settings() {
     <Stack.Toolbar placement="right"><Stack.Toolbar.Button variant="done" onPress={() => router.back()}>完成</Stack.Toolbar.Button></Stack.Toolbar>
     <Sheet>
       <Group title="Mac" footer="手机通过这台 Mac 访问 Agent。账号登录、主机配对和权限设置在 Mac 客户端完成。">
-        <Value label="名称">{credentials?.hostName || '—'}</Value>
+        {hosts.map(h => <Row key={h.hostId} title={h.hostName} detail={h.hostId.slice(-6)}
+          value={h.hostId === credentials?.hostId ? '当前' : '切换'}
+          onPress={h.hostId === credentials?.hostId ? undefined : () => void switchHost(h.hostId).then(() => router.dismissAll(), e => Alert.alert('无法切换', errorMessage(e)))} />)}
+        <Action title="扫码添加 Mac" icon="qrcode" onPress={() => router.push('/pair')} />
         <Value label="状态">{online ? '已连接' : status}</Value>
         {!online && <Action title="重新连接" icon="arrow.clockwise" onPress={reconnect} />}
       </Group>
@@ -63,7 +50,8 @@ export default function Settings() {
           ]) : undefined} />) : <Row title={online ? '没有接入的 Agent' : '等待 Mac 连接'} />}
         {online && <Action title="刷新" icon="arrow.clockwise" onPress={() => void request('refresh').catch(() => {})} />}
       </Group>
-      {quotaSupported && online && <Group title="额度" footer="同一账号在多台设备上的额度只显示一份。">
+      <ReminderOptions />
+      {quotaSupported && online && <Group title="余额" footer="同一账号在多台设备上的额度只显示一份。">
         {rows.length ? rows.map(r => <Quota key={r.id} row={r} />) : <Row title={loading ? '正在读取…' : '没有额度信息'} />}
         <Action title={loading ? '正在刷新…' : '刷新额度'} icon="arrow.clockwise" disabled={loading} onPress={() => void loadQuotas(true)} />
       </Group>}

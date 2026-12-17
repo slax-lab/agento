@@ -8,12 +8,12 @@ function system(args) {
 }
 
 export class PluginRuntime {
-  constructor(onEvent, onExit) {
+  constructor(onEvent, onExit, phone) {
     this.onExit = onExit;
     this.pending = new Set();
     this.engine = load('./engine.cjs')((kind, data) => {
       if (!this.closing) onEvent(kind, data);
-    }, system);
+    }, system, phone);
   }
   call(method, params = {}) {
     if (this.closing) return Promise.reject(Error('插件已停用'));

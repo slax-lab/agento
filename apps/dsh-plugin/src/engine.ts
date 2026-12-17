@@ -1,4 +1,5 @@
 import {
+  phoneBridge,
   aiTool,
   cachedOptions,
   canLead,
@@ -603,6 +604,7 @@ async function dispatch(method: string, params: any) {
 }
 
 const commands = new Set([
+  'phoneGroups',
   'boot',
   'index',
   'watch',
@@ -640,7 +642,8 @@ const commands = new Set([
   'shutdown',
 ]);
 
-export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any) {
+export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any, phone?: typeof phoneBridge.action) {
+  phoneBridge.action = phone;
   const env = init(onEvent, system, command);
   let stopping = false;
   return {
@@ -654,6 +657,7 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
         }
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
+        if (method === 'phoneGroups') return phoneBridge.refresh();
         if (method === 'phoneState') return env.phoneInfo();
         return structuredClone((await dispatch(method, p)) ?? null);
       } catch (error) {

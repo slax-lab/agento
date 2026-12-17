@@ -1,17 +1,12 @@
 import { Alert, Platform } from 'react-native';
 import { router } from 'expo-router';
-import type { DeviceOptions, SessionAction } from '@agento/core/agent';
+import type { SessionAction } from '@agento/core/agent';
 import type { HubSession } from '@agento/core/hub';
 import { success } from './ui/haptics';
 import type { RowAction } from './ui/session-row-types';
 
 // Actions are those the session's own Agent advertises; the Mac validates each one again.
-const cache = new Map<string, Promise<DeviceOptions>>();
-export function deviceActions(request: (method: string, params: any) => Promise<any>, deviceId: string, refresh = false) {
-  if (refresh || !cache.has(deviceId)) { const value = request('deviceOptions', { deviceId }) as Promise<DeviceOptions>; cache.set(deviceId, value); value.catch(() => cache.delete(deviceId)); }
-  return cache.get(deviceId)!;
-}
-export function forgetDeviceActions() { cache.clear(); }
+export { deviceActions, forgetDeviceActions } from '../relay/options';
 export function runSessionAction(request: (method: string, params: any) => Promise<any>, s: HubSession, action: RowAction, report: (title: string, e: unknown) => void, after?: (action: RowAction, result: any) => void) {
   const go = async (value?: string) => {
     try {

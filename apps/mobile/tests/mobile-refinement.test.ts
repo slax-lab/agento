@@ -153,15 +153,18 @@ test('current Mac builds stream patches; a patch that does not fit triggers one 
     assert.deepEqual(f.state().snapshot.sessions.map(s => s.id), ['a', 'b']);
     const pending = f.client.select('a'); f.reply('select'); await pending;
     let server: Conversation = chat('hello');
-    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
+    assert.equal(f.sent.find(m => m.method === 'sync').params.thin, true);
+    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', capabilities: { models: [{ id: 'sample' }] }, patch: chats.next(server) } });
     const first = f.state().conversation.turns[0];
     server = { ...server, turns: [first, { turn_id: 'n', ordinal: 1, status: 'running', items: [{ item_id: 'x', type: 'assistant_message', text: 'stream' }] }] };
     f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
     server = { ...server, turns: [first, { ...server.turns[1], items: [{ item_id: 'x', type: 'assistant_message', text: 'streaming' }] }] };
     f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
+    assert.equal(f.state().capabilities?.models[0].id, 'sample');
     assert.deepEqual(f.state().conversation, server); assert.equal(f.state().conversation.turns[0], first);
     f.frame({ type: 'event', event: 'sessions', data: list.next(snapshot(['b'])) });
     assert.deepEqual(f.state().snapshot.sessions.map(s => s.id), ['b']);
+    assert.equal(f.state().capabilities, null);
     const before = f.sent.filter(v => v.method === 'sync').length;
     f.frame({ type: 'event', event: 'sessions', data: { upsert: [], remove: [] , devices: 'broken' } });
     f.frame({ type: 'event', event: 'chat.patch', data: { key: 'b', generation: 2, status: '已连接', patch: { turns: [{ id: 'missing', append: [] }] } } });
@@ -262,15 +265,49 @@ test('mobile model label follows the session, falls back to host defaults and sc
   assert.equal(composerModel(models, updated).effort, 'medium');
 });
 
-test('mobile Agent headings distinguish a single offline host from an entirely offline group', () => {
-  const s = snapshot(['a', 'b']);
-  const view = () => sessionSections(s, { scope: 'all', running: false, unread: false, search: '' }, 'agent')[0].title;
-  s.devices = ['a', 'b'].map(id => ({ id, name: 'Mac', provider: 'kimi', remoteId: id, access: 'ready', loading: false, status: 'offline' }));
-  assert.equal(view(), 'Kimi Code · 离线');
+test('Agent groups preserve account targets and offline status even with the same machine name', () => {
+  const s = snapshot(['a','b']);
+  const view = () => sessionSections(s, { scope: 'all', running: false, unread: false, search: '' }, 'agent');
+  s.devices = ['a', 'b'].map(id => ({ id, name: 'Mac.local', provider: 'kimi', remoteId: id, access: 'ready', loading: false, status: 'offline' }));
+  assert.equal(view().length, 2);
+  assert.ok(view().every(group => group.title.endsWith('离线')));
   s.devices[0].status = 'online';
-  assert.equal(view(), 'Kimi Code · 部分离线');
+  assert.equal(view().filter(g => g.title.endsWith('离线')).length, 1);
   s.devices[1].reconnecting = true;
-  assert.equal(view(), 'Kimi Code');
-  s.devices[0].status = 'unknown';
-  assert.equal(view(), 'Kimi Code');
+  assert.ok(view().every(g => !g.title.endsWith('离线')));
+});
+
+test('Bonjour groups match across providers while same-name plain targets and individual accounts remain selectable', () => {
+  const s = snapshot(['a','b','c','d','e']);
+  s.devices = s.sessions.map((row,i) => {
+    row.provider = i ? 'kimi' : 'codex';
+    row.cwd = '/users/' + row.id + '/Garden';
+    return { id: row.id, provider: row.provider, remoteId: 'env_' + row.id, name: ['Mini.local', 'mini.local', 'Mini.local', 'Mac', 'Mac'][i], status: 'online', access: 'ready', loading: false };
+  });
+  const all = { scope: 'all', running: false, unread: false, search: '' };
+  const devices = sessionSections(s, all, 'device');
+  assert.equal(devices.length, 3);
+  assert.equal(new Set(devices.map(d => d.title)).size, 3);
+  assert.equal(sessionSections(s, all, 'project').length, 1);
+  const scope = devices.find(d => d.data.length === 3)!.id;
+  const agents = sessionSections(s, { ...all, scope }, 'agent');
+  assert.equal(agents.length, 3);
+  assert.equal(new Set(agents.map(d => d.title)).size, 3);
+  const sidebar = { pins: ['a'], folders: [{ id: 'f', name: '巡查', pinned: true, members: ['a','b','c'] }] };
+  assert.deepEqual(sessionSections(s, { ...all, scope, sidebar }, 'agent').map(g => g.data.map(r => r.id)), [['a'],['b','c']]);
+  s.sessions[1].remoteId = 'session_123';
+  assert.deepEqual(sessionSections(s, { ...all, sidebar, search: 'MINI 巡查 123 Garden' }, 'recent')[0].data.map(r => r.id), ['b']);
+});
+
+test('cold previews cannot overwrite an authoritative list or unlock live operations', async () => {
+  const f = fixture();
+  try {
+    f.client.hydrate(snapshot(), [['a', chat('cached')]], { pins: ['a'], folders: [] });
+    assert.equal(f.state().listReady, true);
+    assert.equal(f.state().capabilities, null);
+    assert.deepEqual(f.state().sidebar?.pins, ['a']);
+    f.frame({ type: 'event', event: 'snapshot', data: snapshot(['fresh']) });
+    f.client.hydrate(snapshot(['old']), []);
+    assert.equal(f.state().snapshot.sessions[0].id, 'fresh');
+  } finally { f.client.stop(); }
 });

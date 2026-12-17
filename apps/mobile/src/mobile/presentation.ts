@@ -2,7 +2,8 @@ import { visibleItem } from '@agento/core/kimi-progress';
 import { deviceOnline } from '@agento/core/presence';
 import { splitMedia } from '@agento/core/media';
 import { answeredQuestions, visibleReplies } from '@agento/core/questions';
-import type { HubSnapshot, HubSession } from '@agento/core/hub';
+import type { Sidebar } from '@agento/transport/mobile';
+import type { HubDevice, HubSnapshot, HubSession } from '@agento/core/hub';
 import type { Conversation, Item, Turn } from '@agento/core/kimi';
 
 export function fileReference(link: string) {
@@ -17,14 +18,15 @@ export function previewImageType(path: string, mime = '') {
   return suffix ? 'image/' + (suffix === 'jpg' ? 'jpeg' : suffix) : '';
 }
 
-export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek'].find(name => value.includes(name)) || id; }
-export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
+export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek', 'opencode', 'hermes', 'openclaw', 'qwen', 'cursor'].find(name => value.includes(name)) || id; }
+export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', hermes: 'Hermes', openclaw: 'OpenClaw', qwen: 'Qwen Code', cursor: 'Cursor' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
 export function deviceName(name: string) {
   return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)$/i, '').replace(/\.local$/i, '') || name;
 }
 export const projectName = (path: string) => path.replace(/\/$/, '').split('/').pop() || '未指定项目';
 export type ListGrouping = 'recent' | 'device' | 'project' | 'agent';
-export type ListFilter = { scope: string; running: boolean; unread: boolean; search: string };
+export type FocusFilter = 'attention' | 'failed' | 'running' | 'unread';
+export type ListFilter = { sidebar?: Sidebar; focus?: FocusFilter; scope: string; running: boolean; unread: boolean; search: string };
 export type SessionSection = { id: string; title: string; data: HubSession[] };
 // Expo UI recycles an entire section when its data array changes identity.
 // Reuse unaffected sections across list patches, including status-only refreshes.
@@ -41,11 +43,64 @@ export function createSectionView() {
     return previous;
   };
 }
-// Sections for the conversation list. Local Agents on the Mac share one device section.
+export function matchesFocus(s: HubSession, focus: FocusFilter) {
+  switch (focus) {
+    case 'attention': return s.needsAttention;
+    case 'failed': return !!s.completionFailed && !s.isRunning && !s.needsAttention;
+    case 'running': return s.isRunning && !s.needsAttention;
+    case 'unread': return !!s.unread;
+  }
+}
+export function hostKey(d: HubDevice) {
+  if (d.remoteId === 'localhost') return 'host/local';
+  const name = /^([^./]+)\.local\.?$/i.exec(d.name)?.[1];
+  return name ? 'host/bonjour/' + name.toLowerCase() : 'host/device/' + d.id;
+}
+export function hostLabels(devices: HubDevice[]) {
+  const labels = new Map<string, string>(), seen = new Map<string, number>();
+  for (const d of devices) {
+    const key = hostKey(d);
+    if (labels.has(key)) continue;
+    const title = d.remoteId === 'localhost' ? '本机' : deviceName(d.name) || '远程设备';
+    labels.set(key, title);
+    seen.set(title, (seen.get(title) || 0) + 1);
+  }
+  for (const d of devices) {
+    const key = hostKey(d), title = labels.get(key)!;
+    if (seen.get(title)! > 1 && key !== 'host/local') labels.set(key, title + ' · ' + agentName(d.provider) + ' ' + d.remoteId.slice(-5));
+  }
+  return labels;
+}
+export function inScope(s: HubSession, scope: string, devices: Map<string, HubDevice>) {
+  const d = devices.get(s.deviceId);
+  return scope === 'all' || s.provider === scope || s.deviceId === scope || (d && hostKey(d) === scope);
+}
 export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, grouping: ListGrouping): SessionSection[] {
-  const devices = new Map(snapshot.devices.map(d => [d.id, d])), query = filter.search.trim().toLowerCase();
-  const rows = snapshot.sessions.filter(s => (!filter.running || s.isRunning || s.needsAttention) && (!filter.unread || s.unread) && (filter.scope === 'all' || s.provider === filter.scope || s.deviceId === filter.scope)
-    && (!query || `${s.title} ${s.preview} ${s.cwd} ${agentName(s.provider)} ${deviceName(devices.get(s.deviceId)?.name || '')}`.toLowerCase().includes(query)));
+  const devices = new Map(snapshot.devices.map(d => [d.id, d])), labels = hostLabels(snapshot.devices);
+  const terms = filter.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const folders = filter.sidebar?.folders || [], membership = new Map<string, string>();
+  for (const f of folders) for (const id of f.members) membership.set(id, f.name);
+  const rows = snapshot.sessions.filter(s => {
+    if ((filter.focus && !matchesFocus(s, filter.focus)) || (filter.running && !s.isRunning && !s.needsAttention) ||
+        (filter.unread && !s.unread) || !inScope(s, filter.scope, devices)) return false;
+    if (!terms.length) return true;
+    const d = devices.get(s.deviceId);
+    const haystack = [s.title, s.preview, s.cwd, s.remoteId, agentName(s.provider), d?.name, d && labels.get(hostKey(d)), membership.get(s.id)].join(' ').toLowerCase();
+    return terms.every(term => haystack.includes(term));
+  });
+  if (!rows.length) return [];
+  if (!filter.sidebar) return baseSections(rows, devices, labels, grouping);
+  const remaining = new Map(rows.map(s => [s.id, s]));
+  const take = (ids: string[]) => ids.flatMap(id => { const row = remaining.get(id); return row && remaining.delete(id) ? [row] : []; });
+  const pinned = take(filter.sidebar.pins);
+  const top: SessionSection[] = pinned.length ? [{ id: 'pins', title: '置顶', data: pinned }] : [], rest: SessionSection[] = [];
+  for (const f of folders) {
+    const members = take(f.members).sort((a,b) => (b.userMessageAt || b.updatedAt).localeCompare(a.userMessageAt || a.updatedAt));
+    if (members.length) (f.pinned ? top : rest).push({ id: 'folder/' + f.id, title: (f.pinned ? '置顶文件夹 · ' : '文件夹 · ') + f.name, data: members });
+  }
+  return [...top, ...baseSections([...remaining.values()], devices, labels, grouping), ...rest];
+}
+function baseSections(rows: HubSession[], devices: Map<string, HubDevice>, labels: Map<string, string>, grouping: ListGrouping) {
   if (grouping === 'recent') {
     const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), day = 86400000;
     const buckets: SessionSection[] = [{ id: 'today', title: '今天', data: [] }, { id: 'yesterday', title: '昨天', data: [] }, { id: 'week', title: '最近 7 天', data: [] }, { id: 'earlier', title: '更早', data: [] }];
@@ -54,22 +109,27 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
   }
   const groups = new Map<string, SessionSection>();
   for (const s of rows) {
-    const device = devices.get(s.deviceId), deviceKey = device?.remoteId === 'localhost' ? 'localhost' : s.deviceId, label = deviceName(device?.name || '') || '远程设备';
-    if (grouping === 'agent') {
-      const key = agentBrand(s.provider);
-      if (!groups.has(key)) groups.set(key, { id: key, title: agentName(key), data: [] });
-      groups.get(key)!.data.push(s);
-      continue;
-    }
-    const key = grouping === 'device' ? deviceKey : deviceKey + '\0' + s.cwd;
-    if (!groups.has(key)) groups.set(key, { id: key, title: grouping === 'device' ? label : `${projectName(s.cwd)} · ${label}`, data: [] });
+    const d = devices.get(s.deviceId), host = d ? hostKey(d) : s.deviceId;
+    const label = labels.get(host) || '远程设备';
+    const project = s.cwd.startsWith('/') && s.cwd !== '/' ? projectName(s.cwd.replace(/\/+$/, '')) : '';
+    const key = grouping === 'agent' ? 'agent/' + (d?.remoteId ? d.id : agentBrand(s.provider)) :
+      grouping === 'device' ? host : 'project/' + (d ? project.toLowerCase() : s.deviceId + '/' + s.cwd);
+    const title = grouping === 'agent' ? agentName(s.provider) + (d && d.remoteId !== 'localhost' ? ' · ' + label : '') :
+      grouping === 'device' ? label : project || '其他对话';
+    if (!groups.has(key)) groups.set(key, { id: key, title, data: [] });
     groups.get(key)!.data.push(s);
   }
-  if (grouping === 'agent') for (const group of groups.values()) {
-    const down = group.data.filter(s => deviceOnline(devices.get(s.deviceId)) === false).length;
-    if (down) group.title += down === group.data.length ? ' · 离线' : ' · 部分离线';
+  const result = [...groups.values()];
+  if (grouping === 'agent') {
+    const counts = new Map<string, number>();
+    for (const g of result) counts.set(g.title, (counts.get(g.title) || 0) + 1);
+    for (const g of result) {
+      if (counts.get(g.title)! > 1) g.title += ' · ' + (devices.get(g.data[0].deviceId)?.remoteId || g.id).slice(-6);
+      if (g.data.every(s => deviceOnline(devices.get(s.deviceId)) === false)) g.title += ' · 离线';
+    }
   }
-  return [...groups.values()];
+  if (grouping !== 'project') result.sort((a,b) => Number(b.id === 'host/local') - Number(a.id === 'host/local') || a.title.localeCompare(b.title, 'zh'));
+  return result;
 }
 export function relativeTime(value: string, now = Date.now()) {
   const at = Date.parse(value); if (!Number.isFinite(at)) return '';
@@ -80,7 +140,7 @@ export function relativeTime(value: string, now = Date.now()) {
   if (new Date(now - 86400000).toDateString() === date.toDateString()) return '昨天';
   return date.getFullYear() === today.getFullYear() ? `${date.getMonth() + 1}月${date.getDate()}日` : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
-export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean; last: boolean; header?: boolean };
+export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean; last: boolean; header?: boolean; opener?: boolean };
 const activity = (item: Item) => !['assistant_message', 'user_message'].includes(item.type) || /^::browser-complete\{/.test(item.text || '');
 const rowKind = (item: Item) => item.type === 'user_message' ? 'user' : activity(item) ? 'activity' : 'reply';
 // Rows are memoised per turn: an unchanged Turn object yields the same row objects,
@@ -92,12 +152,13 @@ export function transcriptRows(conversation: Pick<Conversation, 'turns'>): Trans
     let rows = turnRows.get(turn);
     if (!rows) {
       rows = []; let group: TranscriptRow | undefined;
+      const opener = turn.kind !== 'system' && turn.status !== 'running' ? turn.items.find(i => i.type === 'user_message') : undefined;
       for (const raw of turn.items) {
         const item = visibleItem(raw);
         if (!item) continue;
         const kind = rowKind(item);
         if (kind === 'activity' && group?.kind === kind) group.items.push(item);
-        else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, items: [item], turn: turn.turn_id, running: false, last: false }; rows.push(group); }
+        else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, ...(opener === raw && raw.placement !== 'steer' && { opener: true }), items: [item], turn: turn.turn_id, running: false, last: false }; rows.push(group); }
       }
       if (group) { group.running = turn.status === 'running'; group.last = true; }
       turnRows.set(turn, rows);
@@ -110,6 +171,7 @@ export function transcriptRows(conversation: Pick<Conversation, 'turns'>): Trans
 // Per screen. Most stream patches replace the final item in an otherwise
 // identical turn. Keep even that turn's prompt and earlier tool rows mounted.
 export function createTranscriptView() {
+  const headed = new WeakMap<TranscriptRow, TranscriptRow>();
   let previous: Turn[] = [], rows: TranscriptRow[] = [];
   return (turns: Turn[] = []) => {
     if (turns === previous) return rows;
@@ -126,7 +188,11 @@ export function createTranscriptView() {
     } else {
       const next = transcriptRows({ turns });
       for (let i = 1; i < next.length; i++) {
-        if (next[i].kind === 'reply' && next[i - 1].kind === 'user') next[i] = { ...next[i], header: true };
+        if (next[i].kind === 'reply' && next[i - 1].kind === 'user') {
+          const row = next[i];
+          if (!headed.has(row)) headed.set(row, { ...row, header: true });
+          next[i] = headed.get(row)!;
+        }
       }
       rows = next.reverse();
     }

@@ -11,14 +11,19 @@ import { color, mono } from './theme';
 import { tap } from './ui/haptics';
 
 // Long-press opens the system action sheet, like Messages.
-function messageActions(text: string, reuse: (text: string, quote: boolean) => void, user: boolean) {
+function messageActions(text: string, reuse: (text: string, quote: boolean) => void, user: boolean, rewind?: () => void) {
   tap();
-  const options = ['复制', user ? '再次编辑' : '引用回复', '分享', '取消'];
-  const run = (i: number) => { if (i === 0) void Clipboard.setStringAsync(text); if (i === 1) reuse(text, !user); if (i === 2) void Share.share({ message: text }); };
-  if (Platform.OS === 'ios') ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: 3 }, run);
-  else Alert.alert('消息', undefined, options.slice(0, 3).map((text, i) => ({ text, onPress: () => run(i) })).concat({ text: '取消', onPress: () => {} }));
+  const options = ['复制', user ? '再次编辑' : '引用回复', '分享', ...(rewind ? ['从这里撤回'] : []), '取消'];
+  const run = (i: number) => { if (i === 3) rewind?.(); if (i === 0) void Clipboard.setStringAsync(text); if (i === 1) reuse(text, !user); if (i === 2) void Share.share({ message: text }); };
+  if (Platform.OS === 'ios') ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: rewind ? 3 : undefined }, run);
+  else Alert.alert('消息', undefined, [
+    { text: '复制', onPress: () => run(0) }, { text: options[1], onPress: () => run(1) },
+    { text: rewind ? '更多' : '分享', onPress: () => rewind ? Alert.alert('更多', undefined, [
+      { text: '分享', onPress: () => run(2) }, { text: '从这里撤回', onPress: rewind }, { text: '取消', style: 'cancel' },
+    ]) : run(2) },
+  ]);
 }
-function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: boolean): void }) {
+function UserBubble({ item, reuse, rewind }: { rewind?: () => void; item: Item; reuse(text: string, quote: boolean): void }) {
   const { names, text, questions } = userBubble(item.text);
   const [expanded, setExpanded] = useState(false);
   if (!names.length && Array.isArray(item.attachments)) {
@@ -40,7 +45,8 @@ function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: bo
       </View>
       <Icon name={expanded ? 'down' : 'chevron'} size={11} color={color.tertiary} />
     </Pressable>}
-    {!!text && <Pressable onLongPress={() => messageActions(text, reuse, true)} delayLongPress={300} style={{ backgroundColor: color.bubble, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9 }}>
+    {!text && rewind && <Text onPress={rewind} style={{ color: color.secondary, padding: 8 }}>从这里撤回</Text>}
+    {!!text && <Pressable onLongPress={() => messageActions(text, reuse, true, rewind)} delayLongPress={300} style={{ backgroundColor: color.bubble, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9 }}>
       <Text selectable={false} numberOfLines={long && !open ? 8 : undefined} style={{ fontSize: 17, lineHeight: 24, color: color.label }}>{text}</Text>
       {long && <Text onPress={() => setOpen(!open)} style={{ fontSize: 14, color: color.tint, marginTop: 6 }}>{open ? '收起' : '显示全部'}</Text>}
     </Pressable>}
@@ -88,9 +94,9 @@ function Activity({ row }: { row: TranscriptRow }) {
     </View>}
   </View>;
 }
-export const ChatRow = memo(function ChatRow({ row, provider, header, reuse }: { row: TranscriptRow; provider: string; header: boolean; reuse(text: string, quote: boolean): void }) {
+export const ChatRow = memo(function ChatRow({ row, provider, header, reuse, rewind }: { rewind?: (row: TranscriptRow) => void; row: TranscriptRow; provider: string; header: boolean; reuse(text: string, quote: boolean): void }) {
   const item = row.items[0];
-  if (row.kind === 'user') return <UserBubble item={item} reuse={reuse} />;
+  if (row.kind === 'user') return <UserBubble rewind={rewind && row.opener ? () => rewind(row) : undefined} item={item} reuse={reuse} />;
   if (row.kind === 'activity') return <Activity row={row} />;
   return <Reply item={item} provider={provider} header={header} reuse={reuse} />;
 });

@@ -1,3 +1,4 @@
+import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
 import { installSessionEndpoints } from './session-endpoints.mjs';
 import { SessionAccess } from './session-access.mjs';
@@ -144,7 +145,15 @@ export class SessionSource {
   localIds = new Set();
   localUpdated = new Map();
   nativeProjects = [];
+  syncPhoneGroups() {
+    if (!this.runtime || this.disposed || this.groupSync) return;
+    this.groupSync = setTimeout(() => {
+      this.groupSync = null;
+      if (!this.disposed) void this.runtime?.call('phoneGroups').catch(() => {});
+    }, 250).unref();
+  }
   invalidateGroups() {
+    this.syncPhoneGroups();
     for (const change of this.groupListeners) change();
   }
   rows = new Map();
@@ -226,7 +235,7 @@ export class SessionSource {
   controls = new Map();
   receipts = new Map();
   disposed = false;
-  constructor(ctx, factory = (event, exit) => new PluginRuntime(event, exit)) {
+  constructor(ctx, factory = (event, exit) => new PluginRuntime(event, exit, (method, input) => phoneAction(this, method, input))) {
     this.ctx = ctx;
     this.uploads = new Uploads(ctx.attachments);
     this.images = new AssistantImages(this);

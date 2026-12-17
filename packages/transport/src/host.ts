@@ -2,7 +2,7 @@ import { SealedChannel, secureVersion, validSecret } from './sealed';
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
 // `server` is kept in saved credentials so an identity registered elsewhere is not reused.
-type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; deviceKeys?: Record<string, string> };
+type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
 export type RelayHostState = { server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
@@ -149,6 +149,24 @@ export class RelayHost {
       void this.io.command(peer, request.method!, request.params || {}).then(result => respond(result), error => respond(null, errorMessage(error)));
     }
   }
+  async registerNotifications(peer: string, token: unknown) {
+    const session = this.sessions.get(peer), saved = this.credentials;
+    if (!session?.ready || !saved?.deviceKeys?.[session.device]) throw Error('请先配对');
+    if (typeof token !== 'string' || (token && !/^(?:Exponent|Expo)PushToken\[[A-Za-z0-9_-]{10,200}\]$/.test(token)))
+      throw Error('无效的通知凭证');
+    const push = { ...saved.push };
+    if (token) push[session.device] = token;
+    else delete push[session.device];
+    const next = this.credentials = { ...saved, push };
+    try { await this.save(next); }
+    catch (e) { if (this.credentials === next) this.credentials = saved; throw e; }
+  }
+  notificationTargets() {
+    const saved = this.credentials;
+    if (!this.state.connected || !saved?.enabled) return [];
+    const paired = new Set(this.state.devices.map(d => d.id));
+    return [...new Set(Object.entries(saved.push || {}).filter(([id]) => paired.has(id) && saved.deviceKeys?.[id]).map(([, token]) => token))];
+  }
   event(event: string, data: any, peer?: string) {
     if (!this.state.connected) return;
     for (const id of peer ? [peer] : this.sessions.keys()) {
@@ -159,7 +177,8 @@ export class RelayHost {
   revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId });
     for (const [peer, session] of this.sessions) if (session.device === deviceId) this.drop(peer);
     const deviceKeys = { ...this.credentials!.deviceKeys }; delete deviceKeys[deviceId];
-    this.credentials = { ...this.credentials!, deviceKeys };
+    const push = { ...this.credentials!.push }; delete push[deviceId];
+    this.credentials = { ...this.credentials!, deviceKeys, push };
     return this.save(this.credentials);
   }
   async disable() {

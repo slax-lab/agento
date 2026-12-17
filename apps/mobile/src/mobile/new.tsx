@@ -1,74 +1,164 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Alert, Platform } from 'react-native';
-import { Stack, router } from 'expo-router';
-import { Picker, Section, Text, TextField, Toggle, useNativeState } from '@expo/ui/swift-ui';
-import { lineLimit, pickerStyle, tag } from '@expo/ui/swift-ui/modifiers';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { Stack, router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { DeviceOptions } from '@agento/core/agent';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '@agento/transport/protocol';
-import { agentName, deviceName, projectName } from './presentation';
+import { agentName, hostLabels, hostKey, projectName } from './presentation';
 import { deviceActions } from './session-actions';
-import { Group, Row, Sheet } from './ui/form';
-import { Empty } from './ui/empty';
+import { ChoiceSheet, type Choice } from './ui/choice';
+import { composerModel, effortName } from './ui/composer-menu-types';
 import { success, warning } from './ui/haptics';
+import { color } from './theme';
+import { Icon } from './icon';
+import { canCreate, modelRows, projectOptional, validPath } from './workflow';
 
-// New conversation: choose an online Agent, a project on that device and an optional first message.
+type Menu = { title: string; rows: Choice[]; selected: string; onSelect(id: string): void };
+const field = { backgroundColor: color.surface, color: color.label, fontSize: 16, padding: 14, borderRadius: 15 };
+const hint = { color: color.secondary, fontSize: 13, lineHeight: 18, paddingHorizontal: 6 };
+
+function Select({ label, value, onPress }: { label: string; value: string; onPress(): void }) {
+  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1, flexDirection: 'row', alignItems: 'center', padding: 15, gap: 12 })}>
+    <Text style={{ color: color.label, fontSize: 16 }}>{label}</Text>
+    <Text numberOfLines={1} style={{ flex: 1, textAlign: 'right', fontSize: 15, color: color.secondary }}>{value}</Text>
+    <Icon name="down" size={13} />
+  </Pressable>;
+}
+
 export default function NewConversation() {
-  const { request, drafts } = useRelay();
-  const devices = useRelayState(s => s.snapshot.devices), sessions = useRelayState(s => s.snapshot.sessions), workspace = useRelayState(s => s.workspace), online = useRelayState(s => s.connected && s.online);
-  const ready = useMemo(() => devices.filter(d => d.status === 'online' && d.access === 'ready'), [devices]);
-  const [deviceId, setDeviceId] = useState(''), [cwd, setCwd] = useState(''), [model, setModel] = useState(''), [dispatch, setDispatch] = useState(false), [busy, setBusy] = useState(false), [options, setOptions] = useState<DeviceOptions | null>(null);
-  const device = ready.find(d => d.id === deviceId) || ready[0];
-  const projects = useMemo(() => {
-    if (!device) return [];
-    const saved = workspace.workspaces.filter(w => w.deviceId === device.id).map(w => w.path);
-    const recent = sessions.filter(s => s.deviceId === device.id && s.cwd).map(s => s.cwd);
-    return [...new Set([...saved, ...recent])].slice(0, 30);
-  }, [device, sessions, workspace.workspaces]);
-  const path = cwd || projects[0] || '';
-  const prompt = useNativeState(''), [text, setText] = useState('');
-  // Options belong to one device; switching resets the model and dispatch choice during render.
-  const [optionsFor, setOptionsFor] = useState('');
-  if (device && optionsFor !== device.id) { setOptionsFor(device.id); setOptions(null); setModel(''); setDispatch(false); }
-  useEffect(() => { if (!device || !online) return; let live = true; void deviceActions(request, device.id).then(v => { if (live) setOptions(v); }, () => {}); return () => { live = false; }; }, [device?.id, online]); // eslint-disable-line react-hooks/exhaustive-deps
-  const defaultModel = options?.defaults?.model;
-  const defaultName = options?.models.find(m => defaultModel ? m.id === defaultModel : m.isDefault)?.name || defaultModel;
-  const create = async () => {
-    if (!device || !path.startsWith('/') || busy) return;
-    setBusy(true);
-    try {
-      const row = await request('create', { deviceId: device.id, cwd: path, model: model || undefined, dispatch: dispatch || undefined });
-      if (text.trim()) drafts.set(v => ({ ...v, [row.id]: text }));
-      success(); router.dismiss(); router.push({ pathname: '/chat/[key]', params: { key: row.id } });
-    } catch (e) { warning(); Alert.alert('无法创建对话', errorMessage(e)); } finally { setBusy(false); }
+  const { request, drafts, select } = useRelay();
+  const insets = useSafeAreaInsets();
+  const devices = useRelayState(s => s.snapshot.devices), sessions = useRelayState(s => s.snapshot.sessions);
+  const features = useRelayState(s => s.workspace.features);
+  const [directory, setDirectory] = useState<{ path?: string }>();
+  const [listing, setListing] = useState<{ path: string; folders: string[]; truncated: boolean }>();
+  const [browseError, setBrowseError] = useState('');
+  const saved = useRelayState(s => s.workspace.workspaces), online = useRelayState(s => s.connected && s.online);
+  const ready = useMemo(() => devices.filter(canCreate), [devices]);
+  const { scope } = useLocalSearchParams<{ scope?: string }>();
+  const labels = useMemo(() => hostLabels(devices), [devices]);
+  const detail = (d: typeof devices[number]) => (labels.get(hostKey(d)) || d.name) +
+    (devices.some(o => o.id !== d.id && o.provider === d.provider && hostKey(o) === hostKey(d)) ? ' · ' + d.remoteId.slice(-6) : '');
+  const [id, setId] = useState(() => {
+    if (!scope || scope === 'all') return ready[0]?.id || '';
+    const scoped = ready.filter(d => d.id === scope || hostKey(d) === scope || d.provider === scope);
+    return scoped.length === 1 ? scoped[0].id : '';
+  });
+  const device = ready.find(d => d.id === id);
+  const [cwd, setCwd] = useState(''), [manual, setManual] = useState(false);
+  const [model, setModel] = useState(''), [effort, setEffort] = useState(''), [permission, setPermission] = useState('');
+  const [options, setOptions] = useState<DeviceOptions>(), [error, setError] = useState(''), [retry, setRetry] = useState(0);
+  const [dispatch, setDispatch] = useState(false), [text, setText] = useState(''), [menu, setMenu] = useState<Menu>();
+  const [busy, setBusy] = useState(false), pending = useRef(false), mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const projects = useMemo(() => [...new Set([...saved.filter(w => w.deviceId === id).map(w => w.path),
+    ...sessions.filter(s => s.deviceId === id).map(s => s.cwd)].filter(validPath))], [saved, sessions, id]);
+  // Pin the first suggestion. A live list resort must never change the destination.
+  const suggested = projects[0];
+  if (suggested && !manual && !cwd) setCwd(suggested);
+  const implicit = projectOptional(device?.provider || '');
+  const path = implicit ? '/' : cwd.trim();
+  const available = !!device && online;
+  useEffect(() => {
+    if (!available) return;
+    let live = true;
+    void deviceActions(request, id, retry > 0).then(v => {
+      if (live) { setOptions(v); setError(''); }
+    }, e => { if (live) setError(errorMessage(e)); });
+    return () => { live = false; };
+  }, [id, available, request, retry]);
+  useEffect(() => {
+    if (!directory) return;
+    let live = true;
+
+    void request('projectFolders', { deviceId: id, path: directory.path }).then(
+      result => { if (live) setListing(result); },
+      e => { if (live) setBrowseError(errorMessage(e)); });
+    return () => { live = false; };
+  }, [request, id, directory]);
+  const browse = device && features.includes('projectFolders') && ['kimi', 'codex'].includes(device.provider) && device.remoteId !== 'localhost';
+  const browseRoot = () => { setBrowseError(''); setListing(undefined); setDirectory({}); };
+  const chooseDevice = (next: string) => {
+    if (next === id) return;
+    setId(next); setCwd(''); setManual(false); setOptions(undefined); setRetry(0); setError('');
+    setModel(''); setEffort(''); setPermission(''); setDispatch(false);
   };
-  const other = () => Platform.OS === 'ios' ? Alert.prompt('其他项目目录', `${deviceName(device?.name || '')} 上的绝对路径`, [{ text: '取消', style: 'cancel' }, { text: '使用', onPress: (v?: string) => { if (v?.trim().startsWith('/')) setCwd(v.trim()); else Alert.alert('请输入以 / 开头的绝对路径'); } }], 'plain-text', path) : undefined;
-  const createWorkspace = () => Platform.OS === 'ios' && device && Alert.prompt('新建项目目录', '会在这台设备上创建目录并加入项目列表。', [{ text: '取消', style: 'cancel' }, { text: '创建', onPress: (v?: string) => { const p = v?.trim() || ''; if (!p.startsWith('/')) { Alert.alert('请输入以 / 开头的绝对路径'); return; } void request('createWorkspace', { deviceId: device.id, path: p }).then(() => { success(); setCwd(p); }, e => Alert.alert('无法创建目录', errorMessage(e))); } }], 'plain-text', path ? path.replace(/\/[^/]*$/, '/') : '/');
-  const toolbar = <>
-    <Stack.Screen options={{ title: '新对话' }} />
-    <Stack.Toolbar placement="left"><Stack.Toolbar.Button accessibilityLabel="取消" onPress={() => router.back()}>取消</Stack.Toolbar.Button></Stack.Toolbar>
-    <Stack.Toolbar placement="right"><Stack.Toolbar.Button variant="prominent" disabled={!device || !path.startsWith('/') || busy || !online} onPress={() => void create()}>{busy ? '正在创建' : '创建'}</Stack.Toolbar.Button></Stack.Toolbar>
-  </>;
-  if (!ready.length) return <>{toolbar}<Empty icon="devices" title={online ? '没有在线的 Agent' : '等待 Mac 连接'} detail="Agent 由 Mac 客户端接入。请在 Mac 上确认设备在线并已配对。" /></>;
-  return <>{toolbar}<Sheet>
-    <Group title="Agent">
-      <Picker label="在哪里运行" selection={device?.id} onSelectionChange={v => { setDeviceId(String(v)); setCwd(''); }} modifiers={[pickerStyle('menu')]}>
-        {ready.map(d => <Text key={d.id} modifiers={[tag(d.id)]}>{`${agentName(d.provider)} · ${deviceName(d.name)}`}</Text>)}
-      </Picker>
-      {!!options?.models.length && <Picker label="模型" selection={model} onSelectionChange={v => setModel(String(v))} modifiers={[pickerStyle('menu')]}>
-        {[<Text key="" modifiers={[tag('')]}>{defaultName ? defaultName + '（默认）' : '默认'}</Text>, ...options.models.map(m => <Text key={m.id} modifiers={[tag(m.id)]}>{m.name}</Text>)]}
-      </Picker>}
-      {options?.dispatch && <Toggle label="作为主 Agent 调度其他设备" isOn={dispatch} onIsOnChange={setDispatch} />}
-    </Group>
-    <Group title="项目" footer={path ? path : '选择 Agent 在哪个目录中工作。'}>
-      {projects.length ? <Picker label="工作目录" selection={path} onSelectionChange={v => setCwd(String(v))} modifiers={[pickerStyle('menu')]}>
-        {[...new Set(cwd && !projects.includes(cwd) ? [cwd, ...projects] : projects)].map(p => <Text key={p} modifiers={[tag(p)]}>{projectName(p)}</Text>)}
-      </Picker> : <Row title="还没有已知项目" detail="输入设备上的绝对路径" />}
-      {Platform.OS === 'ios' && <Row title="其他目录…" icon="folder" onPress={other} />}
-      {options?.workspace && Platform.OS === 'ios' && <Row title="新建项目目录…" icon="folder.badge.plus" onPress={() => createWorkspace()} />}
-    </Group>
-    <Section title="第一条消息" footer={<Text>创建后会放进输入框，由你确认发送。</Text>}>
-      <TextField placeholder="描述你的任务（可选）" text={prompt} onTextChange={setText} axis="vertical" modifiers={[lineLimit({ min: 3, max: 8 })]} />
-    </Section>
-  </Sheet></>;
+  const models = options?.models || [], permissions = options?.permissions || [];
+  const defaultLabel = composerModel(models, options?.defaults || {}).title;
+  const active = composerModel(models, options?.defaults || {}, { model: model || undefined, effort: effort || undefined });
+  const allowed = available && validPath(path) && !busy;
+  const target = devices.find(d => d.id === id);
+  const selectedName = target ? agentName(target.provider) + ' · ' + detail(target) : '';
+  const create = async (folder = false) => {
+    if (!allowed || pending.current) return;
+    pending.current = true; setBusy(true);
+    try {
+      if (folder) {
+        await request('createWorkspace', { deviceId: id, path });
+        success(); setManual(false); return;
+      }
+      const row = await request('create', { deviceId: id, cwd: path, model: model || undefined, permission: features.includes('createPermission') ? permission || undefined : undefined, dispatch: dispatch || undefined });
+      if (!row?.id) throw Error('没有收到新对话 ID，请先刷新列表');
+      drafts.configure(row.id, { model: model || undefined, effort: effort || undefined, permission: permission || undefined });
+      if (text.trim()) drafts.set(v => ({ ...v, [row.id]: text }));
+      if (!mounted.current) return;
+      void select(row.id).catch(() => {});
+      success(); router.replace({ pathname: '/chat/[key]', params: { key: row.id } });
+    } catch (e) { warning(); Alert.alert(folder ? '无法创建目录' : '无法创建对话', errorMessage(e)); }
+    finally { pending.current = false; setBusy(false); }
+  };
+  const selectRow = (title: string, rows: Choice[], selected: string, onSelect: (v: string) => void, fallback = '默认') =>
+    <Select label={title} value={rows.find(r => r.id === selected)?.label || fallback} onPress={() => setMenu({ title, rows, selected, onSelect })} />;
+  const label = selectedName || (id ? '设备离线，重新选择' : '选择在线设备');
+  const card = { backgroundColor: color.surface, borderRadius: 16 };
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <Stack.Screen options={{ title: '新对话', gestureEnabled: !busy,
+      headerLeft: () => <Pressable disabled={busy} hitSlop={10} onPress={() => router.back()}><Text style={{ color: color.tint, fontSize: 16 }}>取消</Text></Pressable>,
+      headerRight: () => <Pressable accessibilityRole="button" disabled={!allowed} hitSlop={8} onPress={() => void create()}><Text style={{ color: allowed ? color.tint : color.tertiary, fontWeight: '600', fontSize: 16 }}>{busy ? '请稍候' : '创建'}</Text></Pressable> }} />
+    <ScrollView keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ padding: 16, paddingBottom: 20 + insets.bottom }}>
+      <View pointerEvents={busy ? 'none' : 'auto'} style={{ gap: 10, maxWidth: 640, width: '100%', alignSelf: 'center' }}>
+        <View style={card}>
+          <Select label="Agent" value={label} onPress={() => setMenu({ title: '选择 Agent', selected: id, rows: ready.map(d => ({ id: d.id, label: agentName(d.provider), detail: detail(d) })), onSelect: chooseDevice })} />
+          {device && !implicit && <Select label="项目" value={manual || !projects.length ? '自定义目录' : projectName(path)} onPress={() => setMenu({
+            title: '项目', selected: manual ? '' : path, rows: [{ id: '', label: '自定义目录' }, ...projects.map(p => ({ id: p, label: projectName(p), detail: p }))],
+            onSelect: value => { if (!value && browse) { browseRoot(); return; } setManual(!value); setCwd(value); },
+          })} />}
+        </View>
+        {!available && <Text style={hint}>{!online ? '等待 Mac 连接，可先写草稿。' : !id && ready.length ? '请选择在线设备。' : ready.length ? '请重新选择在线设备，或等待原设备上线。' : '暂时没有能新建对话的设备。'}</Text>}
+        {devices.some(d => d.provider === 'cursor') && <Text style={hint}>Cursor 需要在桌面端选择仓库并发送首条消息，已有对话可在手机继续。</Text>}
+        {device && !implicit && (manual || !projects.length ? <>
+          {browse && <Select label="浏览远程目录" value={detail(device)} onPress={browseRoot} />}
+          <TextInput style={field} accessibilityLabel="项目路径" value={cwd} onChangeText={v => { setManual(true); setCwd(v); }} autoCapitalize="none" autoCorrect={false} placeholder="设备上的绝对路径，以 / 开头" placeholderTextColor={color.secondary} />
+          {options?.workspace && validPath(path) && !projects.includes(path) && <Text style={{ ...hint, color: color.tint }} onPress={() => Alert.alert('新建项目目录', path, [{ text: '取消' }, { text: '创建目录', onPress: () => void create(true) }])}>在设备上新建此目录</Text>}
+        </> : <Text style={hint}>{path}</Text>)}
+        {available && (!options || error) && <Text style={hint} onPress={error ? () => { setError(''); setRetry(n => n + 1); } : undefined}>{error ? error + ' · 点按重试' : '正在获取模型与权限…'}</Text>}
+        {available && options && <>
+          <View style={card}>
+            {!!models.length && selectRow('模型', [{ id: '', label: defaultLabel ? defaultLabel + '（默认）' : '设备默认' }, ...modelRows(models)], model, v => { setModel(v); setEffort(''); })}
+            {active.efforts.length > 1 && selectRow('思考强度', active.efforts.map(e => ({ id: e, label: effortName(e) })), active.effort || '', setEffort)}
+            {!!permissions.length && selectRow('权限', [{ id: '', label: '使用会话默认' }, ...permissions.map(p => ({ id: p.id, label: p.name, detail: p.detail }))], permission, setPermission)}
+            {options.dispatch && <View style={{ flexDirection: 'row', padding: 14, alignItems: 'center' }}><Text style={{ flex: 1, color: color.label, fontSize: 16 }}>允许调度其他设备</Text><Switch value={dispatch} onValueChange={setDispatch} /></View>}
+          </View>
+          {!models.length && !error && <Text style={hint} onPress={() => { setOptions(undefined); setRetry(n => n + 1); }}>{options.note || '设备未返回可选模型，将使用默认模型'} · 点按刷新</Text>}
+          {!!(effort || permission) && <Text style={hint}>{features.includes('createPermission') ? '创建时提交权限，思考强度随首条消息发送。' : '所选强度和权限随首条消息提交，发送前可修改。'}</Text>}
+        </>}
+        <TextInput multiline value={text} accessibilityLabel="首条消息草稿" onChangeText={setText} placeholder="描述任务（可选）" placeholderTextColor={color.secondary} style={{ ...field, minHeight: 108, maxHeight: 192, textAlignVertical: 'top' }} />
+        <Text style={hint}>创建后保留为草稿，由你确认发送。</Text>
+      </View>
+    </ScrollView>
+    {directory && <ChoiceSheet key={directory.path || 'home'} title="远程项目目录" rows={[
+      ...(listing ? [{ id: 'use', label: '选择此目录', detail: listing.path },
+        ...(listing.path !== '/' ? [{ id: 'up', label: '上级目录' }] : [])] :
+        [{ id: 'retry', label: browseError ? '重试' : '正在读取目录…', detail: browseError }]),
+      { id: 'type', label: '手动输入路径', detail: listing?.truncated ? '部分目录未列出，可直接输入路径' : undefined },
+      ...(listing?.folders || []).map(name => ({ id: '/' + name, label: name, group: '子目录' })),
+    ]} close={() => setDirectory(undefined)} onSelect={value => {
+      if (value === 'type' || value === 'use') { setManual(true); setCwd(listing?.path || ''); return; }
+      setListing(undefined);
+      if (!listing) { setBrowseError(''); setDirectory({ ...directory }); return; }
+      setDirectory({ path: value === 'up' ? listing.path.slice(0, listing.path.lastIndexOf('/')) || '/' : listing.path.replace(/\/$/, '') + value });
+    }} />}
+    {menu && <ChoiceSheet {...menu} close={() => setMenu(undefined)} />}
+  </KeyboardAvoidingView>;
 }

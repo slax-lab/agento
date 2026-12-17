@@ -68,11 +68,11 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
   });
 }
 
-export type WorkspaceMethod = 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
+export type WorkspaceMethod = 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
-type Reader = { ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
+type Reader = { thin?: boolean; ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
 type ReplyCache = {
   read(key: string): Promise<Pick<Conversation, 'turns' | 'model' | 'effort'> | undefined>;
   save(key: string, value: { conversation: Conversation; capabilities: AgentCapabilities }): void;
@@ -84,6 +84,7 @@ export class RelayWorkspace {
     for (const [peer, r] of this.readers) if (r.key === key) this.publish(peer, r);
     this.changed?.(key);
   });
+  hasReaders() { return this.readers.size > 0; }
   join(peer: string) { this.leave(peer); this.readers.set(peer, { ready: false, codex: false, capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.hub.snapshot()); }
   leave(peer: string) { const r = this.readers.get(peer); this.readers.delete(peer); if (r) { r.generation++; clearTimeout(r.timer); r.stop?.(); } }
   snapshot(snapshot: HubSnapshot) {
@@ -127,10 +128,11 @@ export class RelayWorkspace {
       }
     }
     if (!r.delta) { this.event(peer, 'chat', { ...state, conversation }); return; }
-    // Status and capabilities are small; the transcript itself goes as a patch.
+    // A full model catalogue can dwarf token deltas. Legacy clients still receive it.
     const head = JSON.stringify([r.generation, status, preview, state.capabilities]), patch = r.chat.next(conversation);
     if (head === r.sent && !patch) return;
-    r.sent = head; this.event(peer, 'chat.patch', { ...state, generation: r.generation, patch });
+    const capabilities = r.thin && head === r.sent && patch && !('reset' in patch) ? undefined : state.capabilities;
+    r.sent = head; this.event(peer, 'chat.patch', { ...state, capabilities, generation: r.generation, patch });
   }
   private rewinding = new Set<string>();
   beginRewind(key: string) {
@@ -244,16 +246,50 @@ export class RelayWorkspace {
         // join() already sent the full list on this ordered socket. Seed
         // the delta encoder once, but keep explicit recovery authoritative.
         const joined = p.initial === true && !r.delta;
+        if (p.initial === true) r.thin = p.thin === true;
         r.delta = true; r.list.reset(); const list = r.list.next(this.hub.snapshot());
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
+      }
+      case 'projectFolders': {
+        const d = this.hub.device(str('deviceId'));
+        const client = this.client(d.provider);
+        if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting || d.remoteId === 'localhost' ||
+            !['codex','kimi'].includes(d.provider) || !client.projectFolders) throw Error('此设备不支持远程目录');
+        const listing = await client.projectFolders(d.remoteId, p.path == null ? undefined : str('path'));
+        const current = this.hub.device(d.id);
+        if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId) throw Error('设备连接已变化');
+        return listing;
+      }
+      case 'sidebar': {
+        if (!this.bridge) throw Error('请更新 Mac 插件');
+        const action = str('action', 20);
+        if (action === 'list') return this.bridge(method, { action });
+        const key = str('key');
+        this.hub.session(key);
+        if (action === 'pin' && typeof p.pinned === 'boolean') return this.bridge(method, { action, key, pinned: p.pinned });
+        if (action === 'folderPin' && typeof p.pinned === 'boolean') return this.bridge(method, { action, key, id: str('id', 100), pinned: p.pinned });
+        if (action === 'move') return this.bridge(method, { action, key, id: p.id == null ? undefined : str('id', 100) });
+        if (action === 'create') return this.bridge(method, { action, key, name: str('name', 64) });
+        throw Error('不支持的整理操作');
+      }
+      case 'mobileRewind': {
+        const key = str('key'), turn = str('turn', 1000), tail = str('tail', 1000);
+        const d = this.hub.device(this.hub.session(key).deviceId);
+        if (!this.bridge || !key || key !== r.key || !r.ready || r.status !== '已连接' || !r.capabilities.rollback ||
+            r.capabilities.readOnly || d.access !== 'ready' || d.status !== 'online' || d.reconnecting ||
+            r.conversation.interactions.length || r.conversation.turns.some(t => t.status === 'running') ||
+            r.conversation.turns.at(-1)?.turn_id !== tail || !r.conversation.turns.some(t => t.turn_id === turn))
+          throw Error('会话未就绪或已变化，请刷新后重试');
+        return this.bridge(method, { key, turn, tail, item: str('item', 1000),
+          revision: p.revision === undefined ? undefined : str('revision', 100) });
       }
       case 'workspace': return this.bridge ? this.bridge('workspace', {}) : { descriptions: {}, workspaces: [], dispatchTasks: [], features: [] };
       case 'quotas': if (this.bridge) return this.bridge('quotas', { refresh: p.refresh === true }); throw new Error('Client 尚未开放额度中转');
       case 'deviceOptions': case 'createWorkspace': case 'describeDevice': {
         const id = str('deviceId'), d = this.hub.device(id);
         if (method !== 'describeDevice' && (d.access !== 'ready' || d.status !== 'online')) throw new Error('设备尚未连接');
-        if (method === 'deviceOptions') return this.bridge ? this.bridge(method, { id }) : await this.client(d.provider).deviceOptions?.(d.remoteId) || { actions: [], models: [], workspace: false, dispatch: false };
+        if (method === 'deviceOptions') return this.bridge ? this.bridge(method, { id, ...(p.refresh === true && { refresh: true }) }) : await this.client(d.provider).deviceOptions?.(d.remoteId) || { actions: [], models: [], workspace: false, dispatch: false };
         if (!this.bridge) throw new Error('Client 尚未开放此操作');
         if (method === 'createWorkspace') return this.bridge(method, { deviceId: id, path: str('path') });
         return this.bridge(method, { deviceId: id, description: str('description', 500) });
@@ -278,7 +314,7 @@ export class RelayWorkspace {
         if (d.access !== 'ready' || d.status !== 'online') throw new Error('目标设备未接入或已离线');
         if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('请输入有效的项目绝对路径');
         if (r.busy.has('create')) throw new Error('正在创建对话'); r.busy.add('create');
-        try { if (this.bridge) return await this.bridge('create', { deviceId: d.id, cwd, model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true });
+        try { if (this.bridge) return await this.bridge('create', { deviceId: d.id, cwd, ...(p.permission != null && { permission: str('permission', 100) }), model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true });
           const session = await this.client(d.provider).createSession(d.remoteId, cwd); return this.hub.upsert(d, session); } finally { r.busy.delete('create'); }
       }
       case 'send': case 'steer': case 'stop': case 'answer': case 'older': case 'attachment': break;

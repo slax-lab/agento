@@ -11,7 +11,8 @@ const emptyConversation = (): Conversation => ({ turns: [], interactions: [], ha
 const emptySnapshot = (): HubSnapshot => ({ accounts: [], devices: [], sessions: [], hasMore: false, refreshing: false });
 export type MobileWorkspace = { descriptions: Record<string, string>; workspaces: { deviceId: string; path: string }[]; dispatchTasks: DispatchRecord[]; features: string[] };
 const emptyWorkspace = (): MobileWorkspace => ({ descriptions: {}, workspaces: [], dispatchTasks: [], features: [] });
-export type MobileState = { listReady: boolean; workspace: MobileWorkspace; capabilities: AgentCapabilities | null; status: string; connected: boolean; online: boolean; snapshot: HubSnapshot; key: string; chatStatus: string; conversation: Conversation; error: string; quotas: DeviceQuota[] };
+export type Sidebar = { pins: string[]; folders: { id: string; name: string; pinned: boolean; members: string[] }[] };
+export type MobileState = { sidebar?: Sidebar; listReady: boolean; workspace: MobileWorkspace; capabilities: AgentCapabilities | null; status: string; connected: boolean; online: boolean; snapshot: HubSnapshot; key: string; chatStatus: string; conversation: Conversation; error: string; quotas: DeviceQuota[] };
 export const initialMobileState = (): MobileState => ({ listReady: false, workspace: emptyWorkspace(), capabilities: null, status: '正在连接', connected: false, online: false, snapshot: emptySnapshot(), key: '', chatStatus: '', conversation: emptyConversation(), error: '', quotas: [] });
 type Listener = () => void;
 
@@ -34,12 +35,20 @@ export class RelayMobile {
     const sync = () => {
       const revision = this.snapshotRevision, connection = ++this.connectionRevision;
       // Older Mac builds do not know `sync`; they answer with an error and keep pushing full snapshots.
-      void this.transport.request('sync', { initial: true }).then((patch: SnapshotPatch | null) => {
+      void this.transport.request('sync', { initial: true, thin: true }).then((patch: SnapshotPatch | null) => {
         if (connection === this.connectionRevision && revision === this.snapshotRevision && this.state.online && patch) this.snapshot(applySnapshotPatch(this.state.snapshot, patch));
       }, () => this.transport.request('snapshot').then(snapshot => {
         if (connection === this.connectionRevision && revision === this.snapshotRevision && this.state.online) this.snapshot(snapshot);
       })).catch(error => { if (connection === this.connectionRevision && this.state.online) this.publish({ error: error.message }); });
-      void this.transport.request('workspace').then(workspace => { if (connection === this.connectionRevision && this.state.online) this.publish({ workspace }); }, () => {});
+      void this.transport.request('workspace').then(async workspace => {
+        if (connection !== this.connectionRevision || !this.state.online) return;
+        this.publish({ workspace });
+        if (workspace.features?.includes('sidebar')) {
+          const before = this.state.sidebar;
+          const sidebar = await this.request('sidebar', { action: 'list' });
+          if (connection === this.connectionRevision && before === this.state.sidebar) this.publish({ sidebar });
+        }
+      }).catch(() => {});
       if (this.state.key) void this.select(this.state.key, true).catch(() => {});
     };
     this.transport = new RelayTransport({ phone: { pair: credentials, random }, server: relayServer(), auth: { role: 'mobile', hostId: credentials.hostId, deviceId: credentials.deviceId, token: credentials.token }, socket,
@@ -56,6 +65,7 @@ export class RelayMobile {
         // A late event cannot resurrect the last host's state after disconnect.
         if (!this.state.connected || !this.state.online || message.type !== 'event') return;
         const data = message.data;
+        if (message.event === 'sidebar') this.publish({ sidebar: data });
         if (message.event === 'workspace') this.publish({ workspace: data });
         if (message.event === 'dispatchTasks') this.publish({ workspace: { ...this.state.workspace, dispatchTasks: data.rows } });
         if (message.event === 'quotas') this.publish({ quotas: data.rows || [] });
@@ -68,6 +78,11 @@ export class RelayMobile {
         }
       },
     });
+  }
+  hydrate(snapshot: HubSnapshot, chats: [string, Conversation][], sidebar?: Sidebar) {
+    if (this.snapshotRevision || this.state.listReady) return;
+    for (const [key, c] of chats) this.recent.remember(key, c);
+    this.publish({ snapshot, sidebar, listReady: true });
   }
   get current() { return this.state; }
   subscribe(listener: Listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -98,7 +113,8 @@ export class RelayMobile {
     try {
       if (data.patch) this.base = applyChatPatch(this.base, data.patch);
     } catch { this.chatGeneration = -1; this.resync(); return; }
-    this.showChat(data, this.base);
+    const reuse = !data.capabilities && data.patch && !('reset' in data.patch);
+    this.showChat(reuse ? { ...data, capabilities: this.state.capabilities ?? undefined } : data, this.base);
   }
   private disconnect(status: string, connected: boolean) {
     this.connectionRevision++; this.selection++; this.chatGeneration = -1;
@@ -146,7 +162,7 @@ export class RelayMobile {
     if (!same) this.recent.remember(this.state.key, this.state.conversation);
     const previous = same ? this.state.conversation : this.recent.take(key);
     const conversation = previous ? { ...previous, interactions: [] } : emptyConversation();
-    this.publish({ key, capabilities: null, conversation, error: '', chatStatus: key ? '正在连接' : '' });
+    this.publish({ key, capabilities: null, conversation, error: '', chatStatus: key ? (this.state.online ? '正在连接' : '等待连接') : '' });
     if (!this.state.online || !this.state.connected) return;
     try { await this.request('select', { key, selection }); }
     catch (error) { if (selection === this.selection) this.publish({ error: error instanceof Error ? error.message : '无法打开对话', chatStatus: '暂未连接' }); throw error; }

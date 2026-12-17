@@ -128,7 +128,7 @@ export async function* followProjects(source, original, signal) {
           nativeItems = frame.workspaceIds.map((id) => order.get(id)).filter(Boolean);
           changed();
         } else {
-          if (frame.type === 'pinned') baseline.pinnedSessionIds = frame.pinnedSessionIds;
+          if (frame.type === 'pinned') { baseline.pinnedSessionIds = frame.pinnedSessionIds; source.syncPhoneGroups?.(); }
           if (frame.type === 'archived') baseline.archivedSessionIds = frame.archivedSessionIds;
           push(frame.type === 'archived' ? withArchives(frame) : frame);
         }

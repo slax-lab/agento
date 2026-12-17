@@ -1,3 +1,4 @@
+import { sessionStatus } from '../workflow';
 import { memo } from 'react';
 import { Button, ContextMenu, HStack, Image, RNHostView, Spacer, SwipeActions, Text, VStack } from '@expo/ui/swift-ui';
 import { buttonStyle, contentShape, font, foregroundStyle, lineLimit, onAppear as appear, padding, shapes, tint } from '@expo/ui/swift-ui/modifiers';
@@ -6,14 +7,15 @@ import { AgentIcon } from './agent-icon';
 import type { SessionRowProps } from './session-row-types';
 
 // One SwiftUI row: system typography, swipe actions and a context menu.
-export const SessionRow = memo(function SessionRow({ session: s, device, offline, actions, open, act, onAppear }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ session: s, hideIcon, device, offline, actions, open, act, onAppear }: SessionRowProps) {
   const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
-  const status = !offline && (s.needsAttention || s.isRunning)
-    ? <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(s.needsAttention ? 'orange' : 'blue'), lineLimit(1)]}>{s.needsAttention ? '待处理' : '进行中'}</Text>
+  const label = sessionStatus(s, offline);
+  const status = label
+    ? <Text modifiers={[font({ size: 12, weight: 'medium' }), offline ? secondary : foregroundStyle(s.needsAttention ? 'orange' : s.isRunning ? 'blue' : 'red'), lineLimit(1)]}>{label}</Text>
     : s.unread ? <Image systemName="circle.fill" size={9} color="blue" /> : null;
   const row = <Button onPress={() => open(s)} modifiers={[buttonStyle('plain')]}>
     <HStack spacing={12} alignment="top" modifiers={[padding({ vertical: 4 }), contentShape(shapes.rectangle())]}>
-      <RNHostView matchContents><AgentIcon provider={s.provider} size={34} /></RNHostView>
+      {!hideIcon && <RNHostView matchContents><AgentIcon provider={s.provider} size={34} /></RNHostView>}
       <VStack alignment="leading" spacing={3}>
         <HStack spacing={6}>
           <Text modifiers={[font({ size: 16, weight: s.unread ? 'semibold' : 'regular' }), lineLimit(1)]}>{s.title?.slice(0, 256) || '新对话'}</Text>
@@ -25,7 +27,6 @@ export const SessionRow = memo(function SessionRow({ session: s, device, offline
           <Image systemName="folder" size={11} color="secondary" />
           <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>{`${projectName(s.cwd)} · ${device || agentName(s.provider)}`}</Text>
           <Spacer />
-          {offline && <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>离线</Text>}
           {status}
         </HStack>
       </VStack>

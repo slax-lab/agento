@@ -5,7 +5,7 @@ export type ComposerMenuProps = {
   current: { model?: string; effort?: string; permission?: string }; disabled: boolean;
   attach(source: 'photos' | 'camera' | 'files'): void; goal(): void; context?: ContextUsage;
 };
-export const effortName = (e: string) => ({ none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最高' } as Record<string, string>)[e] || e;
+export const effortName = (e: string) => ({ none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极高', persistent: '持续' } as Record<string, string>)[e] || e;
 
 // Selection is local to the next send. A missing catalog entry must not
 // erase the session's actual model, even while a cached chat is opening.

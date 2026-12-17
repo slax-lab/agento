@@ -26,6 +26,7 @@ import { CodexClient, type CodexIO } from '@agento/core/codex';
 import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
 import { CloudAgent } from './cloud';
 import { cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
+import { alertBody } from '@agento/transport/alerts';
 import { RelayHost } from '@agento/transport/host';
 import { RequestMeter } from '@agento/core/request-governor';
 import { RelayWorkspace, shareConversations } from '@agento/transport/workspace';
@@ -175,9 +176,33 @@ const pool = new ConversationPool((entry, frame) => {
 // not replace the on-disk session index while a slow login is still loading.
 let summariesReady = false;
 const desktopSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', snapshot));
+let lastSnapshot: HubSnapshot | undefined;
+let pushTimer: ReturnType<typeof setTimeout> | undefined;
+let notice = '';
+function notifyPhones(snapshot: HubSnapshot) {
+  const previous = lastSnapshot;
+  lastSnapshot = snapshot;
+  if (!previous || !relay.notificationTargets().length) return;
+  const body = alertBody(previous, snapshot);
+  if (!body) return;
+  if (!notice || body.includes('审批')) notice = body;
+  if (pushTimer) return;
+  pushTimer = setTimeout(() => {
+    const body = notice; notice = ''; pushTimer = undefined;
+    for (const to of relay.notificationTargets()) {
+      // Fixed destination. No message content, user names, session IDs or paths.
+      void fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to, title: 'Agent Connect', body, sound: 'default', ttl: 300 }),
+        signal: AbortSignal.timeout(12000),
+      }).then(r => r.json()).catch(() => {});
+    }
+  }, 2500);
+}
 const hub = new AgentHub(clients, snapshot => {
   desktopSnapshots.push(snapshot); quotaStore.reconcile(snapshot.devices);
   relayWorkspace.snapshot(snapshot);
+  notifyPhones(snapshot);
   if (!snapshot.devices.some(d => d.provider === 'deepseek' && d.status === 'online')) emit('usageSources', { provider: 'deepseek', replace: true, sources: [] });
   // Running sessions change updatedAt on every activity; persist the summary at most every 10 s.
   if (summariesReady) pendingSummary = snapshot;
@@ -195,13 +220,15 @@ const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as P
     save: (key, value) => { if (!pool.get(key)?.loaded) saveTranscript(key, value); },
   });
 export const interactionState = relayWorkspace.interactions;
-const relay = new RelayHost({
+const relay: RelayHost = new RelayHost({
   random: () => randomBytes(32).toString('base64url'),
   load: () => platformCall('load', { provider: 'relay' }),
   save: value => platformCall('save', { provider: 'relay', value }),
   request: (url, options) => platformCall('relayHttp', { url, options }), socket: url => socket(url, {}, true),
   changed: state => emit('relay', state), join: peer => relayWorkspace.join(peer), leave: peer => relayWorkspace.leave(peer),
-  command: (peer, method, params) => relayWorkspace.command(peer, method, params),
+  command: (peer, method, params) => method === 'notifications'
+    ? relay.registerNotifications(peer, params?.token)
+    : relayWorkspace.command(peer, method, params),
 });
 const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), rows => { emit('quotas', { rows }); relayWorkspace.broadcast('quotas', { rows }); });
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
@@ -634,11 +661,23 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
 }
 // The mobile facade reuses desktop commands; it cannot reach internal RPC,
 // account secrets or arbitrary settings. Creation keeps desktop selection intact.
+export const phoneBridge = {
+  action: undefined as undefined | ((method: string, input: any) => Promise<any>),
+  async refresh() {
+    if (this.action && relayWorkspace.hasReaders()) relayWorkspace.broadcast('sidebar', await this.action('sidebar', { action: 'list' }));
+  },
+};
 function mobileWorkspace() {
   return { descriptions: preferences.descriptions || {}, workspaces: preferences.workspaces || [], dispatchTasks: dispatchJournal.rows,
-    features: ['deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
+    features: ['projectFolders', 'createPermission', 'push', ...(phoneBridge.action ? ['sidebar', 'mobileRewind'] : []), 'deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
 }
 async function relayCommand(method: import('@agento/transport/workspace').WorkspaceMethod, p: any) {
+  if (method === 'sidebar' || method === 'mobileRewind') {
+    if (!phoneBridge.action) throw Error('请更新 DSH 插件');
+    const result = await phoneBridge.action(method, p);
+    if (method === 'sidebar' && p.action !== 'list') relayWorkspace.broadcast('sidebar', result);
+    return result;
+  }
   if (method === 'workspace') return mobileWorkspace();
   if (method === 'describeDevice') { await saveSettings({ deviceId: p.deviceId, description: p.description }); return mobileWorkspace(); }
   if (method === 'create') return createConversation(p);
@@ -1010,7 +1049,7 @@ async function command(method: string, p: any) {
       await platformCall('conversationCacheRemove', { keys }).catch(() => {});
       emit('usageSources', { provider, replace: true, sources: [] }); return null;
     }
-    case 'shutdown': if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await platformCall('cacheSave', hub.cacheIndex(pendingSummary)).catch(() => {}); pendingSummary = undefined; }
+    case 'shutdown': clearTimeout(pushTimer); if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await platformCall('cacheSave', hub.cacheIndex(pendingSummary)).catch(() => {}); pendingSummary = undefined; }
       for (const key of [...cacheWrites.keys()]) { const e = pool.get(key); if (e?.loaded) await platformCall('conversationCacheWrite', { key, value: { conversation: e.conversation, capabilities: e.capabilities } }).catch(() => {}); }
       await persistDispatch().catch(e => emit('fatal',{message:e.message})); warmingEnabled = false; background.closeAll(); relay.shutdown(); clearInterval(refreshTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll();
       {
