@@ -849,3 +849,20 @@
 }
 [data-row-key^="workspace:agent-connect-view/folder/"]:has([data-context-menu-trigger][aria-expanded="true"])::after,
 [data-row-key^="workspace:agent-connect-view/folder/"]:focus-within:has([data-context-menu-trigger]:focus-visible)::after { display: none }
+
+/* A folder owns only its direct session rows. Indent the hit area and
+   selection together, keeping the trailing controls on the native grid. */
+[data-row-key^="workspace:agent-connect-view/folder/"] > span:nth-child(3) {
+  font-weight: 500;
+}
+div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder/"][aria-expanded="true"]) {
+  --ac-branch: calc(16px + var(--dsh-sidebar-label-gap, 6px));
+  --ac-guide: color-mix(in srgb, var(--dsw-alias-label-tertiary) 34%, transparent);
+  background: linear-gradient(var(--ac-guide), var(--ac-guide))
+    calc(var(--dsh-sidebar-row-padding, 12px) + 8px + var(--dsh-workspace-indent, 0px)) 35px
+    / 1px calc(100% - 39px) no-repeat;
+  > :is(span:has(> [data-row-key^="session:"]), [data-row-key^="overflow:"]) {
+    margin-inline-start: var(--ac-branch);
+    width: calc(100% - var(--ac-branch));
+  }
+}
