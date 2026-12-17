@@ -8,11 +8,19 @@ export const agentTools = [
 ] as const;
 export class TaskDeduplicator {
   private entries = new Map<string, { input: string; value: Promise<any> }>();
-  run(key: string, input: unknown, create: () => Promise<any>) {
+  run(key: string, input: unknown, create: () => Promise<any>, preflight?: () => Promise<void>) {
     if (!key || key.length > 200) throw new Error('requestKey must contain 1–200 characters');
     const serialized = JSON.stringify(input), previous = this.entries.get(key);
     if (previous) { if (previous.input !== serialized) throw new Error('requestKey has already been used for a different task'); return previous.value; }
     if (this.entries.size >= 1000) throw new Error('Task submission limit reached for this app session');
-    const value = Promise.resolve().then(create); this.entries.set(key, { input: serialized, value }); return value;
+    // Share concurrent checks. Only a failed read-only check can be retried.
+    // Once create starts, even a lost response may represent a committed write.
+    const ready = preflight ? Promise.resolve().then(preflight).catch(error => {
+      this.entries.delete(key);
+      throw error;
+    }) : Promise.resolve();
+    const value = ready.then(create);
+    this.entries.set(key, { input: serialized, value });
+    return value;
   }
 }

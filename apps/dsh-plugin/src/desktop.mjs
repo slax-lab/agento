@@ -132,6 +132,7 @@ export function describe(source, id, f) {
   return {
     selected,
     canLead: f.canLead === true,
+    ...(f.prediction && f.online && !f.reconnecting && !f.readOnly && !f.approvals.length && { prediction: f.prediction }),
     ...(f.permissions?.length && { access: {
       provider: f.provider, deviceId: row?.deviceId, cwd: row?.cwd,
       permissions: f.permissions,

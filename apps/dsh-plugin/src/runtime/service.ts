@@ -564,12 +564,13 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           if (!previous.taskId || ['unknown', 'submitting', 'failed'].includes(previous.status)) throw new Error('该任务已提交过，结果尚未确认；请查看调度记录，不要重复下发。');
           return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
-        const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw new Error('Device is not ready');
-        if (model) validateModel(await deviceModels(deviceId), model, effort);
+        const d = hub.device(deviceId);
         const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
+        let created = false;
         try {
           const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
+          created = true;
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
@@ -590,8 +591,20 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         } catch (error) {
           const current = dispatchJournal.rows.find(r => r.id === record.id);
           if (current && !['completed', 'failed', 'stopped'].includes(current.status)) dispatchJournal.update(record.id, { status: 'unknown', error: error instanceof Error ? error.message : String(error) });
-          await persistDispatch(); throw error;
+          await persistDispatch();
+          if (firstSend && d.provider === 'kimi' && /tunnel timeout/i.test(readableError(error))) {
+            // Creation carries no prompt. Only a new explicit click may try
+            // again. Never repeat a prompt whose acknowledgement was lost.
+            if (!created) return { draftError: 'Kimi 隧道超时，首条消息尚未发送。请检查是否已有空会话，或点击发送重试。' };
+            throw Error('Kimi 会话已创建，但隧道超时，首条消息状态未确认。请打开该会话核对，避免重复发送。');
+          }
+          throw error;
         }
+      }, async () => {
+        if (dispatchJournal.previous(source, requestKey, input)) return;
+        const d = hub.device(deviceId);
+        if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting) throw Error('设备尚未连接，消息尚未发送');
+        if (model) validateModel(await deviceModels(deviceId), model, effort);
       });
     }
     default: throw new Error('Unknown tool');

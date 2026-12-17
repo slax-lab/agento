@@ -186,6 +186,7 @@ export class CodexAccounts {
   archivePage = this.route(c => c.archivePage);
   unarchive = this.route(c => c.unarchive);
   watch = this.route(c => c.watch);
+  predictPrompt = this.route(c => c.predictPrompt);
   terminals = this.route(c => c.terminals);
   terminateTerminal = this.route(c => c.terminateTerminal);
   childHistory = this.route(c => c.childHistory);

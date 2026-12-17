@@ -194,6 +194,7 @@ export function apply(ctx) {
     const catalog = store({ value: null, status: 'idle', error: null }),
       selection = store(undefined),
       link = store(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true)),
+      prediction = store(null),
       questions = store(null),
       access = store(null),
       rewind = store(false);
@@ -298,6 +299,8 @@ export function apply(ctx) {
           if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
+          if (prediction.getSnapshot()?.turnId !== f.prediction?.turnId)
+            prediction.set(f.prediction ?? null);
           entry.canLead = f.canLead;
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
@@ -350,6 +353,7 @@ export function apply(ctx) {
     const entry = {
       binding,
       linkRevision: 0,
+      prediction,
       link,
       questions,
       access,
@@ -380,6 +384,7 @@ export function apply(ctx) {
         unblock?.();
         unblock = undefined;
         life.abort();
+        prediction.set(null);
         access.set(null);
         if (rewind.getSnapshot()) rewind.set(false);
         guide.remove();
@@ -613,7 +618,7 @@ export function apply(ctx) {
       inject: id => {
         const list = ctx.sessions.list;
         const binding = owned(id) && ctx.sessions.binding(id);
-        return { id, blocks: ctx.conversation.blocks, chat: binding ? attach(binding) : undefined,
+        return { id, blocks: ctx.conversation.blocks, composerFacade: binding ? ctx.conversation.input.for(binding.ctx) : undefined, chat: binding ? attach(binding) : undefined,
           draft: !owned(id) && list.getSnapshot().byId[id]?.blank ? draftOf(id) : undefined };
       },
     }, ReconnectDock),

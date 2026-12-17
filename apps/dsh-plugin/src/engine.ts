@@ -19,8 +19,9 @@ import {
 } from './runtime/service';
 import { init, platformCall, emit } from './runtime/platform';
 import type { CachedConversation } from '@agento/core/conversation-pool';
+import { PromptPrediction } from './prompt-prediction';
 import { ChatSync } from '@agento/transport/sync';
-import { emptyConversation, type KimiClient } from '@agento/core/kimi';
+import { emptyConversation, type Frame, type KimiClient } from '@agento/core/kimi';
 import { isACP, localAgentIDs } from '@agento/core/local-launch';
 
 import { codexDeliveryPath } from '@agento/core/artifacts';
@@ -47,6 +48,7 @@ function features(key: string) {
   const models = activeACP || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
+    prediction: watches.get(key)?.prediction.value,
     canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
     ...((row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) && {
@@ -366,7 +368,7 @@ async function studio(p: any): Promise<any> {
 
 // Older pages live in the DSH projection, outside the pool's live window.
 // Retain only the attachment identities from those pages for this watch.
-const watches = new Map<string, { close(): void; olderMedia: Map<string, boolean> }>();
+const watches = new Map<string, { close(): void; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
 const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
 async function dispatch(method: string, params: any) {
   if (method === 'studio') return studio(params);
@@ -438,6 +440,7 @@ async function dispatch(method: string, params: any) {
     const row = hub.session(params.key),
       device = hub.device(row.deviceId);
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
+    watches.get(params.key)?.prediction.clear();
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
     if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) &&
@@ -507,6 +510,7 @@ async function dispatch(method: string, params: any) {
   }
   watches.get(key)?.close();
   const sync = new ChatSync();
+  const prediction = new PromptPrediction();
   let closed = false,
     timer: ReturnType<typeof setTimeout> | undefined,
     stop: (() => void) | undefined;
@@ -515,10 +519,11 @@ async function dispatch(method: string, params: any) {
     received = false;
   const close = () => {
     closed = true;
+    prediction.clear();
     clearTimeout(timer);
     stop?.();
   };
-  watches.set(key, { close, olderMedia: new Map() });
+  watches.set(key, { close, prediction, olderMedia: new Map() });
   let lastFeatures = '',
     lastStatus = '',
     lastReceived = false,
@@ -572,8 +577,9 @@ async function dispatch(method: string, params: any) {
     // A cached transcript cannot attest to the active sandbox on a new connection.
     if (cached?.conversation && !entry.loaded && !entry.conversation.turns.length)
       pool.hydrate(key, { conversation: { ...cached.conversation, permission: entry.conversation.permission }, capabilities: entry.capabilities });
-    function readPool() {
+    function readPool(frame?: Frame) {
       const entry = pool.get(key);
+      prediction.observe(entry, frame, schedule);
       status = entry?.status || '会话已断开';
       if (entry?.loaded || entry?.conversation.turns.length || entry?.conversation.error) {
         conversation = entry.conversation;

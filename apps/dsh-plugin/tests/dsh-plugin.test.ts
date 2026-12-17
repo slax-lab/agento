@@ -780,6 +780,7 @@ test('the native blank keeps its DSH send path until an explicit first-message d
       attempted = true;
       throw Error('offline');
     }
+    if (submitted.length === 2) return { draftError: '首条消息尚未发送' };
     return { sessionId: 'agent-connect-target' };
   };
   registerNewConversation(
@@ -817,7 +818,11 @@ test('the native blank keeps its DSH send path until an explicit first-message d
   await assert.rejects(send(), /offline/);
   assert.equal(accepted, 0);
   assert.equal(draft.get().deviceId, 'kimi');
+  await assert.rejects(send(), /首条消息尚未发送/);
+  assert.equal(accepted, 0);
+  assert.equal(draft.get().deviceId, 'kimi');
   await send();
+  assert.notEqual(submitted[2].requestKey, submitted[1].requestKey);
   assert.equal(submitted[1].requestKey, submitted[0].requestKey);
   assert.equal(submitted[1].deviceId, 'kimi');
   assert.equal(submitted[1].cwd, '/device/project');

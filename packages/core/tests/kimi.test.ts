@@ -254,7 +254,10 @@ test('pings alone prove the device connection; plain frames do not reset host ba
   assert.equal(client.hasLiveConnection('host'), false);
 });
 
-test('repeated handshake failures force one token refresh; refresh outages are retryable, not fatal', async () => {
+test('repeated handshake failures force one token refresh; refresh outages are retryable, not fatal', async t => {
+  // Advance the gate and its timer together. A real timer can fire just
+  // before the gate deadline and legitimately park for another 250 ms.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   let refreshes = 0;
   const { client, sockets, tokens } = socketFixture({ request: async url => {
     if (url.includes('/oauth/token')) { refreshes++; return { status: 200, text: JSON.stringify({ access_token: 'fresh', refresh_token: 'next', expires_in: 900 }) }; }
@@ -264,9 +267,9 @@ test('repeated handshake failures force one token refresh; refresh outages are r
   (client as any).gates = new HostGates(Date.now, () => 0);
   const stop = client.watch('host', undefined, () => {}, () => {});
   try {
-    await tick(); sockets[0].drop(); await wait(600);
+    await tick(); sockets[0].drop(); t.mock.timers.tick(500); await tick();
     assert.equal(refreshes, 0, 'one failed handshake keeps the token');
-    sockets[1].drop(); await wait(1100);
+    sockets[1].drop(); t.mock.timers.tick(1000); await tick();
     assert.equal(refreshes, 1);
     assert.deepEqual(tokens, ['token', 'token', 'fresh']);
   } finally { stop(); }
@@ -275,7 +278,7 @@ test('repeated handshake failures force one token refresh; refresh outages are r
   await outage.client.restore();
   const seen: string[] = [], stop2 = outage.client.watch('host', undefined, () => {}, s => seen.push(s));
   try {
-    await wait(20);
+    await tick();
     assert.match(seen.at(-1)!, /暂时不可用（503）/);
     assert.equal((outage.client as any).gates.check('host').fatal, undefined, 'a 503 from the auth service does not park the host');
   } finally { stop2(); }

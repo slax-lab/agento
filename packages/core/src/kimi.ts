@@ -441,6 +441,25 @@ export class KimiClient {
     await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
+  async predictPrompt(device: string, session: string, turn: Turn, signal: AbortSignal) {
+    if (!Number.isSafeInteger(turn.turn_number) || turn.turn_number < 0 || signal.aborted) return null;
+    const api = await this.schema(device);
+    // KAP 2.10 documents the experimental action in kap.md but omits
+    // it from OpenAPI. The server itself can decline by returning null.
+    if (!api.paths?.['/api/v1/sessions/{session_id}:predict-prompt']?.post &&
+        !(api.info?.title === 'Kimi Code Server API' && /^2\.(1[0-9]|[2-9]\d)\./.test(api.info.version))) return null;
+    if (signal.aborted) return null;
+    const path = this.path(device, '/api/v1/sessions/' + encodeURIComponent(session));
+    const prediction_id = this.io.uuid();
+    const cancel = () => { void this.request(path + ':cancel-prompt-prediction', { prediction_id, reason: 'session' }).catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const result = await this.request(path + ':predict-prompt', { prediction_id, expected_turn_id: turn.turn_number });
+      return !signal.aborted && typeof result?.prediction === 'string' ? result.prediction : null;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
   async createSession(device: string, cwd: string, options?: { model?: string; permission?: string }) {
     const config: { model?: string; permission_mode?: string } = {};
     if (options?.model) config.model = options.model;

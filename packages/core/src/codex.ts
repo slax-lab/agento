@@ -973,6 +973,32 @@ export class CodexClient {
       throw error;
     }
   }
+  // Prediction uses the stream that delivered the completion. It must
+  // never open a socket, resume a thread or delay the normal writer release.
+  async predictPrompt(device: string, threadId: string, turn: Turn, signal: AbortSignal) {
+    const stream = await this.connections.get(device);
+    const method = 'thread/prediction/request', sourceTurnId = turn.turn_id;
+    if (!stream || stream.isClosed || signal.aborted || this.unsupported.get(device)?.has(method)) return null;
+    return new Promise<string | null>(resolve => {
+      const cancel = () => finish(null);
+      const timer = setTimeout(cancel, 20000);
+      const off = stream.subscribe(({ method, params }) => {
+        if (method !== 'thread/prediction/updated' || params?.threadId !== threadId || params.sourceTurnId !== sourceTurnId) return;
+        const result = params.result;
+        finish(result?.type === 'completed' && typeof result.text === 'string' ? result.text : null);
+      });
+      const close = stream.subscribeClose(cancel);
+      function finish(text: string | null) {
+        clearTimeout(timer);
+        off();
+        close();
+        signal.removeEventListener('abort', cancel);
+        resolve(text);
+      }
+      signal.addEventListener('abort', cancel, { once: true });
+      void this.optional(device, method, { threadId, sourceTurnId }, 10000, stream).catch(cancel);
+    });
+  }
   async review(device: string, session: string, target: ReviewTarget, detached = false) {
     const result: any = await this.optional(device, 'review/start', { threadId: session, target, ...(detached ? { delivery: 'detached' } : {}) });
     return { reviewThreadId: result?.reviewThreadId || session };

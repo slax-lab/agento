@@ -267,6 +267,10 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           },
           signal,
         );
+        if (result?.draftError) {
+          draft.intent = undefined;
+          throw Error(result.draftError);
+        }
         remember({deviceId:selection.deviceId, cwd:selection.cwd});
         accept?.();
         for (const attachment of ids) ctx.conversation.releaseDraftAttachment(attachment);

@@ -155,3 +155,19 @@ test('Codex observes native usage pushes without opening or resuming a conversat
   assert.deepEqual(calls, ['account/rateLimits/read', 'account/read']); client.suspend();
 });
 
+
+test('a failed draft preflight is retryable with the same key but a lost write is not', async () => {
+  const tasks = new TaskDeduplicator();
+  let checks = 0, writes = 0;
+  const run = () => tasks.run('draft', { text: 'hello' }, async () => {
+    writes++;
+    throw Error('lost reply');
+  }, async () => { if (++checks === 1) throw Error('Tunnel timeout'); });
+  await Promise.all([assert.rejects(run(), /Tunnel timeout/), assert.rejects(run(), /Tunnel timeout/)]);
+  assert.equal(checks, 1);
+  assert.equal(writes, 0);
+  await assert.rejects(run(), /lost reply/);
+  await assert.rejects(run(), /lost reply/);
+  assert.equal(checks, 2);
+  assert.equal(writes, 1);
+});

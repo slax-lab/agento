@@ -32,6 +32,7 @@ export interface ChatAgent {
   abort(device: string, session: string): Promise<unknown>;
   answer(device: string, session: string, interaction: string, body: any): Promise<unknown>;
   older(device: string, session: string, agent: string, ordinal: number): Promise<{ turns: Turn[]; has_more: boolean }>;
+  predictPrompt?(device: string, session: string, turn: Turn, signal: AbortSignal): Promise<string | null>;
   watch(device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void): () => void;
   quota?(device: string): Promise<AgentQuota>;
   readFile?(device: string, session: string, path: string, cwd: string): Promise<ArtifactFile>;

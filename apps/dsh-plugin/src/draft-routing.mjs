@@ -117,6 +117,7 @@ export async function dispatchDraft(ctx, source, input) {
     ...(input.permission && { permission: input.permission }),
     attachments: resolved.attachments,
   });
+  if (result?.draftError) return { draftError: result.draftError };
   if (!result?.conversationId || (result.deviceId && result.deviceId !== deviceId))
     throw Error('返回的会话与所选 Agent 不匹配，请检查远程会话列表');
   const id = sessionId(result.conversationId);

@@ -795,7 +795,7 @@
   .ac-folders footer { flex-wrap:wrap }
 }
 
-.ac-reconnect {
+.ac-prediction, .ac-reconnect {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -809,6 +809,26 @@
   line-height: 18px;
   overflow-wrap: anywhere;
 }
+.ac-prediction { gap: 2px; padding: 2px 4px 4px; }
+.ac-prediction button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 4px 8px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.ac-prediction button:last-child { flex: none; font-size: 16px; }
+.ac-prediction button:hover, .ac-prediction button:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.ac-prediction span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ac-reconnect > span {
   flex: none;
   width: 11px;

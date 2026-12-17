@@ -25,14 +25,14 @@ export class ConversationPool {
     void value.catch(() => { if (this.catalogs.get(entry)?.value === value) this.catalogs.delete(entry); });
     return value;
   }
-  private observers = new Map<string, Set<() => void>>();
-  private notify(key: string) {
+  private observers = new Map<string, Set<(frame?: Frame) => void>>();
+  private notify(key: string, frame?: Frame) {
     const waiters = this.waiters.get(key), observers = this.observers.get(key);
     if (waiters) for (const wake of [...waiters]) wake();
-    if (observers) for (const update of [...observers]) update();
+    if (observers) for (const update of [...observers]) update(frame);
   }
   // Host views can follow a pooled conversation without opening another provider connection.
-  observe(key: string, update: () => void) {
+  observe(key: string, update: (frame?: Frame) => void) {
     const listeners = this.observers.get(key) || new Set<() => void>();
     this.observers.set(key, listeners); listeners.add(update);
     return () => {
@@ -65,7 +65,7 @@ export class ConversationPool {
       else if (frame.type === 'read_only') { const { readOnly: _, ...rest } = current.capabilities; current.capabilities = frame.reason ? { ...rest, readOnly: frame.reason } : rest; }
       else current.conversation = reduceFrame(current.conversation, frame);
       if (frame.type === 'turns') current.loaded = true;
-      this.changed(current, frame); this.notify(key);
+      this.changed(current, frame); this.notify(key, frame);
     }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
     const discovery = client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current && !this.catalogs.has(current)) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); this.notify(key); } }).catch(() => {});
     if (discovery) this.discovery.set(current,discovery);

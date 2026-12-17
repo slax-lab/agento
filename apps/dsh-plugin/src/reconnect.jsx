@@ -6,7 +6,40 @@ function Notice({ id, blocks, reason }) {
   return reason ? <div className="ac-reconnect" role="status"><span aria-hidden="true" />{reason}</div> : null;
 }
 
-function ChatNotice({ chat, ...props }) {
+function empty(input) {
+  const state = input.state.getSnapshot();
+  return state.phase === 'plain' && !state.draft && !state.attachmentIds.length &&
+    !state.occurrences.length && !state.queue?.length;
+}
+
+function Prediction({ input, store }) {
+  const suggestion = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [dismissed, dismiss] = useState();
+  useLayoutEffect(() => {
+    if (!suggestion) return;
+    const check = () => { if (!empty(input)) dismiss(suggestion.turnId); };
+    const stop = input.state.subscribe(check);
+    check();
+    return stop;
+  }, [suggestion, input]);
+  if (!suggestion || dismissed === suggestion.turnId) return null;
+  const hide = () => dismiss(suggestion.turnId);
+  const accept = () => {
+    if (store.getSnapshot() !== suggestion || !empty(input)) return;
+    if (input.actions.insertText(suggestion.text, input.actions.captureInsertion())) {
+      hide();
+      input.focus();
+    }
+  };
+  return <div className="ac-prediction">
+    <button type="button" title={suggestion.text} onClick={accept}>
+      <span aria-hidden="true">↳</span><span>{suggestion.text}</span>
+    </button>
+    <button type="button" aria-label="忽略建议" onClick={hide}>×</button>
+  </div>;
+}
+
+function ChatNotice({ chat, composerFacade, ...props }) {
   const { link } = chat;
   const reason = useSyncExternalStore(link.subscribe, link.getSnapshot);
   // The session-added notification can be lost while DSH reconnects.
@@ -23,7 +56,10 @@ function ChatNotice({ chat, ...props }) {
     let timer = setTimeout(check, delay);
     return () => { stopped = true; clearTimeout(timer); };
   }, [chat, link, reason]);
-  return <Notice {...props} reason={reason} />;
+  return <>
+    <Notice {...props} reason={reason} />
+    {!reason && composerFacade && <Prediction key={props.id} store={chat.prediction} input={composerFacade} />}
+  </>;
 }
 
 function DraftNotice({ draft, ...props }) {
