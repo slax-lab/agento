@@ -1,3 +1,4 @@
+import { folderPrefix, flatGroup } from './folders.mjs';
 import { mentionNames } from './mentions.mjs';
 import { randomUUID } from 'node:crypto';
 import { agentNames } from './origin.mjs';
@@ -8,7 +9,7 @@ import { projectFeed } from './workspaces.mjs';
 // group (or its New Session button) also picks that Agent and project.
 export function workspaceTarget(source, workspaceId) {
   if (typeof workspaceId !== 'string' || !workspaceId.startsWith('agent-connect-')) return;
-  if (workspaceId === 'agent-connect-view/dsh') return {};
+  if (workspaceId === 'agent-connect-view/dsh' || workspaceId === flatGroup || workspaceId.startsWith(folderPrefix)) return {};
   const view = projectFeed(source, source.nativeProjects).find((w) => w.workspaceId === workspaceId);
   const online = new Set(
     source.index.devices.filter((d) => d.access === 'ready' && d.status === 'online').map((d) => d.id),

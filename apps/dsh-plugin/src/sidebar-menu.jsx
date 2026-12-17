@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom';
 import {
   IconAgentPresetOutlineRegular,
   IconGlobeOutlineRegular,
+  IconFolderCloseRegular,
   MenuItemButton,
 } from '@deepseek-ai/dsh-client-ui-primitives';
+import { folderPrefix } from './folders.mjs';
 import { sidebarMode, views } from './sidebar-view.mjs';
 
 // DSH 0.2/0.3 has no registration point for ViewOptionsMenu. Its anchored
@@ -27,7 +29,7 @@ function groupingMenu(anchor) {
   return { popup, workspace, tree, flat, layout: ['workspace', 'workspace-tree', 'flat'][checked] };
 }
 
-export function SidebarMenu({ state, select }) {
+export function SidebarMenu({ state, select, create }) {
   const [menu, setMenu] = useState(null);
   const view = useSyncExternalStore(state.subscribe, state.getSnapshot);
   const active = sidebarMode(menu?.layout, view?.mode);
@@ -55,6 +57,14 @@ export function SidebarMenu({ state, select }) {
         // when DSH already considers the underlying layout "workspace".
         let mode = 'projects';
         const activate = () => void select(mode);
+        const flatten = event => {
+          if (!state.getSnapshot()?.folders?.length) return;
+          event.preventDefault();
+          event.stopPropagation();
+          mode = 'flat';
+          workspace.querySelector('button[role="menuitem"]').click();
+        };
+        flat.addEventListener('click', flatten, true);
         workspace.addEventListener('click', activate, true);
         tree.addEventListener('click', activate, true);
         const observer = new MutationObserver(() => {
@@ -65,6 +75,7 @@ export function SidebarMenu({ state, select }) {
         observer.observe(popup.parentElement, { childList: true });
         cleanup = () => {
           observer.disconnect();
+          flat.removeEventListener('click', flatten, true);
           workspace.removeEventListener('click', activate, true);
           tree.removeEventListener('click', activate, true);
           mount.remove();
@@ -81,7 +92,7 @@ export function SidebarMenu({ state, select }) {
       clear();
       document.removeEventListener('click', open, true);
     };
-  }, [select]);
+  }, [select, state]);
 
   useLayoutEffect(() => {
     if (!menu || !active || active === 'projects') return;
@@ -89,12 +100,19 @@ export function SidebarMenu({ state, select }) {
     if (!check) return;
     const previous = check.style.display;
     check.style.display = 'none';
-    return () => { check.style.display = previous; };
+    const clone = active === 'flat' && check.cloneNode(true);
+    if (clone) {
+      clone.style.display = previous;
+      menu.flat.querySelector('button').append(clone);
+    }
+    return () => { check.style.display = previous; if (clone) clone.remove(); };
   }, [menu, active]);
 
-  if (!menu) return null;
-  return createPortal(
-    views.filter(v => v.mode !== 'projects').map(({ mode, label }) => (
+  const pins = view?.folders?.filter(f => f.pinned).map(f =>
+    '[data-row-key="workspace:' + CSS.escape(folderPrefix + f.id) + '"] > span:nth-child(3)::after' +
+    '{content:"置顶";font-size:10px;opacity:.62;margin-left:6px;white-space:nowrap}').join('');
+  const choices = menu && <>
+    {views.filter(v => v.mode !== 'projects').map(({ mode, label }) => (
       <MenuItemButton
         key={mode}
         icon={mode === 'agents' ? <IconAgentPresetOutlineRegular /> : <IconGlobeOutlineRegular />}
@@ -104,7 +122,14 @@ export function SidebarMenu({ state, select }) {
       >
         {label}
       </MenuItemButton>
-    )),
-    menu.mount,
-  );
+    ))}
+    <MenuItemButton icon={<IconFolderCloseRegular />} onSelect={() => {
+      menu.popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      create();
+    }}>新建文件夹</MenuItemButton>
+  </>;
+  return <>
+    {pins && <style>{pins}</style>}
+    {menu && createPortal(choices, menu.mount)}
+  </>;
 }

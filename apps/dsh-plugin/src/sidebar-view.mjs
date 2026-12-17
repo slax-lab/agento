@@ -1,9 +1,11 @@
+import { updateFolders } from './folders.mjs';
+
 export const views = [
   { mode: 'agents', label: '按 Agent' },
   { mode: 'projects', label: '按项目' },
   { mode: 'devices', label: '按设备' },
 ];
-const supported = mode => views.some(view => view.mode === mode);
+const supported = mode => mode === 'flat' || views.some(view => view.mode === mode);
 
 // DSH stores its own layout. Only the workspace layout uses Agent Connect's
 // group headings. A tree or a flat list must keep its own checkmark.
@@ -39,22 +41,33 @@ export class SidebarPreferences {
   state = { mode: 'agents' };
   queue = Promise.resolve();
   constructor(storage) {
-    // Older versions also saved named groups here. Read the mode only.
+    // Older versions also saved named groups here. Ignore the obsolete groups field.
     this.ready = storage.backend.get('json').kv
       .open({ name: 'agent_connect_groups', version: 1, tables: [], hasGlobal: true })
       .then(async unit => {
         this.unit = unit;
         const { global } = await unit.loadAll();
         if (supported(global?.mode)) this.state = { mode: global.mode };
+        if (Array.isArray(global?.folders) && global.folders.length) this.state.folders = global.folders;
       });
   }
   select(mode) {
     if (!supported(mode)) throw Error('未知侧栏视图');
+    return this.change(state => mode === state.mode ? state : { ...state, mode });
+  }
+  edit(input, createId) {
+    return this.change(({ mode, folders = [] }) => {
+      const next = updateFolders(folders, input, createId);
+      return next.length ? { mode, folders: next } : { mode };
+    });
+  }
+  change(transform) {
     const result = this.queue.then(async () => {
       await this.ready;
-      if (mode === this.state.mode) return;
-      await this.unit.setGlobal({ mode });
-      this.state = { mode };
+      const next = transform(this.state);
+      if (next === this.state) return;
+      await this.unit.setGlobal(next);
+      this.state = next;
     });
     this.queue = result.catch(() => {});
     return result;

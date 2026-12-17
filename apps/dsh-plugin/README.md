@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.83`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.84`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -35,6 +35,8 @@ Open Agent Connect settings. Add a remote device or enable a configured local CL
 - In a native DSH main conversation, hover over the first question of a turn and choose **Rewind from here** (从这里撤回), or select a question with `/ac-rollback`. DSH continues in the same workspace with earlier turns and archives the original conversation. Rewinding the first turn starts an empty conversation. Workspace files stay unchanged.
 - In supported Codex and remote Kimi Code sessions, hover over your message and choose **Rewind from here** (从这里撤回), or open `/ac-rollback`. Confirming permanently removes that turn and all later turns from the same conversation. Workspace files stay unchanged.
 - Open a conversation to see cached history and available attachments. Offline entries can show previously cached content. A file that is missing from both the source and cache may appear as a path.
+- Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dissolving one returns its conversations to their original groups.
+- Use **Copy Session ID** in the sidebar or conversation header to copy the original Codex thread ID or Kimi Code session ID for a remote conversation.
 - Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and local ACP sessions support only whole-conversation forks after a task ends.
 - In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agent Connect MCP. Receiving tasks requires no MCP setup.
 - For Codex and compatible local clients, mention an agent in the first message to register the tool. Remote Codex needs server support for dynamic tools. Existing threads without a tool binding cannot dispatch.

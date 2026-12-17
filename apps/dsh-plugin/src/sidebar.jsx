@@ -1,3 +1,5 @@
+import { FolderDialog, registerMenus } from './folder-menu.jsx';
+import { flatGroup, folderPrefix } from './folders.mjs';
 import { acpAgentIDs } from '@agento/core/local-launch';
 import { attentionOf } from './agent-activity.mjs';
 import { pendingLabel } from './agent-activity.jsx';
@@ -9,7 +11,7 @@ import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
 function OfflineMark({ sessionId, useSessions, useSessionStatus, useShowRowMarks }) {
-  const visible = useShowRowMarks(value => value);
+  const visible = useShowRowMarks(value => value === true || value.has(sessionId));
   const attention = useSessions(list => sessionId.startsWith('agent-connect-') && attentionOf(list, sessionId));
   const nativePending = useSessionStatus(status => !!status.get(sessionId)?.pendingInteraction);
   if (attention && !nativePending) return <span className="ac-pending">{pendingLabel(attention)}</span>;
@@ -23,7 +25,7 @@ function SessionOffline({ sessionId, useSessions }) {
 }
 
 function AgentMark({ sessionId, useSessions, useShowRowMarks }) {
-  const visible = useShowRowMarks(value => value);
+  const visible = useShowRowMarks(value => value === true || value.has(sessionId));
   if (!visible || !sessionId.startsWith('agent-connect-')) return null;
   return <SessionMark sessionId={sessionId} useSessions={useSessions} />;
 }
@@ -70,7 +72,7 @@ function ForkNotice({ store }) {
 // DSH owns the list, focus, ordering, status and row actions.
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
-  const visible = storeFactory(false);
+  const visible = storeFactory(new Set());
   const rowHooks = () => ({ hooks: { showRowMarks: visible } });
   const trailing = 'sidebar.session.row.trailing';
   ctx.slots.inject(trailing, () => ctx.slots.register({
@@ -82,7 +84,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   ctx.slots.inject(name, function* () {
     const view = nativeView();
     const list = ctx.workspaces.list;
-    let filter;
+    let filter, lastItems, lastLayout;
     const refreshArchives = () => {
       if (filter === 'show' || filter === 'only') void rpc('tools', { action: 'archives' }).catch(() => {});
     };
@@ -92,8 +94,16 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
         filter = current;
         refreshArchives();
       }
-      const next = showRowMarks(view?.getSnapshot().groupBy, list.getSnapshot().items);
-      if (visible.getSnapshot() !== next) visible.set(next);
+      const items = list.getSnapshot().items;
+      const layout = view?.getSnapshot().groupBy;
+      if (items === lastItems && layout === lastLayout) return;
+      lastItems = items;
+      lastLayout = layout;
+      const next = showRowMarks(layout, items) ||
+        new Set(items.filter(w => w.workspaceId.startsWith(folderPrefix)).flatMap(w => w.sessionIds));
+      const last = visible.getSnapshot();
+      if (last !== next && (last === true || next === true || last.size !== next.size || [...next].some(id => !last.has(id))))
+        visible.set(next);
     }
     update();
     yield ctx.on('connection/reset', refreshArchives);
@@ -135,19 +145,44 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   const state = storeFactory(null);
   let revision = 0;
   let pending = Promise.resolve();
-  async function select(mode, activate = true, signal) {
+  async function select(mode, activate = true, signal, edit) {
     const current = ++revision;
     // Apply rapid choices in order: the host persists them and broadcasts
     // workspace changes independently of the response to this client.
-    const request = pending.then(() => rpc('sidebarView', mode ? { mode } : {}, signal));
+    const request = pending.then(() => rpc('sidebarView', edit || (mode ? { mode } : {}), signal));
     pending = request.catch(() => {});
     const view = await request;
     if (signal?.aborted || current !== revision) return;
+    const previous = state.getSnapshot();
     state.set(view);
-    if (mode && activate) nativeView()?.actions.setGroupBy('workspace');
+    const layout = nativeView();
+    if (!layout) return;
+    const { actions } = layout;
+    if (edit?.action === 'create' || edit?.id && edit?.action === 'move') {
+      const id = edit.id || view.folders.at(-1).id;
+      actions.setGroupExpanded(folderPrefix + id, true);
+    }
+    if (view.folders?.length && layout.getSnapshot().groupBy === 'flat' && !mode)
+      return select('flat');
+    if (view.mode === 'flat') {
+      if (!view.folders?.length) actions.setGroupBy('flat');
+      else {
+        actions.setGroupBy('workspace');
+        if (previous?.mode !== 'flat' || !previous.folders?.length) actions.setGroupExpanded(flatGroup, true);
+      }
+    } else if (mode && activate) actions.setGroupBy('workspace');
   }
   const refresh = () => void select().catch(() => {});
   const selectFromMenu = mode => select(mode, false).catch(refresh);
+  const dialog = storeFactory(null);
+  const change = edit => select(undefined, false, undefined, edit);
+  // The workspace feed updates every window. Refresh menu membership and
+  // pin state when returning from another window without polling the host.
+  ctx.effect(() => {
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  });
+  registerMenus(ctx, extend, state, dialog, change);
   refresh();
 
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -156,7 +191,8 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     <ForkNotice store={notice} />
     <RemovalDialog store={removal} />
     <GroupMarks {...props} />
-    <SidebarMenu state={state} select={selectFromMenu} />
+    <FolderDialog store={dialog} change={change} />
+    <SidebarMenu state={state} select={selectFromMenu} create={() => dialog.set({ action: 'create' })} />
   </>));
   ctx.effect(() => ctx.contextMenus.register({
     id: 'agent-connect.sidebar-view',

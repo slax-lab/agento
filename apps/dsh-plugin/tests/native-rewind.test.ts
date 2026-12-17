@@ -142,3 +142,19 @@ test('native rewind retains the original if another client writes during fork or
     assert.equal(f.source.rewinding.size, 0);
   }
 });
+
+test('native rewind keeps the new conversation in the folder without moving the archived original', async () => {
+  const f = fixture();
+  const edits: object[] = [];
+  Object.assign(f.source, {
+    preferences: {
+      state: { folders: [{ id: 'personal', members: ['source'] }] },
+      edit: async (input: object) => edits.push(input),
+    },
+    invalidateGroups() { f.calls.push('refresh'); },
+  });
+  const { childId } = await f.apply((await f.request('rewindPreview')).revision);
+  assert.deepEqual(edits, [{ action: 'move', id: 'personal', sessionId: childId }]);
+  assert.equal(f.calls.at(-1), 'refresh');
+  assert.equal(f.registry.pinnedSessionIds.at(-1), childId);
+});

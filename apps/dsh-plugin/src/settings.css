@@ -825,3 +825,11 @@
 .ac-pending { flex: none; color: var(--dsw-alias-state-business-primary); white-space: nowrap; font-size: 11px; }
 .ac-removed > summary { cursor: pointer; padding: 8px 0 }
 .ac-removed > summary:hover { color: var(--dsw-alias-label-primary) }
+
+.ac-folder-form { display: grid; gap: 12px }
+.ac-folder-form input {
+  padding: 9px 12px; font: inherit; color: inherit; min-width: 0;
+  background: transparent; border: 1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius: 9px;
+}
+.ac-rewind .ac-folder-save:not(:disabled) { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-primary, Canvas) }
+:is([data-row-key^="workspace:agent-connect-view/folder/"],[data-row-key="workspace:agent-connect-view/all"]) > span:last-child > button:last-child:not([aria-haspopup]) { display: none }

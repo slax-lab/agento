@@ -7,6 +7,7 @@ export function originOf(row, device) {
   const online = deviceOnline(device);
   return {
     local,
+    ...(!local && row.remoteId && { sessionId: row.remoteId }),
     // DSH session selectors can omit the top-level agentAvailable flag.
     ...(online !== undefined && { online }),
     ...(device.reconnecting && { reconnecting: true }),

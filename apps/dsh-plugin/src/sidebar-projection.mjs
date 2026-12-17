@@ -1,3 +1,5 @@
+import { folderPrefix } from './folders.mjs';
+
 const localDSH = { local: true, agent: 'DSH', device: '本机', deviceId: 'localhost' };
 const bonjourName = /^([^./]+)\.local\.?$/i;
 const leaf = (path) => path.replace(/\/+$/, '').split('/').pop() || path;
@@ -8,6 +10,23 @@ const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !
 // selection, pinned items, filters and all rendering.
 export function projectSidebar(workspaces, byId, prefs) {
   if (!prefs) return workspaces;
+  if (!prefs.folders?.length) return baseGroups(workspaces, byId, prefs);
+  const assigned = new Set(), top = [], rest = [];
+  for (const f of prefs.folders) {
+    const sessionIds = f.members.filter(id => Object.hasOwn(byId, id) && !byId[id].parentSessionId);
+    for (const id of sessionIds) assigned.add(id);
+    (f.pinned ? top : rest).push({
+      workspaceId: folderPrefix + f.id, path: '/agent-connect-folder-' + f.id,
+      title: f.name, createdAt: f.createdAt, updatedAt: f.createdAt, sessionIds,
+    });
+  }
+  // Only project the sidebar. DSH keeps the actual workspace and pin records.
+  const available = Object.fromEntries(Object.entries(byId).filter(([id]) => !assigned.has(id)));
+  const projects = workspaces.map(w => ({ ...w, sessionIds: w.sessionIds.filter(id => !assigned.has(id)) }));
+  return [...top, ...baseGroups(projects, available, prefs), ...rest];
+}
+
+function baseGroups(workspaces, byId, prefs) {
   const devices = new Map();
   const heading = (id, title, members, created = '1970-01-01T00:00:00.000Z', path) => ({
     workspaceId: 'agent-connect-view/' + id,
@@ -17,6 +36,8 @@ export function projectSidebar(workspaces, byId, prefs) {
     createdAt: created,
     updatedAt: created,
   });
+  if (prefs.mode === 'flat')
+    return [heading('all', '全部会话', Object.keys(byId).filter(id => !byId[id].parentSessionId))];
   if (prefs.mode === 'agents') {
     // Feed the stock workspace rows. Distinct accounts and devices must retain
     // their own creation target, even when the hostnames are the same.

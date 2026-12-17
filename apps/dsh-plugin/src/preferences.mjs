@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { codexDeviceOwner } from '@agento/core/codex-device';
 import { localAgentIDs } from '@agento/core/local-launch';
 import { runTool } from './studio.mjs';
@@ -39,7 +40,13 @@ export function registerPreferences(ctx, source) {
                   : await dispatchDraft(ctx, source, input);
             } else if (route === 'sidebarView') {
               await source.preferences.ready;
-              if (input.mode !== undefined) {
+              if (input.action !== undefined) {
+                const id = input.sessionId;
+                if (id !== undefined && !source.localIds.has(id) && !source.rows.has(id) && !source.archives.rows.has(id))
+                  throw Error('会话已不可用');
+                await source.preferences.edit(input, randomUUID);
+                source.invalidateGroups();
+              } else if (input.mode !== undefined) {
                 await source.preferences.select(input.mode);
                 source.invalidateGroups();
               }

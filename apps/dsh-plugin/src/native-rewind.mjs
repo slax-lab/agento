@@ -139,10 +139,19 @@ export async function nativeRewind(source, input) {
           throw Error('撤回未完成，原会话已保留。' + e.message);
         }
       }
+      const warnings = [];
+      const folder = source.preferences?.state?.folders?.find(f => f.members.includes(id));
+      if (folder) {
+        try {
+          await source.preferences.edit({ action: 'move', id: folder.id, sessionId: childId });
+          source.invalidateGroups();
+        } catch { warnings.push('移入文件夹'); }
+      }
       if (pinned) {
         try { await registry.pinSession(childId); }
-        catch { return { childId, warning: '已撤回，请重新置顶新会话' }; }
+        catch { warnings.push('置顶新会话'); }
       }
+      if (warnings.length) return { childId, warning: '已撤回，请重新' + warnings.join('并') };
       return { childId };
     } finally { snapshot[Symbol.dispose](); }
   } finally { if (apply) rewinding.delete(id); }
