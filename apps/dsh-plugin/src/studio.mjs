@@ -1,3 +1,4 @@
+import { nativeRewind } from './native-rewind.mjs';
 import { applyControls, sessionOperation } from './native-operations.mjs';
 import { sessionId, visibleUserText } from './history.mjs';
 import { taskPlan, dispatchGroup } from './task-group.mjs';
@@ -89,6 +90,9 @@ export async function runTool(source, input) {
     void source.call('index').then(index => source.updateIndex(index)).catch(() => {});
     return results.map(r => ({ ...r, target: visible(r.target) }));
   }
+  if (!row && valid(id, 256) && !id.startsWith('agent-connect-') &&
+      ['rewindPreview', 'rollback', 'transcript'].includes(action))
+    return nativeRewind(source, input);
   if (!row) throw Error('此操作需要已配对的 Agent 对话');
   if (action === 'rewindPreview' || action === 'rollback') {
     if (!valid(input.messageId, 128)) throw Error('无效的消息');

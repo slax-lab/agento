@@ -134,6 +134,7 @@ function Transcript({ sid, run, quote, child, provider, ctx, rewind, mine = fals
   const [onlyMe, setOnlyMe] = useState(mine),
     [notice, setNotice] = useState('');
   const main = !child && !task;
+  const native = main && !sid.startsWith('agent-connect-');
   const [parent, setParent] = useState(false),
     [filter, setFilter] = useState(''),
     [limit, setLimit] = useState(24);
@@ -188,7 +189,7 @@ function Transcript({ sid, run, quote, child, provider, ctx, rewind, mine = fals
               ? query.data?.name || '子 Agent 记录'
               : task
                 ? '任务对话'
-                : '对话记录'
+                : native ? '撤回消息' : '对话记录'
         }
         query={query}
       />
@@ -212,9 +213,9 @@ function Transcript({ sid, run, quote, child, provider, ctx, rewind, mine = fals
           onChange={(e) => setFilter(e.target.value)}
         />
         <small>{hits.length} 条</small>
-        <button aria-pressed={onlyMe} onClick={() => setOnlyMe(!onlyMe)}>
+        {!native && <button aria-pressed={onlyMe} onClick={() => setOnlyMe(!onlyMe)}>
           我的提问
-        </button>
+        </button>}
       </div>
       {notice && <small role="status">{notice}</small>}
       {hits.length > limit ? (

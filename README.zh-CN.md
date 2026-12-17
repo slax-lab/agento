@@ -20,7 +20,7 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.82`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.83`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
@@ -31,6 +31,8 @@ dsh-agent-connect
 打开「设置 → Agent 连接」。在「远程 Agent」中选择要连接的 Agent 并授权。使用本机 Agent 时，在「本机 Agent」中启用已配置的 CLI。新建对话时先选 Agent，再选对应的项目和模型。
 
 新建或继续对话时，可在输入框左下角选择权限。Codex 按项目提供只读、工作区可写或完全访问。Kimi Code 和 Claude Code 显示各自的审批模式。手动选择只用于当前设备、项目和对话，从下一轮发送生效。
+
+在 DSH 原生主会话中，将鼠标移到本轮第一条提问上，点击「从这里撤回」，或用 `/ac-rollback` 选择提问。确认后在同一工作区继续，保留此前的轮次，原会话进入归档。撤回第一轮会打开空白会话。工作区文件保持不变。
 
 在支持撤回的 Codex 或远程 Kimi Code 会话中，将鼠标移到自己的消息上，点击「从这里撤回」，也可通过 `/ac-rollback` 选择提问。确认后会在原会话中删除这轮及之后的全部对话，无法撤销。工作区文件保持不变。
 

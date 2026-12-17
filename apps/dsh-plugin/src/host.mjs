@@ -1094,8 +1094,11 @@ export function apply(ctx) {
     },
     follow: routed((r, s) => source.follow(r, s)),
     page: routed((r, signal) => source.page(r, signal)),
-    prompt: (original, request, ...args) => request.sessionId?.startsWith(prefix)
-      ? source.write('prompt', request) : nativePrompt(original, request, ...args),
+    prompt(original, request, ...args) {
+      if (source.rewinding.has(request.sessionId)) throw Error('正在撤回消息，请稍后再试');
+      return request.sessionId?.startsWith(prefix)
+        ? source.write('prompt', request) : nativePrompt(original, request, ...args);
+    },
     cancel: routed((r) => source.write('cancel', r)),
     async create(original, request, ...args) {
       if (!request.workspaceId?.startsWith(prefix)) return routed(unsupported)(original, request, ...args);

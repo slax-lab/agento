@@ -71,6 +71,7 @@ function store(value) {
 }
 const noQuestion = store(null);
 const noRewind = store(false);
+const nativeRewind = store(true);
 function QuestionDock({ questions }) {
   const pending = useSyncExternalStore(questions.subscribe, questions.getSnapshot);
   return pending ? <Question key={pending.key} pending={pending} /> : null;
@@ -421,7 +422,14 @@ export function apply(ctx) {
       if (owned(id) && ['terminal', 'files'].includes(kind) && !bindings.get(id)?.workspace?.[kind]) return;
       return original(kind, target);
     });
-  const refreshSidebar = registerDesktopSettings(ctx, store, extend, id => bindings.get(id)?.rewind ?? noRewind, id => {
+  function rewindState(id) {
+    if (owned(id)) return bindings.get(id)?.rewind ?? noRewind;
+    const row = ctx.sessions.list.getSnapshot().byId[id];
+    return row && !row.blank && !['subagent', 'side'].includes(row.origin) &&
+      !ctx.workspaces.list.getSnapshot().archivedSessionIds?.includes(id) && !ctx.get('remote.rewind')
+      ? nativeRewind : noRewind;
+  }
+  const refreshSidebar = registerDesktopSettings(ctx, store, extend, rewindState, id => {
     if (owned(id)) {
       const entry = bindings.get(id);
       return { enabled: entry?.canLead === true && !entry.link.getSnapshot() };
@@ -538,7 +546,7 @@ export function apply(ctx) {
       order: 20,
       inject: sid => {
         const binding = owned(sid) && ctx.sessions.binding(sid);
-        return { sid, ctx, enabled: binding ? attach(binding).rewind : noRewind };
+        return { sid, ctx, enabled: binding ? attach(binding).rewind : rewindState(sid) };
       },
     }, RewindAction),
   );
