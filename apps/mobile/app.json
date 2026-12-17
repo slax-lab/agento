@@ -53,7 +53,7 @@
       "./plugins/with-relay-development.cjs",
       "expo-font",
       "expo-notifications",
-      ["expo-widgets", { "widgets": [] }]
+      "./plugins/with-agent-activity.cjs"
     ],
     "scheme": "agent-connect",
     "extra": {
