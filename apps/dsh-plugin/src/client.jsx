@@ -26,6 +26,7 @@ export const inject = [
   'sessions',
   'conversation',
   'uiSession',
+  'uiSession.sessionStatus',
   'uiWorkspace',
   'sidebarRight',
   'sidebarRightTabs',

@@ -1,6 +1,7 @@
 import { FolderDialog, registerMenus } from './folder-menu.jsx';
 import { flatGroup, folderPrefix } from './folders.mjs';
 import { acpAgentIDs } from '@agento/core/local-launch';
+import { folderSignals } from './folder-status.mjs';
 import { attentionOf } from './agent-activity.mjs';
 import { pendingLabel } from './agent-activity.jsx';
 import { trackFork } from './fork-progress.mjs';
@@ -52,6 +53,38 @@ function GroupMarks({ useSessions, useWorkspaces }) {
       folder + ' > svg{visibility:hidden}';
   }).join('\n'), [marks]);
   return <style>{rules}</style>;
+}
+
+const signals = [
+  ['done', '已完成', 'var(--dsw-alias-state-success-primary, #22c55e)'],
+  ['pending', '待操作', 'var(--dsw-alias-state-warn-primary, #eab308)'],
+  ['failed', '执行失败', 'var(--dsw-alias-state-error-primary, #ef4444)'],
+];
+
+// DSH has no workspace title slot. Keep its label, drag handle and pin intact
+// and add one non-interactive strip inside the title column.
+function FolderMarks({ items, useWorkspaces, useSessions, useSessionStatus }) {
+  const archivedIds = useWorkspaces(s => s.archivedSessionIds);
+  const archived = useMemo(() => new Set(archivedIds), [archivedIds]);
+  const list = useSessions(s => s);
+  const rules = useSessionStatus(statuses => items.map(({ workspaceId, sessionIds }) => {
+    const flags = folderSignals(sessionIds, list, statuses, archived);
+    const dots = signals.filter(([key]) => flags[key]);
+    if (!dots.length) return '';
+    const label = dots.map(([, text]) => text).join('、');
+    const background = dots.map(([, , color], i) =>
+      'radial-gradient(circle, ' + color + ' 2.6px, transparent 3.2px) ' + i * 10 + 'px center / 6px 6px no-repeat');
+    const row = '[data-row-key="workspace:' + CSS.escape(workspaceId) + '"]';
+    return row + '{--ac-folder-seat:""}' + row + ' > span:nth-child(3)::after{' +
+      'content:"" / "' + label + '";width:' + (dots.length * 10 - 4) + 'px;background:' + background.join(',') + '}';
+  }).join(''));
+  return rules ? <style>{rules}</style> : null;
+}
+
+function FolderIndicators(props) {
+  const items = props.useWorkspaces(s => s.items);
+  const folders = useMemo(() => items.filter(w => w.workspaceId.startsWith(folderPrefix) && w.sessionIds.length), [items]);
+  return folders.length ? <FolderMarks {...props} items={folders} /> : null;
 }
 
 function RemovalDialog({ store }) {
@@ -191,6 +224,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     <ForkNotice store={notice} />
     <RemovalDialog store={removal} />
     <GroupMarks {...props} />
+    <FolderIndicators {...props} />
     <FolderDialog store={dialog} change={change} />
     <SidebarMenu state={state} select={selectFromMenu} create={() => dialog.set({ action: 'create' })} />
   </>));

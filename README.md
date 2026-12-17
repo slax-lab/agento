@@ -32,7 +32,7 @@ Open **Settings → Agent Connect**. Select your agent under **Remote agents** t
 
 Choose permissions at the lower left of the composer in a new or existing chat. Codex offers read-only, workspace write or full access as allowed by the project. Kimi Code and Claude Code show their own approval modes. Your choice applies from the next turn and stays with this device, project and conversation.
 
-Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dissolving one returns its conversations to their original groups.
+Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dots to the left of the folder menu show unread completions (green), requests for your input (yellow) and unread failures (red), even when collapsed. Dissolving one returns its conversations to their original groups.
 
 Use **Copy Session ID** in the sidebar or conversation header to copy the original Codex thread ID or Kimi Code session ID for a remote conversation.
 
