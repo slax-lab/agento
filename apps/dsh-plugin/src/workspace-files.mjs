@@ -154,10 +154,17 @@ export function workspaceCall(source, original, method, id, ...args) {
     // A delivered file is a single resource, never a new workspace or
     // permission to enumerate, watch or load adjacent HTML assets.
     if (method === 'changes') return (async function* () { yield { kind: 'ready' }; })();
+    // DSH prepares file menus with a 1s deadline. The session already
+    // identified this exact delivery. Defer remote I/O and path checks to
+    // read/readBytes and keep only the most recent metadata, never the body.
+    const paths = source.images.scope(id, row).paths;
+    if (method === 'stat') return Promise.resolve(paths.get(external));
     return source.images.read(id, row, external).then(file => {
       signal.throwIfAborted();
       scopeOf(source, id);
-      return fileResult(method, external, Buffer.from(file.dataBase64, 'base64'), args[1]);
+      const result = fileResult(method, external, Buffer.from(file.dataBase64, 'base64'), args[1]);
+      paths.set(external, { absolutePath: external, version: result.version, bytes: result.bytes });
+      return result;
     });
   }
   const base =

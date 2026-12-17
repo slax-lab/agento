@@ -460,7 +460,13 @@ test('remote Codex file receipts follow the visible thread only, with lazy nativ
   assert.deepEqual(reads,[png]);
   const signal = new AbortController().signal;
   const read = (path:string,sid=id) => workspaceCall(source,{},'readBytes',sid,path,{},signal);
-  assert.deepEqual(Buffer.from((await read(html)).data),bytes);
+  const stat = (sid = id) => workspaceCall(source,{},'stat',sid,html,signal);
+  assert.equal((await stat()).absolutePath, html);
+  assert.throws(() => stat(other));
+  assert.deepEqual(reads,[png], 'opening the context menu must not download the file');
+  const original = await read(html);
+  assert.deepEqual(Buffer.from(original.data),bytes);
+  assert.deepEqual(await stat(), { absolutePath: html, bytes: bytes.length, version: original.version });
   assert.deepEqual(Buffer.from((await read(archive)).data),bytes);
   assert.throws(()=>read(archive,other));
   for (const name of ['user.zip','raw.png','bad.png','inline.zip','block.md','other.zip','.keys/a.md','../other.txt','run.command'])

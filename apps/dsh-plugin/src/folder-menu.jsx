@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom';
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives';
 import { flatGroup, folderPrefix } from './folders.mjs';
+import { fileMenuItems } from './file-save.mjs';
 import { rowOrigin } from './sidebar-view.mjs';
 
 // DSH 0.3 resolves actions privately. Replace only the presentation of its
@@ -33,6 +34,7 @@ export function registerMenus(ctx, extend, state, dialog, change) {
   if (Object.getOwnPropertyDescriptor(actions || {}, 'items')?.configurable) {
     extend(ctx, actions, 'items', original => items => {
       const target = menus.active.getSnapshot();
+      if (target?.kind === 'file') return original(fileMenuItems(items, !!remote(target.value.sessionId)));
       if (target?.kind === 'workspace') {
         const id = target.value.workspaceId;
         if (id?.startsWith(folderPrefix) || id === flatGroup)

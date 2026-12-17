@@ -110,6 +110,16 @@ function VisualFence({ code, meta, streaming, children, sid, cache, sidebar, ctx
   return <Preview ctx={ctx} key={sid + ':' + code} sid={sid} path={code} cache={cache} sidebar={sidebar} wide={meta === 'wide'} />;
 }
 
+async function saveOriginal(ctx, actions, file) {
+  try {
+    const result = await saveFile(actions, ctx.remote.workspaceFiles, file);
+    if (result.status !== 'cancelled')
+      ctx.contextMenus.notify(result.status === 'requested' ? '已开始下载' : '文件已保存', true);
+  } catch (error) {
+    ctx.contextMenus.notify(previewError(error), false);
+  }
+}
+
 function SaveButton({ ctx, sid, absolutePath, attachment, html, text }) {
   const [busy, setBusy] = useState(false);
   if (!sid?.startsWith('agent-connect-')) return null;
@@ -120,11 +130,7 @@ function SaveButton({ ctx, sid, absolutePath, attachment, html, text }) {
   async function save() {
     setBusy(true);
     try {
-      const result = await saveFile(actions, ctx.remote.workspaceFiles, { sid, absolutePath, html, attachment });
-      if (result.status !== 'cancelled')
-        ctx.contextMenus.notify(result.status === 'requested' ? '已开始下载' : '文件已保存', true);
-    } catch (error) {
-      ctx.contextMenus.notify(previewError(error), false);
+      await saveOriginal(ctx, actions, { sid, absolutePath, html, attachment });
     } finally { setBusy(false); }
   }
   return <button type="button" className="ac-save-file" disabled={busy} onClick={save}
@@ -139,6 +145,18 @@ function SaveButton({ ctx, sid, absolutePath, attachment, html, text }) {
 
 export function registerVisuals(ctx) {
   ctx.inject(['fileActions'], c => {
+    c.effect(() => c.contextMenus.register({
+      id: 'agent-connect.file', target: 'file', order: 201,
+      resolve: ({ sessionId: sid, path }) => {
+        if (!sid?.startsWith('agent-connect-') || !path?.startsWith('/')) return [];
+        const picker = c.fileActions.canSaveAs;
+        return [{
+          id: picker ? 'saveAs' : 'download', label: picker ? '另存为…' : '下载',
+          icon: { key: picker ? 'file-actions.save' : 'file-actions.download' },
+          run: () => saveOriginal(c, c.fileActions, { sid, absolutePath: path }),
+        }];
+      },
+    }));
     for (const name of ['sidebar.right.tab.document.actions', 'sidebar.right.tab.document.unpreviewable']) {
       c.slots.inject(name, () => c.slots.register({
         name, id: 'agent-connect-save-file',

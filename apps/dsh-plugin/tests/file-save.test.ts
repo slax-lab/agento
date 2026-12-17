@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { saveFile } from '../src/file-save.mjs';
+import { saveFile, fileMenuItems } from '../src/file-save.mjs';
 import { readVisual } from '../src/visual-document.mjs';
 import { fileResult } from '../src/workspace-files.mjs';
 import { Uploads } from '../src/uploads.mjs';
@@ -26,7 +26,7 @@ test('Save As uses the session file reader and preserves arbitrary binary data',
   }};
   assert.deepEqual(await saveFile(actions(true), files, {sid, absolutePath}),
     { name: '报告 #1.zip', mode: 'saveAs', data });
-  assert.throws(() => saveFile(actions(true), files, {sid:'native', absolutePath}), /无效/);
+  await assert.rejects(saveFile(actions(true), files, {sid:'native', absolutePath}), /无效/);
 });
 
 test('offline HTML exports raw source including BOM and uses download on the web', async () => {
@@ -78,4 +78,56 @@ test('opaque attachment transport must not rename the original file to .bin', as
     return [source.name, Buffer.from(await blob.arrayBuffer())];
   }}, null, {sid,attachment});
   assert.deepEqual(saved,['chat.txt',data]);
+});
+
+const preview = '/Users/example/Downloads/Changelog-v2/preview.html';
+const htmlBytes = Buffer.from('\ufeff<!DOCTYPE html>\r\n<p>原件</p>');
+const htmlFiles = {readBytes: () => ({ok:true, value:fileResult('readBytes', preview, htmlBytes)})};
+test('HTML Save As passes the real name and HTML type to the desktop adapter and original Blob', async () => {
+  for (const path of [preview, '/test/报告.HTM']) {
+    const bridge = {canSaveAs:true, async save(source:any, mode:string) {
+      assert.equal(mode,'saveAs');
+      assert.equal(source.name,path.split('/').at(-1));
+      assert.equal(source.mediaType,'text/html');
+      const blob = await source.read(signal);
+      assert.equal(blob.type,'text/html');
+      assert.deepEqual(Buffer.from(await blob.arrayBuffer()), htmlBytes);
+      return {status:'saved'};
+    }};
+    await saveFile(bridge, htmlFiles, {sid,absolutePath:path}, async () => {
+      throw new DOMException('unavailable','SecurityError');
+    });
+  }
+});
+
+test('the HTML picker preserves the original bytes and never opens a writer on cancellation or read failure', async () => {
+  const bridge = {canSaveAs:true, save:()=>assert.fail('no duplicate download')};
+  const file = {sid, absolutePath:preview};
+  const calls: string[] = [];
+  const picker = async (config:any) => {
+    assert.equal(config.suggestedName,'preview.html');
+    assert.deepEqual(config.types[0].accept,{'text/html':['.html']});
+    return {async createWritable() {
+      calls.push('open');
+      return {async write(b:Blob) {
+        calls.push('write');
+        assert.deepEqual(Buffer.from(await b.arrayBuffer()),htmlBytes);
+      }, async close(){calls.push('close')}};
+    }};
+  };
+  const cancel = async () => {throw new DOMException('cancel','AbortError')};
+  assert.deepEqual(await saveFile(bridge,null,file,cancel),{status:'cancelled'});
+  await assert.rejects(saveFile(bridge,{readBytes:()=>({ok:false})},file,picker),/读取/);
+  assert.deepEqual(calls,[]);
+  await saveFile(bridge,htmlFiles,file,picker);
+  assert.deepEqual(calls,['open','write','close']);
+});
+
+test('imported file links have one save action even after metadata timeout, without local app actions on remote paths', () => {
+  const save = {id:'agent-connect.file/saveAs'};
+  const native = {id:'file-actions.file/saveAs',label:'Save As…',disabled:true};
+  const local = {id:'open-in-app.file/open'};
+  assert.deepEqual(fileMenuItems([save],true),[save]);
+  assert.deepEqual(fileMenuItems([local,native,save],true),[{...native,id:save.id,disabled:false}]);
+  assert.deepEqual(fileMenuItems([local,native],false),[local,native]);
 });

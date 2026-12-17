@@ -89,15 +89,15 @@ export class AssistantImages {
     const scope = this.deliveries.get(id);
     if (scope && scope.key === row.id && scope.device === row.deviceId && scope.cwd === row.cwd) return scope;
     if (!create || row.provider !== 'codex') return;
-    const next = { key: row.id, device: row.deviceId, cwd: row.cwd, paths: new Set(), images: new Map(), reads: new Map() };
+    const next = { key: row.id, device: row.deviceId, cwd: row.cwd, paths: new Map(), images: new Map(), reads: new Map() };
     this.deliveries.set(id, next);
     return next;
   }
 
   grant(id, row, path) {
     const { paths } = this.scope(id, row, true);
-    paths.add(path);
-    if (paths.size > 2048) paths.delete(paths.values().next().value);
+    if (!paths.has(path)) paths.set(path, { absolutePath: path, version: randomUUID() });
+    if (paths.size > 2048) paths.delete(paths.keys().next().value);
   }
 
   allows(id, row, path) {
