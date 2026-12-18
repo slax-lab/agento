@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { buildSystem } from './build-system.mjs';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
@@ -26,6 +27,9 @@ await writeFile(
   wrapper.replace('/* BUNDLE */', () => engine.outputFiles[0].text),
 );
 buildSystem(stage + '/system.node');
+const mermaid = createRequire(import.meta.url).resolve('mermaid/package.json');
+await cp(resolve(mermaid, '../dist/mermaid.min.js'), stage + '/mermaid.min.js');
+await cp(resolve(mermaid, '../LICENSE'), stage + '/MERMAID-LICENSE');
 await cp('manifest.json', stage + '/package.json');
 for (const file of ['gateway.mjs', 'registry.mjs', 'runtime.mjs'])
   await cp('src/' + file, stage + '/' + file);

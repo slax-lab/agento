@@ -75,3 +75,7 @@ dialog.ac-visual:modal {
 .ac-save-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ac-save-file:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
 .ac-save-file:disabled { opacity: .55; cursor: progress; }
+.ac-flow-body { overflow: auto; max-height: min(65vh, 620px); padding: 12px; }
+.ac-flow-body img { display: block; max-width: 100%; height: auto; margin: auto; }
+.ac-flow:modal .ac-flow-body { max-height: none; flex: 1; }
+.ac-flow:modal .ac-flow-body img { max-width: none; min-width: min(100%, 820px); }

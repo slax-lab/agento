@@ -31,7 +31,7 @@ export async function verifyPlugin(archive) {
     verifyDshRange(manifest.engines.dsh);
     assert.equal(manifest.exports['./locale/*.json'], './locale/*.json');
     assert.equal(manifest.icon, './icon.svg');
-    for (const doc of ['README.md', 'README.zh-CN.md']) await access(join(root, doc));
+    for (const doc of ['README.md', 'README.zh-CN.md', 'mermaid.min.js', 'MERMAID-LICENSE']) await access(join(root, doc));
     assert.ok((await readFile(join(root, manifest.icon))).length <= 256 * 1024);
     for (const locale of ['en', 'zh']) {
       const { meta } = JSON.parse(await readFile(join(root, 'locale', locale + '.json'), 'utf8'));

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { requireFeature } from './enhancements.mjs';
 import { acpAgentIDs } from '@agento/core/local-launch';
 import { catalogGroups, modelProvider } from './draft-models.mjs';
@@ -7,6 +8,17 @@ import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
 
 export function bindDesktop(ctx, source) {
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/agent-connect/flowchart',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    async fetch() {
+      await requireFeature(source, 'flowchart');
+      return new Response(await readFile(new URL('./mermaid.min.js', import.meta.url)), {
+        headers: { 'content-type': 'text/plain', 'x-content-type-options': 'nosniff' },
+      });
+    },
+  }));
   // Connection raw routes are owner-only. A paired peer cannot submit a decision for the desktop owner.
   for (const operation of ['features', 'upload', 'answer', 'saveAttachment']) {
     ctx.effect(() =>

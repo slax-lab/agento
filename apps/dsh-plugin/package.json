@@ -13,6 +13,7 @@
   "dependencies": {
     "@agento/core": "*",
     "@agento/transport": "*",
+    "mermaid": "11.17.2",
     "qrcode": "^1.5.4",
     "ws": "^8.23.0"
   },

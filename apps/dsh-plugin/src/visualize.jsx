@@ -1,5 +1,6 @@
 import { enabled, featureScope } from './enhancements.mjs';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { flowSource, renderFlow } from './flowchart.mjs';
 import { saveFile } from './file-save.mjs';
 import frameStyles from './visual-frame.css';
 import { closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, visualDocument } from './visual-document.mjs';
@@ -146,6 +147,14 @@ function SaveButton({ ctx, sid, absolutePath, attachment, html, text }) {
 }
 
 export function registerVisuals(ctx, options) {
+  featureScope(ctx, options, 'flowchart', scope => {
+    for (const key of ['mermaid', 'flowchart', 'graph']) {
+      scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({
+        name: 'conversation.chat.markdown.fence', key, id: 'dsh-agent-connect/' + key,
+        inject: () => ({ language: key }),
+      }, FlowFence));
+    }
+  });
   featureScope(ctx, options, 'download', registerDownloads);
   featureScope(ctx, options, 'preview', scope => registerPreview(scope, options));
 }
@@ -195,4 +204,55 @@ function registerPreview(ctx, options) {
       id: 'dsh-agent-connect/visualize',
       inject: sid => ({ options, sid, cache, sidebar, ctx }),
     }, VisualFence));
+}
+
+function FlowFence({ language, code, streaming, children }) {
+  const source = flowSource(language, code, streaming);
+  return source ? <FlowPreview key={source} source={source}>{children}</FlowPreview> : children;
+}
+
+function FlowPreview({ source, children }) {
+  const panel = useRef(null);
+  const [url, setUrl] = useState();
+  const [raw, setRaw] = useState(false);
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let blob;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      const color = getComputedStyle(panel.current).color.match(/\d+/g);
+      const dark = color ? Number(color[1]) > 145 : matchMedia('(prefers-color-scheme:dark)').matches;
+      renderFlow(source, dark, controller.signal).then(svg => {
+        if (controller.signal.aborted) return;
+        blob = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+        setUrl(blob);
+      }).catch(() => { if (!controller.signal.aborted) fail(true); });
+    }, { rootMargin: '180px' });
+    observer.observe(panel.current);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+      if (blob) URL.revokeObjectURL(blob);
+    };
+  }, [source]);
+  if (failed) return children;
+  const dismiss = () => closeVisual(panel.current);
+  return <div className="ac-visual-host">
+    <dialog open ref={panel} className="ac-visual ac-flow" aria-label="流程图"
+      onCancel={event => { event.preventDefault(); dismiss(); }}
+      onClick={event => { if (onBackdrop(event)) dismiss(); }}>
+      <div className="ac-visual-bar">
+        <span>流程图</span>
+        <button type="button" onClick={() => setRaw(!raw)}>{raw ? '图表' : '源码'}</button>
+        <IconButton label="放大流程图" action="expand" path="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"
+          onClick={() => openVisual(panel.current)} />
+        <IconButton label="关闭预览" action="close" path="M5 5l14 14M19 5 5 19" onClick={dismiss} />
+      </div>
+      <div className="ac-flow-body">{raw ? children : url ?
+        <img src={url} alt="Mermaid 流程图" onError={() => fail(true)} /> :
+        <div className="ac-visual-status">正在绘制流程图…</div>}</div>
+    </dialog>
+  </div>;
 }
