@@ -1,3 +1,6 @@
+import { memberFor } from './permissions.mjs';
+import { linkedTask, canFollow } from './links.mjs';
+import { Suggestions, Continue, Analysis } from './recommend.jsx';
 import { BotSetup } from './bot.jsx';
 import React, { useState, useEffect, useRef } from 'react';
 import css from './style.css';
@@ -162,10 +165,10 @@ function Settings(props) {
         </button>
         {page === 'github' ? (
           <GitHubSettings {...props} />
-        ) : page === 'inbox' ? (
-          <PersonalSettings {...props} />
+        ) : ['inbox', 'replies'].includes(page) ? (
+          <PersonalSettings {...props} initial={page} />
         ) : (
-          <FeishuSettings {...props} />
+          <FeishuSettings {...props} initial={page} />
         )}
       </>
     );
@@ -220,14 +223,23 @@ function Settings(props) {
     </>
   );
 }
-const defaults = { tasks: true, mentions: true, privateChats: true, writeTasks: true, enabled: true };
+const defaults = {
+  tasks: true,
+  mentions: true,
+  privateChats: true,
+  writeTasks: true,
+  replyDone: false,
+  enabled: true,
+};
 function PersonalSettings({ data, run, close, initial }) {
   const [v, set] = useState(() =>
-    initial === 'inbox'
-      ? { ...data.inbox, writeTasks: true }
-      : data.inbox?.profile !== undefined
-        ? data.inbox
-        : { ...defaults, profile: data.settings.profile || '' },
+    initial === 'replies'
+      ? { ...data.inbox, enabled: true, replyDone: true }
+      : initial === 'inbox'
+        ? { ...defaults, ...data.inbox, enabled: true, tasks: true, writeTasks: true }
+        : data.inbox?.profile !== undefined
+          ? data.inbox
+          : { ...defaults, profile: data.settings.profile || '' },
   );
   const [busy, pending] = useState(false);
   const controller = useRef();
@@ -269,10 +281,9 @@ function PersonalSettings({ data, run, close, initial }) {
               {toggle('mentions', '群里 @ 我的消息', '仅直接提及我')}
               {toggle('privateChats', '发给我的私聊', '排除自己和机器人发送的消息')}
             </div>
-            <small>
-              指派任务和群聊提及每分钟同步，私聊每 2 分钟同步。新消息只存到本地看板，不自动回复或交给共享
-              Agent。
-            </small>
+            <small>指派任务和群聊提及每分钟同步，私聊每 2 分钟同步。收录消息不会触发 Agent。</small>
+            {(v.mentions || v.privateChats) &&
+              toggle('replyDone', '完成时以本人身份回复原消息', '单张卡片开启关联后，完成时回复原消息。')}
             {v.tasks &&
               toggle(
                 'writeTasks',
@@ -297,8 +308,14 @@ function PersonalSettings({ data, run, close, initial }) {
     </>
   );
 }
-function FeishuSettings({ data, run, close }) {
-  const [v, set] = useState({ groups: [], dm: true, enabled: true, ...data.settings });
+function FeishuSettings({ data, run, close, initial }) {
+  const [v, set] = useState({
+    groups: [],
+    dm: true,
+    enabled: true,
+    ...data.settings,
+    replyDone: initial === 'botReply' || (data.settings.replyDone ?? data.settings.feedback ?? true),
+  });
   const [connect, also] = useState(data.inbox?.profile === undefined && !data.settings.enabled);
   const [authorized, remember] = useState(null);
   const controller = useRef();
@@ -327,7 +344,7 @@ function FeishuSettings({ data, run, close }) {
         <fieldset disabled={configuring}>
           <Toggle
             label="同时连接个人收件箱"
-            hint="收取指派任务、群聊 @ 和私聊。看板完成或重开任务时，同步更新飞书原任务。"
+            hint="收取指派任务、群聊 @ 和私聊。自动同步任务完成和重开，允许对单张卡片开启本人回复。"
             value={connect}
             onChange={(x) => also(x)}
           />
@@ -351,6 +368,7 @@ function FeishuSettings({ data, run, close }) {
             dm: true,
             tasks: false,
             feedback: false,
+            replyDone: true,
             writeTasks: false,
           });
         }}
@@ -422,7 +440,10 @@ function FeishuSettings({ data, run, close }) {
         )}
         <p>需订阅接收消息事件。没有全群消息权限时，群内仅匹配机器人能收到的 @ 消息。</p>
         <h3>回写授权</h3>
-        <div className="kb-options">{toggle('feedback', '消息回执', '机器人在原消息上加表情或回复进度')}</div>
+        <div className="kb-options">
+          {toggle('replyDone', '完成时由机器人回复原消息', '仅回复已开启来源对话关联的卡片。')}
+          {toggle('feedback', '同步其他进度', '仅在已关联的来源对话回复进度')}
+        </div>
         <p>启用后，手动操作与任务联动都会按上述授权回写。</p>
         {data.status.message && <small>{data.status.message}</small>}
       </fieldset>
@@ -435,10 +456,27 @@ function FeishuSettings({ data, run, close }) {
   );
 }
 function Assignment({ c, run, close }) {
+  const [useExisting, toggle] = useState(!!c.target?.sessionId);
+  if (useExisting && c.target?.sessionId)
+    return (
+      <Continue
+        item={c.target}
+        send={() =>
+          run(async () => {
+            await rpc('launch', { id: c.id, rev: c.rev, sessionId: c.target.sessionId });
+            close();
+          })
+        }
+        other={() => toggle(false)}
+      />
+    );
+  return <NewAssignment {...{ c, run, close }} />;
+}
+function NewAssignment({ c, run, close }) {
   const [info, load] = useState(),
     [devices, list] = useState([]),
-    [target, pick] = useState(''),
-    [project, choose] = useState(''),
+    [target, pick] = useState(c.target?.deviceId || ''),
+    [project, choose] = useState(c.target?.deviceId ? c.target.cwd : c.target?.workspaceId || ''),
     [model, select] = useState(''),
     [models, setModels] = useState([]),
     [folder, browse] = useState(),
@@ -451,6 +489,8 @@ function Assignment({ c, run, close }) {
       .then(async (data) => {
         if (!valid) return;
         load(data);
+        if (c.target?.sessionId && !c.target.deviceId)
+          choose(data.projects.find((w) => w.path === c.target.cwd)?.id || '');
         if (data.remote) {
           const result = await remote('targets');
           if (valid) list(result.devices);
@@ -462,7 +502,7 @@ function Assignment({ c, run, close }) {
     return () => {
       valid = false;
     };
-  }, []);
+  }, [c.target?.sessionId, c.target?.deviceId, c.target?.cwd]);
   useEffect(() => {
     let valid = true;
     if (target)
@@ -478,11 +518,14 @@ function Assignment({ c, run, close }) {
     };
   }, [target]);
   const [preset, setPreset] = useState('');
-  const dirs = device
-    ? [...new Set([...device.projects, ...(device.local ? info.projects.map((w) => w.path) : [])])].map(
-        (path) => ({ id: path, path }),
-      )
-    : info?.projects || [];
+  const dirs =
+    device && info
+      ? [...new Set([...device.projects, ...(device.local ? info.projects.map((w) => w.path) : [])])].map(
+          (path) => ({ id: path, path }),
+        )
+      : target
+        ? []
+        : info?.projects || [];
   const open = (path) =>
     run(async () => browse(await remote('tools', { action: 'projectFolders', deviceId: target, path })));
   async function launch() {
@@ -534,6 +577,11 @@ function Assignment({ c, run, close }) {
           }}
         >
           <option value="">DSH · 本机</option>
+          {target && !device && (
+            <option value={target} disabled>
+              {c.target.label} · 暂不可用
+            </option>
+          )}
           {devices.map((d) => (
             <option value={d.id} key={d.id} disabled={!d.online || d.reconnecting}>
               {d.label}
@@ -613,7 +661,13 @@ function Assignment({ c, run, close }) {
       <footer>
         <button
           className="kb-major"
-          disabled={!project || !!folder || c.run?.live}
+          disabled={
+            !project ||
+            !info ||
+            !!folder ||
+            c.run?.live ||
+            (target ? !device?.online || device.reconnecting : !dirs.some((d) => d.id === project))
+          }
           onClick={() => run(launch)}
         >
           创建对话并执行 <Icon name="arrow" />
@@ -622,10 +676,12 @@ function Assignment({ c, run, close }) {
     </>
   );
 }
-function Detail({ initial, data, run, ctx, close, inbox }) {
+function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
   const [v, set] = useState(initial),
     [logs, update] = useState([]),
     [assign, show] = useState(false);
+  const settings = (page) => openSettings(page, v);
+  const flow = useRef();
   const patch = (x) => set({ ...v, ...x });
   const c = data.cards.find((t) => t.id === v.id);
   const rev = c?.rev;
@@ -639,19 +695,41 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
   if (assign && !c) return <p>正在读取任务…</p>;
   if (assign && c) return <Assignment c={c} run={run} close={close} />;
   const s = c?.source;
+  const task = linkedTask(c);
   const linked =
-    s?.kind === 'task' &&
+    task &&
     data.inbox?.enabled &&
     data.inbox.tasks &&
-    data.inbox.account === s.account &&
-    data.inbox.profile === s.profile;
+    data.inbox.account === task.account &&
+    data.inbox.profile === task.profile;
   const pending = data.pendingTasks?.includes(c?.id);
+  const canCreate = data.inbox?.enabled && data.inbox.tasks && data.inbox.writeTasks;
+  const canWatch = canFollow(s, data.inbox, data.settings);
+  const watchLabel = s?.kind === 'task' ? '原任务创建人' : '原消息发送人';
+  const personal = s?.kind === 'personal';
+  const cfg = personal ? data.inbox : data.settings;
+  const canReply =
+    cfg?.enabled &&
+    cfg.account === s?.account &&
+    cfg.profile === s?.profile &&
+    (personal
+      ? cfg.replyDone && (s.dm ? cfg.privateChats : cfg.mentions)
+      : (cfg.replyDone ?? cfg.feedback) && (s?.dm ? cfg.dm : cfg.groups?.some((g) => g.id === s?.chat))) &&
+    (!s?.shared ||
+      (data.sharing?.enabled && data.sharing.binding === s.binding && memberFor(data.sharing, s.sender)));
+  const receipt = data.replies?.find((x) => x.card === c?.id)?.status;
+
   const url =
     s?.kind === 'task' && !s.url
       ? 'https://applink.feishu.cn/client/todo/detail?guid=' + encodeURIComponent(s.guid)
       : s?.message && !s.dm && !s.url
         ? 'https://applink.feishu.cn/client/chat/open?openChatId=' + encodeURIComponent(s.chat)
         : s?.url;
+  const invalid =
+    !v.title.trim() ||
+    changed ||
+    (v.createFeishu && (!canCreate || (v.watch && !canWatch))) ||
+    !!(v.follow?.trim() && v.followFeishu && (!canCreate || (v.followFeishu.watch && !canWatch)));
   const save = (start) =>
     run(async () => {
       const id = await rpc('edit', v);
@@ -662,11 +740,21 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
     });
   return (
     <>
-      <h2>
-        <Kanban size={19} />
-        {v.id ? '任务详情' : '新建任务'}
-        {v.id && <small>K-{v.id}</small>}
-      </h2>
+      <Analysis
+        rpc={rpc}
+        v={v}
+        patch={patch}
+        disabled={c?.run?.live || changed}
+        openFlow={() => {
+          flow.current.open = true;
+        }}
+      >
+        <h2>
+          <Kanban size={19} />
+          {v.id ? '任务详情' : '新建任务'}
+          {v.id && <small>K-{v.id}</small>}
+        </h2>
+      </Analysis>
       {s && (
         <div className="kb-line">
           <Origin card={c} />
@@ -693,28 +781,6 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
           </button>
         </div>
       )}
-      {s?.kind === 'task' && (
-        <div className="kb-line">
-          <small>
-            {s.done ? '飞书已完成' : '飞书未完成'} ·{' '}
-            {pending
-              ? '正在同步'
-              : !linked
-                ? '请连接原收件箱'
-                : !data.inbox.writeTasks
-                  ? '当前仅收取'
-                  : data.failures.some((f) => f.card === c.id)
-                    ? '回写失败'
-                    : '已关联原任务'}
-          </small>
-          {linked && !data.inbox.writeTasks && <button onClick={inbox}>开启完成同步</button>}
-          {linked && data.inbox.writeTasks && c.stage === 'done' && !s.done && !pending && (
-            <button onClick={() => run(() => rpc('completeTask', { id: c.id, rev: c.rev }))}>
-              同步完成到飞书
-            </button>
-          )}
-        </div>
-      )}
       <input
         className="kb-title"
         aria-label="任务标题"
@@ -737,11 +803,121 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
           优先
         </button>
       </div>
+      <section className="kb-links">
+        <b>飞书</b>
+        {s?.message && (
+          <div>
+            {canReply ? (
+              <Toggle
+                label="关联来源对话"
+                value={!!v.replySource}
+                onChange={(replySource) => patch({ replySource })}
+                hint={
+                  v.replySource
+                    ? (personal ? '本人' : '机器人') + ' · 完成时回复原消息「这项任务已完成。」'
+                    : '仅保留来源，不发送进度或完成消息'
+                }
+              />
+            ) : (
+              <button onClick={() => settings(personal ? 'replies' : 'botReply')}>设置来源对话回复 ↗</button>
+            )}
+            {receipt && (
+              <small>
+                {receipt === 'sent' && c.stage === 'done'
+                  ? '已回复'
+                  : receipt === 'waiting' || receipt === 'sending'
+                    ? '正在回复'
+                    : receipt === 'error' || receipt === 'check'
+                      ? '请在看板核对回执'
+                      : ''}
+              </small>
+            )}
+            {canReply && c.replySource && v.replySource && !receipt && c.stage === 'done' && (
+              <button onClick={() => run(() => rpc('replyDone', { id: c.id, rev: c.rev }))}>
+                补发完成回复
+              </button>
+            )}
+          </div>
+        )}
+        {task ? (
+          <div>
+            {linked && data.inbox.writeTasks ? (
+              <Toggle
+                label="同步飞书任务状态"
+                value={v.syncTask !== false}
+                onChange={(syncTask) => patch({ syncTask })}
+                hint={
+                  pending
+                    ? '正在同步'
+                    : data.failures.some((f) => f.card === c.id && f.kind === 'task')
+                      ? '回写失败，请核对'
+                      : v.syncTask === false
+                        ? '只在看板中变更状态'
+                        : '完成和重开与飞书任务同步'
+                }
+              />
+            ) : (
+              <button onClick={() => settings('inbox')}>开启飞书任务同步 ↗</button>
+            )}
+            {c.feishuTask && (
+              <a
+                href={'https://applink.feishu.cn/client/todo/detail?guid=' + encodeURIComponent(task.guid)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开关联任务 ↗
+              </a>
+            )}
+            {linked &&
+              data.inbox.writeTasks &&
+              v.syncTask !== false &&
+              c.syncTask !== false &&
+              c.stage === 'done' &&
+              !task.done &&
+              !pending && (
+                <button onClick={() => run(() => rpc('completeTask', { id: c.id, rev: c.rev }))}>
+                  同步完成到飞书
+                </button>
+              )}
+          </div>
+        ) : c?.creation ? (
+          <small>{data.creating?.includes(c.id) ? '正在创建关联任务' : '请核对飞书新建记录'}</small>
+        ) : canCreate ? (
+          <>
+            <Toggle
+              label="为当前卡片创建飞书任务"
+              value={v.createFeishu}
+              onChange={(createFeishu) =>
+                patch({ createFeishu, watch: false, creationAccount: data.inbox.account })
+              }
+              hint={v.createFeishu ? '保存时同步标题，负责人为本人，完成和重开双向同步' : '保留本地任务'}
+            />
+            {v.createFeishu && canWatch && (
+              <Toggle
+                label={'将' + watchLabel + '设为关注人'}
+                value={v.watch}
+                onChange={(watch) => patch({ watch })}
+                hint="飞书可能通知关注人"
+              />
+            )}
+          </>
+        ) : (
+          <button onClick={() => settings('inbox')}>连接个人收件箱以创建飞书任务 ↗</button>
+        )}
+      </section>
       {s?.shared && (
         <div className="kb-group">
           <b>
             飞书 · {s.name} {c.assignment && ' → ' + c.assignment}
           </b>
+          {!c.run && c.stage !== 'done' && (
+            <Toggle
+              label="允许提交人指派和执行此任务"
+              hint="仍需具备对应的共享权限"
+              value={v.allowDelegation}
+              onChange={(allowDelegation) => patch({ allowDelegation })}
+            />
+          )}
           {c.checks?.map((x, i) => (
             <small key={i}>
               {x.done ? '☑' : '☐'} {x.title}
@@ -762,16 +938,18 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
             !c.assignment &&
             c.stage !== 'done' &&
             data.sharing?.enabled &&
-            s.binding === data.sharing.binding && (
+            s.binding === data.sharing.binding &&
+            memberFor(data.sharing, s.sender) && (
               <button
+                disabled={invalid || v.stage === 'done'}
                 onClick={() =>
                   run(async () => {
-                    await rpc('assignShared', { id: c.id, rev: c.rev });
+                    await rpc('edit', { ...v, bindShared: true });
                     close();
                   })
                 }
               >
-                指派给 {data.sharing.skill}（不执行）
+                {v.createFeishu ? '创建飞书任务' : '保存'}并指派给 {data.sharing.skill}（不执行）
               </button>
             )}
           {c.run?.result && (
@@ -815,34 +993,80 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
           </div>
         </div>
       )}
-      <details open={!!initial.link || !!initial.follow}>
+      {!c?.run?.live && !changed && (
+        <Suggestions rpc={rpc} v={v} patch={patch} openChat={(id) => ctx.uiWorkspace.openSession(id)} />
+      )}
+      <details className="kb-flow" ref={flow} open>
         <summary>
           <Icon name="flow" /> 完成后联动
         </summary>
-        <label>
-          新建后续任务
-          <input
-            value={v.follow || ''}
-            maxLength={180}
-            onChange={(e) => patch({ follow: e.target.value })}
-            placeholder="例如，验收登录修复"
-          />
-        </label>
-        <label>
-          更新已有任务
-          <select value={v.link || ''} onChange={(e) => patch({ link: e.target.value, linkStage: 'todo' })}>
-            <option value="">不更新</option>
-            {data.cards
-              .filter((t) => t.id !== v.id)
-              .map((t) => (
-                <option value={t.id} key={t.id}>
-                  K-{t.id} · {t.title}
-                </option>
+        <div className="kb-rules">
+          <label>
+            新建后续任务
+            <input
+              value={v.follow || ''}
+              maxLength={180}
+              onChange={(e) => patch({ follow: e.target.value })}
+              placeholder="例如，验收登录修复"
+            />
+          </label>
+          <label>
+            联动其他看板任务
+            <select value={v.link || ''} onChange={(e) => patch({ link: e.target.value, linkStage: 'todo' })}>
+              <option value="">不联动其他卡片</option>
+              {data.cards
+                .filter((t) => t.id !== v.id)
+                .map((t) => (
+                  <option value={t.id} key={t.id}>
+                    K-{t.id} · {t.title}
+                  </option>
+                ))}
+            </select>
+          </label>
+        </div>
+        {v.follow?.trim() && (
+          <div className="kb-follow">
+            <div className="kb-line">
+              <span>后续任务</span>
+              <div className="kb-segments">
+                <button aria-pressed={!v.followFeishu} onClick={() => patch({ followFeishu: null })}>
+                  仅看板
+                </button>
+                <button
+                  aria-pressed={!!v.followFeishu}
+                  onClick={() =>
+                    patch({ followFeishu: v.followFeishu || { watch: false, account: data.inbox?.account } })
+                  }
+                >
+                  后续也建飞书任务
+                </button>
+              </div>
+            </div>
+            {v.followFeishu &&
+              (!canCreate ? (
+                <small>请先在个人收件箱启用任务同步。</small>
+              ) : (
+                <>
+                  {canWatch && (
+                    <Toggle
+                      label={s.kind === 'task' ? '将原任务创建人设为关注人' : '将原消息发送人设为关注人'}
+                      value={v.followFeishu.watch}
+                      onChange={(watch) => patch({ followFeishu: { ...v.followFeishu, watch } })}
+                    />
+                  )}
+                  <small>
+                    负责人为本人，只同步后续任务标题。{v.followFeishu.watch ? '飞书可能通知关注人。' : ''}
+                  </small>
+                </>
               ))}
-          </select>
-        </label>
+          </div>
+        )}
         {!!v.link && <SelectStage value={v.linkStage} onChange={(linkStage) => patch({ linkStage })} />}
-        <small>每次进入已完成时触发，包括数据源同步的完成事件。</small>
+        {!!(v.follow || v.link) && (
+          <small>
+            每次完成时执行，包括从数据源同步的完成。{v.follow ? '后续任务继承关联，不自动发送。' : ''}
+          </small>
+        )}
       </details>
       {logs.length > 0 && (
         <>
@@ -858,13 +1082,13 @@ function Detail({ initial, data, run, ctx, close, inbox }) {
         </>
       )}
       <footer>
-        <button disabled={!v.title.trim() || changed} onClick={() => save(false)}>
-          {v.id ? '保存' : '创建任务'}
+        <button disabled={invalid} onClick={() => save(false)}>
+          {v.createFeishu ? '保存并创建飞书任务' : v.id ? '保存' : '创建任务'}
         </button>
         {!c?.run?.live && v.stage !== 'done' && (
-          <button className="kb-major" disabled={!v.title.trim() || changed} onClick={() => save(true)}>
+          <button className="kb-major" disabled={invalid} onClick={() => save(true)}>
             <Icon name="agent" />
-            保存并指派
+            {(v.createFeishu ? '创建飞书任务' : '保存') + (v.target?.sessionId ? '并接续' : '并指派')}
           </button>
         )}
       </footer>
@@ -881,6 +1105,7 @@ function Panel({ ctx }) {
     [error, warn] = useState(''),
     [edges, setEdges] = useState([true, true]),
     [view, changeView] = useState('board');
+  const draft = useRef(null);
   const revision = useRef(),
     dialog = useRef(),
     grid = useRef(),
@@ -943,7 +1168,8 @@ function Panel({ ctx }) {
   }
   const close = () => {
     warn('');
-    open(null);
+    open(draft.current);
+    draft.current = null;
   };
   const add = (stage) => open({ stage, title: '', description: '' });
   const move = (c, stage) => run(() => rpc('move', { id: c.id, rev: c.rev, stage }));
@@ -958,6 +1184,9 @@ function Panel({ ctx }) {
           c.assignment,
           c.run?.label,
           c.run?.cwd,
+          c.target?.title,
+          c.target?.label,
+          c.target?.cwd,
           c.source?.name,
           'K-' + c.id,
         ]
@@ -1075,7 +1304,7 @@ function Panel({ ctx }) {
               <div className="kb-error" key={f.id}>
                 K-{f.card} · {f.error}
                 <button
-                  disabled={f.kind === 'task' ? !data.inbox?.enabled : !data.settings.enabled}
+                  disabled={f.kind !== 'message' ? !data.inbox?.enabled : !data.settings.enabled}
                   onClick={() => run(() => rpc('retry', { id: f.id }))}
                 >
                   重试回写
@@ -1112,11 +1341,14 @@ function Panel({ ctx }) {
           aria-label={
             detail === 'sharing'
               ? '共享 Agent'
-              : ['settings', 'feishu', 'inbox'].includes(detail)
+              : ['settings', 'feishu', 'inbox', 'replies', 'botReply'].includes(detail)
                 ? '数据源'
                 : '任务'
           }
-          onCancel={(e) => (busy ? e.preventDefault() : close())}
+          onCancel={(e) => {
+            e.preventDefault();
+            if (!busy) close();
+          }}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             if (
@@ -1137,10 +1369,17 @@ function Panel({ ctx }) {
           <fieldset disabled={busy}>
             {detail === 'sharing' ? (
               <Sharing {...{ data, rpc, run, close, Toggle }} settings={() => open('feishu')} />
-            ) : ['settings', 'feishu', 'inbox'].includes(detail) ? (
+            ) : ['settings', 'feishu', 'inbox', 'replies', 'botReply'].includes(detail) ? (
               <Settings initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
             ) : (
-              <Detail inbox={() => open('inbox')} initial={detail} {...{ data, run, ctx, close }} />
+              <Detail
+                settings={(page, card) => {
+                  draft.current = card;
+                  open(page);
+                }}
+                initial={detail}
+                {...{ data, run, ctx, close }}
+              />
             )}
           </fieldset>
         </dialog>

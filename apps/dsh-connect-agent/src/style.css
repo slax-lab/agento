@@ -1057,3 +1057,236 @@
   border: 0;
   background: none;
 }
+
+.kb .kb-suggest,
+.kb .kb-analysis {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.kb .kb-suggest > .kb-line {
+  justify-content: space-between;
+}
+.kb .kb-suggest .kb-line button {
+  min-height: 26px;
+  padding: 2px 5px;
+}
+.kb .kb-choices {
+  max-height: 216px;
+  overflow-y: auto;
+}
+.kb dialog :is(.kb-choices button, .kb-picked, .kb-match, .kb-rule) {
+  width: 100%;
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  white-space: normal;
+  min-width: 0;
+  border-radius: 9px;
+}
+.kb :is(.kb-choices, .kb-picked, .kb-analysis) svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.kb :is(.kb-picked, .kb-choices, .kb-match, .kb-rule) span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb :is(.kb-picked, .kb-choices, .kb-match) :is(strong, small) {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 13px;
+}
+.kb .kb-suggest small {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kb :is(.kb-suggest, .kb-analysis) em {
+  font-size: 12px;
+  flex-shrink: 0;
+  color: var(--accent);
+  font-style: normal;
+}
+.kb .kb-picked {
+  background: var(--low);
+}
+.kb .kb-analysis {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--blue) 6%, var(--bg));
+}
+.kb .kb-analysis .kb-line button {
+  color: var(--accent);
+  font-weight: 550;
+}
+.kb .kb-analysis select {
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  color: var(--muted);
+  font-size: 12px;
+  flex: 1;
+  text-align: right;
+}
+.kb .kb-analysis > :is(.kb-match, .kb-rule) {
+  background: var(--bg);
+}
+.kb .kb-analysis > :is(.kb-match, .kb-rule):hover {
+  border-color: var(--accent);
+}
+.kb .kb-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 204px), 1fr));
+  gap: 12px;
+}
+.kb .kb-flow label {
+  margin: 4px 0;
+  color: var(--muted);
+}
+.kb .kb-flow :is(input, select) {
+  color: var(--fg);
+}
+.kb .kb-task-head,
+.kb .kb-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.kb .kb-task-head {
+  justify-content: space-between;
+  padding-right: 36px;
+}
+.kb .kb-task-head h2 {
+  margin: 0;
+  padding: 0;
+}
+.kb .kb-tools {
+  flex-wrap: nowrap;
+}
+.kb .kb-tools button {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--blue) 9%, var(--bg));
+  font-weight: 550;
+}
+.kb .kb-tools select {
+  max-width: 150px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kb .kb-tools small {
+  font-size: 12px;
+}
+.kb .kb-follow {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.kb .kb-follow > .kb-line {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.kb .kb-flow .kb-toggle {
+  margin: 0;
+}
+.kb dialog:has(.kb-task-head) {
+  width: min(660px, 100vw - 30px);
+}
+.kb dialog:has(.kb-task-head) fieldset {
+  gap: 12px;
+}
+.kb dialog:has(.kb-task-head) textarea {
+  min-height: 78px;
+}
+.kb dialog fieldset > * {
+  flex-shrink: 0;
+}
+.kb dialog .kb-picked,
+.kb .kb-choices,
+.kb .kb-flow,
+.kb .kb-rules {
+  min-width: 0;
+  max-width: 100%;
+}
+.kb dialog .kb-picked {
+  overflow: hidden;
+}
+.kb .kb-choices button {
+  max-width: 100%;
+}
+.kb dialog .kb-source-action small {
+  overflow-wrap: anywhere;
+}
+.kb dialog .kb-line:has(.kb-origin) {
+  flex-wrap: wrap;
+}
+
+.kb .kb-links {
+  display: grid;
+  gap: 6px;
+  background: var(--low);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.kb .kb-links :is(small, button) {
+  font-size: 12px;
+}
+.kb .kb-links button:not(.kb-switch),
+.kb .kb-links a {
+  justify-self: start;
+  white-space: normal;
+  color: var(--accent);
+  padding: 0;
+}
+.kb .kb-links .kb-toggle span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb .kb-links .kb-toggle small {
+  font-size: 12px;
+}
+.kb .kb-links .kb-toggle {
+  font-size: 13px;
+}
+.kb .kb-task-head h2 {
+  white-space: nowrap;
+}
+.kb dialog footer {
+  flex-wrap: wrap;
+}
+.kb .kb-picked button {
+  padding-inline: 4px;
+}
+.kb .kb-follow .kb-segments {
+  flex-wrap: wrap;
+}
+.kb .kb-tools {
+  max-width: 100%;
+}
+.kb .kb-exceptions {
+  justify-content: space-between;
+  margin-bottom: -8px;
+}
+.kb .kb-members small {
+  display: block;
+  margin-top: 4px;
+}
+.kb .kb-share .kb-perms label {
+  margin: 0;
+  min-width: 0;
+  white-space: nowrap;
+}
+.kb .kb-share .kb-perms input[type='checkbox'] {
+  flex: none;
+  padding: 0;
+}

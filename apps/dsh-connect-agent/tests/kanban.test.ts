@@ -38,13 +38,16 @@ test('group rules ignore bot messages, wrong groups and redeliveries, DMs bypass
   receive(b, cfg, message);
   receive(b, cfg, { ...message, chat_type: 'p2p', message_id: 'om_2', content: 'test' });
   assert.equal(b.list().length, 2);
-  assert.equal(b.q('select * from sends').length, 2);
+  assert.equal(b.q('select * from sends').length, 0);
+  assert.ok(b.list().every((c) => c.stage === 'inbox'));
   assert.equal(b.active().length, 0);
 });
-test('writeback rechecks identity, permission and chat, uses a reaction or a minimal status only', async (t) => {
+test('a card must opt into a minimal progress reply, with identity and chat rechecked', async (t) => {
   const { b, cfg } = setup(t);
   receive(b, cfg, message);
   const rows = () => b.q("SELECT * FROM sends WHERE status='waiting'");
+  assert.equal(rows().length, 0);
+  b.edit({ ...b.card(1), replySource: true, stage: 'todo' });
   const calls: string[][] = [];
   const invoke = async (args: string[]) => {
     calls.push(args);
@@ -54,7 +57,7 @@ test('writeback rechecks identity, permission and chat, uses a reaction or a min
     await assert.rejects(send(b, { ...cfg, ...override }, rows()[0], invoke, 'user'));
   assert.equal(calls.length, 0);
   await send(b, cfg, rows()[0], invoke, 'user');
-  assert.ok(calls[0].includes('reactions'));
+  assert.ok(calls[0].includes('+messages-reply'));
   b.tx(() => b.move(b.card(1), 'active'));
   assert.equal(rows().length, 1);
   await send(b, cfg, rows()[0], invoke, 'user');

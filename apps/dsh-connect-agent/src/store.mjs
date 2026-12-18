@@ -1,3 +1,5 @@
+import { memberFor } from './permissions.mjs';
+import { linkedTask, canFollow } from './links.mjs';
 import { stages, labels } from './stages.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +19,7 @@ export class Board {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
  CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY,origin TEXT UNIQUE,stage TEXT,rev INTEGER,body TEXT);
+ CREATE UNIQUE INDEX IF NOT EXISTS linkedTasks ON cards(json_extract(body,'$.feishuTask.key'));
  CREATE INDEX IF NOT EXISTS running ON cards(json_extract(body,'$.run.live'));
  CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY,card INTEGER,at INTEGER,text TEXT);
  CREATE INDEX IF NOT EXISTS logCard ON log(card,seq);
@@ -103,32 +106,61 @@ export class Board {
     );
     return this.card(row.lastInsertRowid);
   }
-  notify(c, stage) {
-    const s = c.source;
-    if (s?.kind === 'personal') return;
-    const opt = this.setting(s?.kind === 'task' ? 'inbox' : 'feishu');
-    if (
-      s?.shared &&
-      (stage !== 'done' ||
-        !this.setting('sharing').enabled ||
-        !this.setting('sharing').members.some((m) => m.id === s.sender))
-    )
-      return;
-    if (!s || s.kind === 'github' || !opt.enabled || s.account !== opt.account || s.profile !== opt.profile)
-      return;
-    const kind = s.kind === 'task' ? 'task' : 'message';
-    if (kind === 'task' ? !opt.writeTasks || !['done', 'reopen'].includes(stage) : !opt.feedback) return;
+  supersede(id, kind) {
     this.run(
-      "UPDATE sends SET status='superseded' WHERE card=? AND status IN ('waiting','error','check')",
-      c.id,
+      "UPDATE sends SET status='superseded' WHERE card=? AND kind=? AND status IN ('waiting','error','check')",
+      id,
+      kind,
     );
+  }
+  enqueue(id, kind, stage) {
+    this.supersede(id, kind);
     this.run(
       "INSERT INTO sends(card,kind,stage,nonce,status) VALUES(?,?,?,?,'waiting')",
-      c.id,
+      id,
       kind,
       stage,
       randomUUID(),
     );
+  }
+  notifyTask(c, stage) {
+    const s = linkedTask(c),
+      opt = this.setting('inbox');
+    if (
+      !s ||
+      c.syncTask === false ||
+      !opt.enabled ||
+      !opt.tasks ||
+      !opt.writeTasks ||
+      s.account !== opt.account ||
+      s.profile !== opt.profile
+    )
+      return;
+    this.enqueue(c.id, 'task', stage);
+  }
+  notify(c, stage) {
+    const s = c.source;
+    if (!c.replySource || !['message', 'personal'].includes(s?.kind)) return;
+    const opt = this.setting(s.kind === 'personal' ? 'inbox' : 'feishu');
+    if (!opt.enabled || s.account !== opt.account || s.profile !== opt.profile) return;
+    if (s.shared) {
+      const share = this.setting('sharing');
+      if (stage !== 'done' || !share.enabled || share.binding !== s.binding || !memberFor(share, s.sender))
+        return;
+    }
+    if (s.kind === 'personal') {
+      if (stage !== 'done' || !opt.replyDone || !(s.dm ? opt.privateChats : opt.mentions)) return;
+    } else if (!(stage === 'done' ? (opt.replyDone ?? opt.feedback) : opt.feedback)) return;
+    this.enqueue(c.id, s.kind, stage);
+  }
+  creationPlan(c, watch, expected) {
+    const cfg = this.setting('inbox');
+    if (!cfg.enabled || !cfg.tasks || !cfg.writeTasks || !cfg.account)
+      throw Error('请先开启个人收件箱的任务同步');
+    if (expected && cfg.account !== expected) throw Error('飞书账号已切换，请重新选择创建任务');
+    if (watch && !canFollow(c.source, cfg, this.setting('feishu')))
+      throw Error('请确认关注人和收件箱来自同一飞书应用');
+    return { watch, account: cfg.account, profile: cfg.profile };
   }
   move(c, next, external = false, visited = new Set()) {
     if (!stages.includes(next)) throw Error('未知状态');
@@ -150,17 +182,27 @@ export class Board {
         ' → ' +
         labels[stages.indexOf(next)],
     );
-    if (external)
-      this.run(
-        "UPDATE sends SET status='superseded' WHERE card=? AND status IN ('waiting','error','check')",
-        c.id,
-      );
-    if (!external)
-      this.notify(c, old === 'done' && next !== 'done' && c.source?.kind === 'task' ? 'reopen' : next);
+    if (external) this.supersede(c.id, 'task');
+    else if (next === 'done' || old === 'done') this.notifyTask(c, next === 'done' ? 'done' : 'reopen');
+    if (old === 'done' && c.source?.message) this.supersede(c.id, c.source.kind);
+    if (!external || (linkedTask(c) && next === 'done')) this.notify(c, next);
     if (next !== 'done') return;
     if (c.follow) {
       const child = this.add(c.follow, '来自 K-' + c.id + ' · ' + c.title, null, 'todo');
       child.parent = c.id;
+      if (c.target) child.target = c.target;
+      else if (c.target === undefined && c.run?.sessionId && !c.run.shared) {
+        const { sessionId, deviceId, cwd, label } = c.run;
+        child.target = { sessionId, deviceId: deviceId || '', cwd, label, title: c.title };
+      }
+      if (c.followFeishu) {
+        child.creation = { ...c.followFeishu, summary: child.title, from: c.id };
+        this.run(
+          "INSERT INTO sends(card,kind,stage,nonce,status) VALUES(?,'create','todo',?,'waiting')",
+          child.id,
+          randomUUID(),
+        );
+      }
       this.save(child);
       this.note(c.id, '已创建后续任务 K-' + child.id);
     }
@@ -178,12 +220,37 @@ export class Board {
       this.note(c.id, '联动 K-' + other.id + ' · ' + labels[stages.indexOf(other.stage)]);
     }
   }
-  edit(v) {
+  edit(v, target, afterEdit) {
     return this.tx(() => {
       const title = clean(v.title),
         description = v.description ? clean(v.description, 12000) : '';
       const c = v.id ? this.card(v.id, v.rev) : this.add(title, description);
+      if (target !== undefined) c.target = target;
       const follow = v.follow ? clean(v.follow) : '';
+      if (c.source?.message && typeof v.replySource === 'boolean') {
+        c.replySource = v.replySource;
+        if (!c.replySource) this.supersede(c.id, c.source.kind);
+      }
+      if (linkedTask(c) && typeof v.syncTask === 'boolean') {
+        c.syncTask = v.syncTask;
+        if (!c.syncTask) this.supersede(c.id, 'task');
+      }
+      if (c.source?.shared && !c.run && typeof v.allowDelegation === 'boolean')
+        c.allowDelegation = v.allowDelegation;
+      if (v.createFeishu === true) {
+        if (linkedTask(c) || c.creation) throw Error('已关联或正在创建飞书任务');
+        c.creation = { ...this.creationPlan(c, !!v.watch, v.creationAccount), summary: title };
+        this.enqueue(c.id, 'create', 'link');
+      }
+      if (follow && v.followFeishu) {
+        if (
+          c.followFeishu &&
+          (this.setting('inbox').account !== c.followFeishu.account ||
+            this.setting('inbox').profile !== c.followFeishu.profile)
+        )
+          throw Error('收件箱已切换，请先取消原有的飞书新建规则');
+        c.followFeishu = this.creationPlan(c, !!v.followFeishu.watch, v.followFeishu.account);
+      } else delete c.followFeishu;
       const link = Number(v.link) || null;
       if (link) {
         const seen = new Set([c.id]);
@@ -204,25 +271,55 @@ export class Board {
       this.save(c, v.id ? '更新任务' : '');
       if (v.stage !== c.stage && c.run?.live) throw Error('请先等待执行结束或停止跟踪');
       this.move(c, v.stage);
+      afterEdit?.(c);
       return c.id;
+    });
+  }
+  replyDone(id, rev) {
+    this.tx(() => {
+      const c = this.card(id, rev);
+      if (c.stage !== 'done' || !['message', 'personal'].includes(c.source?.kind))
+        throw Error('仅可回复已完成的飞书消息');
+      const latest = this.q(
+        'SELECT * FROM sends WHERE card=? AND kind=? ORDER BY id DESC LIMIT 1',
+        id,
+        c.source.kind,
+      )[0];
+      if (latest?.stage === 'done' && latest.status !== 'superseded')
+        throw Error('该任务已有完成回执，请核对记录');
+      if (latest?.status === 'sending') throw Error('正在发送回执');
+      this.notify(c, 'done');
+      if (
+        !this.q(
+          "SELECT id FROM sends WHERE card=? AND kind=? AND stage='done' AND status='waiting'",
+          id,
+          c.source.kind,
+        ).length
+      )
+        throw Error('请检查来源与回复权限');
     });
   }
   completeTask(id, rev) {
     return this.tx(() => {
       const c = this.card(id, rev);
       const opt = this.setting('inbox');
-      if (c.source?.kind !== 'task' || c.stage !== 'done' || c.source.done || c.run?.live)
+      const task = linkedTask(c);
+      if (!task || c.syncTask === false || c.stage !== 'done' || task.done || c.run?.live)
         throw Error('仅可同步已完成的飞书任务');
       if (
         !opt.enabled ||
         !opt.tasks ||
         !opt.writeTasks ||
-        opt.profile !== c.source.profile ||
-        opt.account !== c.source.account
+        opt.profile !== task.profile ||
+        opt.account !== task.account
       )
         throw Error('请为原收件箱开启完成同步');
-      if (this.q("SELECT id FROM sends WHERE card=? AND status IN ('waiting','sending')", id).length) return;
-      this.notify(c, 'done');
+      if (
+        this.q("SELECT id FROM sends WHERE card=? AND kind='task' AND status IN ('waiting','sending')", id)
+          .length
+      )
+        return;
+      this.notifyTask(c, 'done');
     });
   }
   snapshot() {
@@ -233,6 +330,12 @@ export class Board {
       settings: this.setting('feishu'),
       inbox: this.setting('inbox'),
       github: this.setting('github'),
+      replies: this.q(
+        "SELECT card,status FROM sends WHERE kind IN ('personal','message') AND stage='done' AND id IN (SELECT MAX(id) FROM sends GROUP BY card,kind) AND status<>'superseded'",
+      ),
+      creating: this.q("SELECT card FROM sends WHERE kind='create' AND status IN ('waiting','sending')").map(
+        (x) => x.card,
+      ),
       pendingTasks: this.q(
         "SELECT card FROM sends WHERE kind='task' AND status IN ('waiting','sending')",
       ).map((r) => r.card),

@@ -1,21 +1,30 @@
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
-import { configure, assignShared } from './sharing.mjs';
+import { configure, assignShared, bindShared, classifyDM } from './sharing.mjs';
 import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Board } from './store.mjs';
 import { Feishu, identity, groups, settings } from './feishu.mjs';
+import { destinations, editWithTarget, analyze } from './recommend.mjs';
 import { launch, bind, fail, catalog, track } from './runner.mjs';
-export const inject = ['connection', 'sessionController', 'workspaceRegistry', 'llm', 'agents'];
+export const inject = [
+  'connection',
+  'sessionController',
+  'workspaceRegistry',
+  'remoteAccess',
+  'agentDefaultModel',
+  'llm',
+  'agents',
+];
 export function apply(ctx) {
   const dir = fileURLToPath(new URL('./.kanban/', ctx.baseUrl));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const b = new Board(join(dir, 'board.sqlite'));
   const agent = () => ctx.get('agentConnect')?.sharedAgent;
   migrateInbox(b);
-  const fs = new Feishu(b, agent);
+  const fs = new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal));
   const personal = new Feishu(b, null, true);
   const setup = new BotSetup();
   const gh = new GitHub(b);
@@ -52,7 +61,13 @@ export function apply(ctx) {
           status: { ...fs.status, ...personal.status, ...gh.status },
         };
       case 'edit':
-        return b.edit(v);
+        return editWithTarget(ctx, b, v, v.bindShared ? (c) => bindShared(b, c) : undefined);
+      case 'destinations':
+        return destinations(ctx, b, AbortSignal.any([life.signal, AbortSignal.timeout(8000)]));
+      case 'analyze':
+        return analyze(ctx, b, v, life.signal);
+      case 'replyDone':
+        return b.replyDone(v.id, v.rev);
       case 'completeTask':
         return b.completeTask(v.id, v.rev);
       case 'move':
@@ -128,13 +143,21 @@ export function apply(ctx) {
         return;
       }
       case 'dismiss':
-        return b.tx(() =>
-          b.run("UPDATE sends SET status='dismissed' WHERE id=? AND status IN ('error','check')", v.id),
-        );
+        return b.tx(() => {
+          const item = b.q(
+            "UPDATE sends SET status='dismissed' WHERE id=? AND status IN ('error','check') RETURNING kind,card",
+            v.id,
+          )[0];
+          if (item?.kind === 'create') {
+            const c = b.card(item.card);
+            delete c.creation;
+            b.save(c, '已取消飞书任务关联，请核对飞书中的创建结果');
+          }
+        });
       case 'retry':
         return b.tx(() =>
           b.run(
-            "UPDATE sends SET status='waiting' WHERE id=? AND status IN ('error','check') AND NOT EXISTS(SELECT 1 FROM sends s WHERE s.card=sends.card AND s.id>sends.id)",
+            "UPDATE sends SET status='waiting' WHERE id=? AND status IN ('error','check') AND NOT EXISTS(SELECT 1 FROM sends s WHERE s.card=sends.card AND s.kind=sends.kind AND s.id>sends.id)",
             v.id,
           ),
         );

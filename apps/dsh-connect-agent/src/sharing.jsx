@@ -7,9 +7,31 @@ const permissions = {
   execute: '执行任务',
   check: '勾选检查项',
 };
-const blank = () => ({ id: '', name: '', allow: ['chat'] });
+function Rights({ allow, change, worktree }) {
+  return (
+    <div className="kb-perms">
+      {Object.entries(permissions).map(([k, name]) => (
+        <label key={k}>
+          <input
+            type="checkbox"
+            checked={allow.includes(k)}
+            disabled={k === 'execute' && !worktree && !allow.includes(k)}
+            onChange={(e) => change(e.target.checked ? [...allow, k] : allow.filter((x) => x !== k))}
+          />
+          {name}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export function Sharing({ data, rpc, run, close, Toggle, settings }) {
-  const [v, set] = useState(() => ({ members: [blank()], ...data.sharing }));
+  const [v, set] = useState(() => ({
+    members: [],
+    defaults: data.sharing?.account ? [] : ['chat'],
+    semantic: !data.sharing?.account,
+    ...data.sharing,
+  }));
   const [devices, list] = useState([]),
     [caps, load] = useState(),
     [error, fail] = useState(''),
@@ -94,7 +116,7 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
             <Toggle
               label="飞书机器人私聊"
               hint={
-                '仅处理授权成员的私信 · ' + (data.settings.botName || data.settings.profile || 'CLI 默认配置')
+                '仅限机器人收到的私信 · ' + (data.settings.botName || data.settings.profile || 'CLI 默认配置')
               }
               value={v.enabled}
               onChange={(enabled) => patch({ enabled })}
@@ -219,59 +241,77 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
                   : '每次执行只使用新 worktree，预览和验证由 Skill 决定。'}
                 {kimi && ' Kimi 使用手动审批，修改需你确认。'}
               </small>
-              <div className="kb-line">
-                <b>功能权限</b>
-                <button onClick={() => patch({ members: [...v.members, blank()] })}>
-                  <Plus size={15} />
-                  添加成员
-                </button>
+              <div className="kb-options">
+                <Toggle
+                  label="语义识别"
+                  value={v.semantic}
+                  onChange={(semantic) => patch({ semantic })}
+                  hint="仅对可建任务的成员启用。DSH 默认模型读取本条和上一条消息，提问走问答，委托进收件箱，存疑先询问。关闭后用「创建任务 标题」。"
+                />
               </div>
               <div className="kb-members">
-                {v.members.map((m, i) => (
-                  <div key={i}>
-                    <div className="kb-line">
-                      <input
-                        aria-label="备注"
-                        value={m.name}
-                        placeholder="备注"
-                        onChange={(e) => member(i, { name: e.target.value })}
-                      />
-                      <input
-                        aria-label="飞书 Open ID"
-                        value={m.id}
-                        placeholder="飞书 Open ID · ou_…"
-                        onChange={(e) => member(i, { id: e.target.value })}
-                      />
-                      <button
-                        aria-label="移除成员"
-                        onClick={() => patch({ members: v.members.filter((_, j) => i !== j) })}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                    <div className="kb-perms">
-                      {Object.entries(permissions).map(([k, name]) => (
-                        <label key={k}>
-                          <input
-                            type="checkbox"
-                            checked={m.allow.includes(k)}
-                            disabled={k === 'execute' && !caps?.worktree && !m.allow.includes(k)}
-                            onChange={(e) =>
-                              member(i, {
-                                allow: e.target.checked ? [...m.allow, k] : m.allow.filter((a) => a !== k),
-                              })
-                            }
-                          />
-                          {name}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                <div>
+                  <b>全局权限</b>
+                  <small>
+                    {v.defaults.length
+                      ? '适用于所有能私聊此机器人的人，个人例外除外。'
+                      : '仅允许下方单独授权的成员使用。'}
+                  </small>
+                  <Rights
+                    allow={v.defaults}
+                    change={(defaults) => patch({ defaults })}
+                    worktree={caps?.worktree}
+                  />
+                </div>
               </div>
+              <div className="kb-line kb-exceptions">
+                <b>个人例外</b>
+                <button
+                  onClick={() =>
+                    patch({ members: [...v.members, { name: '', id: '', allow: [...v.defaults] }] })
+                  }
+                >
+                  <Plus size={15} />
+                  添加例外
+                </button>
+              </div>
+              <small>个人权限替代全局配置。全部取消可禁止该成员，移除例外则恢复全局权限。</small>
+              {v.members.length > 0 && (
+                <div className="kb-members">
+                  {v.members.map((m, i) => (
+                    <div key={i}>
+                      <div className="kb-line">
+                        <input
+                          aria-label="备注"
+                          value={m.name}
+                          placeholder="备注"
+                          onChange={(e) => member(i, { name: e.target.value })}
+                        />
+                        <input
+                          aria-label="飞书 Open ID"
+                          value={m.id}
+                          placeholder="飞书 Open ID · ou_…"
+                          onChange={(e) => member(i, { id: e.target.value })}
+                        />
+                        <button
+                          aria-label="移除例外"
+                          onClick={() => patch({ members: v.members.filter((_, j) => i !== j) })}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                      <Rights
+                        allow={m.allow}
+                        change={(allow) => member(i, { allow })}
+                        worktree={caps?.worktree}
+                      />
+                      {!m.allow.length && <small>此人不可使用共享 Agent</small>}
+                    </div>
+                  ))}
+                </div>
+              )}
               <small>
-                指派只绑定所选
-                Agent，执行需单独授权。工作区限制写入，仍可能读取其他文件。修改授权会停止跟踪旧对话。
+                指派、执行还需你在对应任务中放行。工作区限制写入，仍可能读取其他文件。修改授权会停止跟踪旧对话。
               </small>
             </>
           )}
@@ -287,7 +327,12 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
           className="kb-major"
           disabled={
             (!ready && !data.sharing?.enabled) ||
-            (!!v.enabled && (!ready || !caps || !v.model || !v.skill || !v.members.length))
+            (!!v.enabled &&
+              (!ready ||
+                !caps ||
+                !v.model ||
+                !v.skill ||
+                (!v.defaults.length && !v.members.some((m) => m.allow.length))))
           }
           onClick={save}
         >

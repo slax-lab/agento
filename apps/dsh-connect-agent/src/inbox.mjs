@@ -5,6 +5,7 @@ export function inboxScopes(cfg) {
   if (cfg.mentions || cfg.privateChats) scopes.push('search:message');
   if (cfg.mentions) scopes.push('im:message.group_msg:get_as_user');
   if (cfg.privateChats) scopes.push('im:message.p2p_msg:get_as_user');
+  if ((cfg.mentions || cfg.privateChats) && cfg.replyDone) scopes.push('im:message.send_as_user');
   return scopes;
 }
 
@@ -18,7 +19,7 @@ export function hasAccess(id, cfg) {
         scopes.has(s) ||
         (s === 'task:task:read' && scopes.has('task:task:write')) ||
         (s === 'task:task:write' && scopes.has('task:task:read') && scopes.has('task:task:writeonly')) ||
-        (s.startsWith('im:message.') && scopes.has('im:message:readonly')),
+        (s.endsWith(':get_as_user') && scopes.has('im:message:readonly')),
     )
   );
 }
@@ -31,6 +32,7 @@ export function inboxSettings(input, profile) {
     mentions: !!input.mentions,
     privateChats: !!input.privateChats,
     writeTasks: !!(input.tasks && input.writeTasks),
+    ...((input.mentions || input.privateChats) && { replyDone: !!input.replyDone }),
   };
   if (cfg.enabled && !inboxScopes(cfg).length) throw Error('请至少选择一项个人收件内容');
   return cfg;
@@ -47,7 +49,7 @@ export function saveInbox(b, cfg, now = Date.now()) {
   }
   b.set('inbox', cfg);
   b.run(
-    "UPDATE sends SET status='check', error='个人设置已修改，请核对回写' WHERE kind='task' AND status IN ('waiting','sending')",
+    "UPDATE sends SET status='check', error='个人设置已修改，请核对回写' WHERE kind IN ('task','personal','create') AND status IN ('waiting','sending')",
   );
 }
 
@@ -106,6 +108,7 @@ export async function syncMessages(b, cfg, invoke, user, key, now = Date.now()) 
             title = body.split('\n')[0].slice(0, 85).trim();
           b.add(title, body.slice(title.length).trim().slice(0, 12000), {
             kind: 'personal',
+            sender,
             account: cfg.account,
             profile: cfg.profile,
             key: cfg.account + '/im/' + m.message_id,
@@ -162,10 +165,13 @@ export function startInboxPolling(cfg, signal, run) {
     }
   };
   let tick = 0;
-  const timer = setInterval(() => {
-    if (!fast.length || ++tick % 2 === 0) privateDue = true;
-    void sync(privateDue);
-  }, fast.length ? 60_000 : 120_000);
+  const timer = setInterval(
+    () => {
+      if (!fast.length || ++tick % 2 === 0) privateDue = true;
+      void sync(privateDue);
+    },
+    fast.length ? 60_000 : 120_000,
+  );
   signal.addEventListener('abort', () => clearInterval(timer), { once: true });
   void sync();
   return () => sync();

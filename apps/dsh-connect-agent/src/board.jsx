@@ -74,6 +74,12 @@ function Face({ c }) {
       {description && description !== c.title && <p>{description}</p>}
       <div className="kb-foot">
         <Origin card={c} />
+        {!c.run && !c.assignment && c.target && (
+          <span className="kb-agent" title={c.target.label + ' · ' + c.target.cwd}>
+            <Bot size={14} />
+            {c.target.title || c.target.cwd.split('/').at(-1)}
+          </span>
+        )}
         {!c.run && c.assignment && (
           <span className="kb-agent" title={c.assignment}>
             <Bot size={14} />

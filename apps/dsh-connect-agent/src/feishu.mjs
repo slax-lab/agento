@@ -1,3 +1,5 @@
+import { memberFor } from './permissions.mjs';
+import { linkedTask } from './links.mjs';
 import { hasAccess, startInboxPolling, syncMessages } from './inbox.mjs';
 import { shareInbox, recoverShared } from './sharing.mjs';
 import { spawn, execFile } from 'node:child_process';
@@ -37,6 +39,7 @@ export function settings(input) {
     tasks: !!input.tasks,
     writeTasks: !!(input.writeTasks && input.tasks),
     feedback: !!input.feedback,
+    replyDone: !!(input.replyDone ?? input.feedback),
   };
 }
 const options = (p) => (p ? ['--profile', p] : []);
@@ -131,6 +134,7 @@ export function receive(board, cfg, m) {
   if (!(dm && cfg.dm) && !group) return;
   const src = {
     kind: 'message',
+    sender: m.sender_id,
     profile: cfg.profile,
     account: cfg.account,
     key: cfg.account + '/im/' + m.message_id,
@@ -143,8 +147,7 @@ export function receive(board, cfg, m) {
   board.tx(() => {
     const body = m.content.trim();
     const title = body.split('\n')[0].slice(0, 85).trim();
-    const c = board.add(title, body.slice(title.length).trim().slice(0, 12000), src);
-    if (c) board.notify(c, 'inbox');
+    board.add(title, body.slice(title.length).trim().slice(0, 12000), src);
   });
 }
 const finished = (t) => Number(t.completed_at) > 0 || t.status === 'done';
@@ -159,6 +162,7 @@ export function importTask(b, cfg, task, existing) {
       kind: 'task',
       key: cfg.account + '/task/' + task.guid,
       guid: task.guid,
+      creator: task.creator?.id,
       name: '飞书任务',
       url: task.url,
       done: false,
@@ -166,21 +170,27 @@ export function importTask(b, cfg, task, existing) {
     });
   }
   const c = b.card(existing.id),
-    s = c.source;
+    s = linkedTask(c);
   // A delayed list response must not undo a more recent local completion.
   if (existing.rev !== c.rev || s.guid !== task.guid || s.account !== cfg.account) return;
+  if (task.creator?.id && s.creator !== task.creator.id) {
+    s.creator = task.creator.id;
+    b.save(c);
+  }
   if (task.url && task.url !== s.url) {
     s.url = task.url;
     b.save(c);
   }
   if (s.summary !== task.summary) {
-    if (c.title === s.summary?.trim().slice(0, 180)) c.title = task.summary.trim().slice(0, 180);
+    if (c.source?.kind === 'task' && c.title === s.summary?.trim().slice(0, 180))
+      c.title = task.summary.trim().slice(0, 180);
     s.summary = task.summary;
     b.save(c, '飞书标题变更');
   }
   if (s.done !== done) {
     s.done = done;
     b.save(c, done ? '飞书已完成' : '飞书已重开');
+    if (c.syncTask === false) return;
     if (c.run?.live) {
       b.note(c.id, '执行中，请确认外部状态');
       return;
@@ -212,8 +222,8 @@ export async function syncTasks(b, cfg, invoke, user) {
   const known = new Map(
     b
       .list()
-      .filter((c) => c.source?.kind === 'task' && c.source.account === cfg.account)
-      .map((c) => [c.source.guid, c]),
+      .filter((c) => linkedTask(c)?.account === cfg.account && linkedTask(c).profile === cfg.profile)
+      .map((c) => [linkedTask(c).guid, c]),
   );
   let token;
   do {
@@ -236,6 +246,14 @@ export async function syncTasks(b, cfg, invoke, user) {
     b.tx(() => {
       for (const t of data.items || []) {
         if (t.members?.length && !t.members.some((m) => m.role === 'assignee' && m.id === user)) continue;
+        if (
+          !known.has(t.guid) &&
+          b.q(
+            "SELECT id FROM cards WHERE json_extract(body,'$.feishuTask.key')=?",
+            cfg.account + '/task/' + t.guid,
+          ).length
+        )
+          continue;
         importTask(b, cfg, t, known.get(t.guid));
         known.delete(t.guid);
       }
@@ -244,7 +262,7 @@ export async function syncTasks(b, cfg, invoke, user) {
   } while (token);
   let skipped = 0;
   for (const [guid, c] of known) {
-    if (c.source.done) continue;
+    if (linkedTask(c).done) continue;
     try {
       const task = await getTask(invoke, guid, user);
       b.tx(() => importTask(b, cfg, task, c));
@@ -255,18 +273,107 @@ export async function syncTasks(b, cfg, invoke, user) {
   }
   if (skipped) throw Error(skipped + ' 条任务已转派或无法读取');
 }
+async function createLinkedTask(b, child, cfg, item, invoke, user) {
+  const plan = child.creation;
+  if (linkedTask(child) && !plan) return;
+  if (
+    !plan ||
+    !cfg.enabled ||
+    !cfg.tasks ||
+    !cfg.writeTasks ||
+    cfg.profile !== plan.profile ||
+    cfg.account !== plan.account ||
+    !user
+  )
+    throw Error('请重新连接创建规则所用的飞书收件箱');
+  const parent = plan.from ? b.card(plan.from) : child;
+  if (plan.from && parent.stage !== 'done') throw Error('原任务已重开');
+  const members = [{ id: user, type: 'user', role: 'assignee' }];
+  if (plan.watch) {
+    const src = parent.source;
+    const bot = b.setting('feishu');
+    if (
+      !src ||
+      src.profile !== cfg.profile ||
+      (src.kind === 'message'
+        ? !bot.enabled || bot.profile !== src.profile || bot.account !== src.account
+        : cfg.account !== src.account)
+    )
+      throw Error('关注人来源已变化');
+    let id;
+    if (src.kind === 'task') {
+      const task = await getTask(invoke, src.guid, user);
+      if (task.creator?.type && task.creator.type !== 'user') throw Error('原任务创建者不是用户');
+      id = task.creator?.id || src.creator;
+    } else if (src.kind === 'personal' || src.kind === 'message') {
+      id = src.sender;
+      if (!id) {
+        const reply = await invoke([
+          'im',
+          '+messages-mget',
+          '--as',
+          src.kind === 'personal' ? 'user' : 'bot',
+          '--message-ids',
+          src.message,
+          '--format',
+          'json',
+        ]);
+        id = reply.messages?.find((x) => x.message_id === src.message && x.chat_id === src.chat)?.sender?.id;
+      }
+    }
+    if (!/^ou_[\w-]+$/.test(id)) throw Error('未找到原消息发送人或任务创建人，请核对来源');
+    if (id !== user) members.push({ id, type: 'user', role: 'follower' });
+  }
+  const { task } = await invoke([
+    'task',
+    'tasks',
+    'create',
+    '--as',
+    'user',
+    '--params',
+    JSON.stringify({ user_id_type: 'open_id' }),
+    '--data',
+    JSON.stringify({ summary: plan.summary, members, client_token: item.nonce }),
+  ]);
+  if (!task?.guid) throw Error('飞书未确认新任务，请先核对');
+  b.tx(() => {
+    const c = b.card(child.id);
+    const key = cfg.account + '/task/' + task.guid;
+    const prior = b.q('SELECT id FROM cards WHERE origin=?', key)[0];
+    if (prior && prior.id !== child.id) throw Error('飞书任务已收录到 K-' + prior.id + '，请核对');
+    c.feishuTask = {
+      kind: 'task',
+      profile: cfg.profile,
+      account: cfg.account,
+      key,
+      guid: task.guid,
+      url: task.url,
+      summary: plan.summary,
+      creator: user,
+      done: false,
+      name: '飞书任务',
+    };
+    delete c.creation;
+    b.save(c, '已关联新建的飞书任务');
+    if (c.stage === 'done') b.notifyTask(c, 'done');
+  });
+}
 export async function send(b, cfg, item, invoke, user) {
   const c = b.card(item.card),
-    s = c.source;
-  if (!cfg.enabled || cfg.account !== s.account || cfg.profile !== s.profile) throw Error('飞书连接已变化');
-  if (s.kind === 'personal') throw Error('个人消息仅供收录');
+    s = item.kind === 'task' ? linkedTask(c) : c.source;
+  if (item.kind === 'create') return createLinkedTask(b, c, cfg, item, invoke, user);
+  if (!s || !cfg.enabled || cfg.account !== s.account || cfg.profile !== s.profile)
+    throw Error('飞书连接已变化');
+  if (item.kind !== s.kind) throw Error('回写身份与来源不一致');
+  if (item.kind !== 'task' && !c.replySource) throw Error('该卡片未开启对话回执');
   if (s.shared) {
     const share = b.setting('sharing');
-    if (!share.enabled || share.binding !== s.binding || !share.members.some((m) => m.id === s.sender))
+    if (!share.enabled || share.binding !== s.binding || !memberFor(share, s.sender))
       throw Error('共享授权已变化');
   }
   if (item.kind === 'task') {
-    if (s.kind !== 'task' || !cfg.tasks || !cfg.writeTasks) throw Error('任务回写已关闭');
+    if (c.syncTask === false || s.kind !== 'task' || !cfg.tasks || !cfg.writeTasks)
+      throw Error('任务回写已关闭');
     const task = await getTask(invoke, s.guid, user);
     const done = item.stage === 'done';
     if ((b.card(c.id).stage === 'done') !== done) throw Error('任务已变更，请核对状态');
@@ -285,65 +392,42 @@ export async function send(b, cfg, item, invoke, user) {
     b.tx(() => {
       const fresh = b.card(c.id);
       if ((fresh.stage === 'done') !== done) return;
-      fresh.source.done = done;
+      linkedTask(fresh).done = done;
       b.save(fresh);
     });
     return;
   }
   if (item.stage === 'waiting' ? c.run?.status !== '待回答' : item.stage !== c.stage)
     throw Error('进度已变更，请核对状态');
-  if (!cfg.feedback || !(s.dm ? cfg.dm : cfg.groups.some((g) => g.id === s.chat)))
+  const personal = s.kind === 'personal';
+  if (!/^om_[\w-]+$/.test(s.message)) throw Error('原消息不可用');
+  if (personal) {
+    if (!user || !cfg.replyDone || item.stage !== 'done' || !(s.dm ? cfg.privateChats : cfg.mentions))
+      throw Error('未授权个人完成回复');
+  } else if (
+    s.kind !== 'message' ||
+    !(item.stage === 'done' ? (cfg.replyDone ?? cfg.feedback) : cfg.feedback) ||
+    !(s.dm ? cfg.dm : cfg.groups.some((g) => g.id === s.chat))
+  )
     throw Error('未启用该会话的回执');
-  if (!s.dm && ['inbox', 'done'].includes(item.stage)) {
-    const emoji = item.stage === 'done' ? 'OK' : 'THUMBSUP';
-    const data = await invoke([
-      'im',
-      'reactions',
-      'create',
-      '--as',
-      'bot',
-      '--params',
-      JSON.stringify({ message_id: s.message }),
-      '--data',
-      JSON.stringify({ reaction_type: { emoji_type: emoji } }),
-    ]);
-    if (data.reaction_id) {
-      const previous = c.source.reaction;
-      b.tx(() => {
-        const fresh = b.card(c.id);
-        fresh.source.reaction = data.reaction_id;
-        b.save(fresh);
-      });
-      if (previous && previous !== data.reaction_id)
-        await invoke([
-          'im',
-          'reactions',
-          'delete',
-          '--as',
-          'bot',
-          '--params',
-          JSON.stringify({ message_id: s.message, reaction_id: previous }),
-        ]);
-    }
-    return;
-  }
   const status = item.stage === 'waiting' ? '需要补充信息' : labels[stages.indexOf(item.stage)];
   await invoke([
     'im',
     '+messages-reply',
     '--as',
-    'bot',
+    personal ? 'user' : 'bot',
     '--message-id',
     s.message,
     '--idempotency-key',
     item.nonce,
     '--text',
-    'K-' + c.id + ' · ' + status,
+    item.stage === 'done' ? '这项任务已完成。' : 'K-' + c.id + ' · ' + status,
     ...(s.dm ? [] : ['--reply-in-thread']),
   ]);
 }
 export class Feishu {
-  constructor(b, agent, personal = false) {
+  constructor(b, agent, personal = false, classify = undefined) {
+    this.classify = classify;
     this.personal = personal;
     this.agent = agent;
     this.b = b;
@@ -363,12 +447,29 @@ export class Feishu {
     if (!cfg.enabled) return;
     this.life = new AbortController();
     const signal = this.life.signal;
-    const invoke = async (args) => {
+    const invoke = async (args, activeReply) => {
       signal.throwIfAborted();
-      if (this.personal && args[0] === 'task' && ['+complete', '+reopen'].includes(args[1])) await check();
+      if (
+        this.personal &&
+        (['+complete', '+reopen', '+messages-reply'].includes(args[1]) || args[2] === 'create')
+      ) {
+        await check();
+        const from = this.b.card(activeReply.card).creation?.from;
+        if (args[2] === 'create' && from && this.b.card(from).stage !== 'done') throw Error('原任务已重开');
+        if (args[1] === '+messages-reply' && this.b.card(activeReply.card).stage !== 'done')
+          throw Error('任务已重开');
+      }
+      if (activeReply && args[1] === '+messages-reply' && !this.b.card(activeReply.card).replySource)
+        throw Error('回执已关闭');
+      if (
+        activeReply &&
+        ['+complete', '+reopen'].includes(args[1]) &&
+        this.b.card(activeReply.card).syncTask === false
+      )
+        throw Error('同步已关闭');
       const result = await call(cfg.profile, args, signal);
       signal.throwIfAborted();
-      if (this.personal && args[0] === 'im') await check();
+      if (this.personal && args[1] === '+messages-search') await check();
       return result;
     };
     const check = async () => {
@@ -393,7 +494,14 @@ export class Feishu {
     const status = this.status;
 
     if (!this.personal && (cfg.dm || cfg.groups.length)) {
-      const accept = shareInbox(this.b, cfg, { agent: this.agent, signal, invoke, check, status });
+      const accept = shareInbox(this.b, cfg, {
+        agent: this.agent,
+        classify: this.classify,
+        signal,
+        invoke,
+        check,
+        status,
+      });
       let failures = 0;
       const listen = async () => {
         status.message = '连接中';
@@ -439,6 +547,8 @@ export class Feishu {
       };
       void listen();
     }
+    let taskSync = false,
+      creating = false;
     if (this.personal) {
       const labels = { tasks: '任务', mentions: '@ 我', privateChats: '私聊' };
       const errors = new Map();
@@ -449,8 +559,15 @@ export class Feishu {
           for (const key of keys) {
             if (signal.aborted) return;
             try {
-              if (key === 'tasks') await syncTasks(this.b, cfg, invoke, user);
-              else await syncMessages(this.b, cfg, invoke, user, key);
+              if (key === 'tasks') {
+                if (creating) continue;
+                taskSync = true;
+                try {
+                  await syncTasks(this.b, cfg, invoke, user);
+                } finally {
+                  taskSync = false;
+                }
+              } else await syncMessages(this.b, cfg, invoke, user, key);
               errors.delete(key);
             } catch (e) {
               errors.set(key, labels[key] + '同步失败 · ' + e.message);
@@ -467,17 +584,24 @@ export class Feishu {
     this.pump = setInterval(async () => {
       if (busy) return;
       const item = this.b.q(
-        "SELECT * FROM sends WHERE status='waiting' AND kind=? ORDER BY id LIMIT 1",
+        "SELECT * FROM sends WHERE status='waiting' AND kind IN (?,?,?) ORDER BY id LIMIT 1",
+        this.personal ? 'create' : 'message',
         this.personal ? 'task' : 'message',
+        this.personal ? 'personal' : 'message',
       )[0];
-      if (!item) return;
+      if (!item || (item.kind === 'create' && taskSync)) return;
+      creating = item.kind === 'create';
       busy = true;
       this.b.run("UPDATE sends SET status='sending' WHERE id=?", item.id);
       let error = '';
       try {
         const user = await check();
-        const latest = this.b.q('SELECT id FROM sends WHERE card=? ORDER BY id DESC LIMIT 1', item.card)[0];
-        if (latest.id === item.id) await send(this.b, cfg, item, invoke, user);
+        const latest = this.b.q(
+          'SELECT id FROM sends WHERE card=? AND kind=? ORDER BY id DESC LIMIT 1',
+          item.card,
+          item.kind,
+        )[0];
+        if (latest.id === item.id) await send(this.b, cfg, item, (args) => invoke(args, item), user);
         else {
           this.b.run("UPDATE sends SET status='superseded' WHERE id=?", item.id);
           return;
@@ -485,6 +609,7 @@ export class Feishu {
       } catch (e) {
         error = e.message;
       } finally {
+        creating = false;
         busy = false;
       }
       if (signal.aborted) return;
