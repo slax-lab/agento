@@ -5,7 +5,14 @@ import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { Board } from '../src/store.mjs';
 import { BotSetup } from '../src/bot.mjs';
-import { hasAccess, inboxScopes, saveInbox, migrateInbox, syncMessages } from '../src/inbox.mjs';
+import {
+  hasAccess,
+  inboxScopes,
+  saveInbox,
+  migrateInbox,
+  startInboxPolling,
+  syncMessages,
+} from '../src/inbox.mjs';
 
 const cfg = {
   profile: 'agento-test',
@@ -144,4 +151,52 @@ test('upgrading task sync does not opt the user into chats or lose app settings'
     mentions: false,
     privateChats: false,
   });
+});
+
+test('polls assignments and @me every minute, private chats every two, and manual sync independently', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const life = new AbortController();
+  const calls: string[][] = [];
+  const manual = startInboxPolling(cfg, life.signal, async (keys: string[]) => {
+    calls.push(keys);
+  });
+  const tick = async (ms: number) => {
+    await setImmediate();
+    t.mock.timers.tick(ms);
+  };
+  const fast = ['tasks', 'mentions'];
+  const all = [...fast, 'privateChats'];
+  await tick(59999);
+  assert.deepEqual(calls, [all]);
+  await tick(1);
+  assert.deepEqual(calls, [all, fast]);
+  await tick(5000);
+  await manual();
+  await tick(55000);
+  assert.deepEqual(calls, [all, fast, all, all]);
+  life.abort();
+  await tick(120000);
+  await manual();
+  assert.equal(calls.length, 4);
+});
+
+test('private-only inbox avoids minute checks and slow sync never overlaps', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const life = new AbortController();
+  const calls: string[][] = [];
+  const wait = Promise.withResolvers<void>();
+  const manual = startInboxPolling({ privateChats: true }, life.signal, async (keys: string[]) => {
+    calls.push(keys);
+    await wait.promise;
+  });
+  await manual();
+  t.mock.timers.tick(120000);
+  assert.equal(calls.length, 1);
+  wait.resolve();
+  await setImmediate();
+  t.mock.timers.tick(60000);
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(calls, [['privateChats'], ['privateChats']]);
+  life.abort();
 });

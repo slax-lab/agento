@@ -143,3 +143,30 @@ export function migrateInbox(b) {
     });
   });
 }
+
+// Coalesce a missed private-chat check into the next idle tick. Manual
+// refreshes run all enabled sources without shifting the regular schedule.
+export function startInboxPolling(cfg, signal, run) {
+  const fast = ['tasks', 'mentions'].filter((key) => cfg[key]);
+  const all = cfg.privateChats ? [...fast, 'privateChats'] : fast;
+  let syncing = false;
+  let privateDue = false;
+  const sync = async (full = true) => {
+    if (syncing || signal.aborted) return;
+    if (full) privateDue = false;
+    syncing = true;
+    try {
+      await run(full ? all : fast);
+    } finally {
+      syncing = false;
+    }
+  };
+  let tick = 0;
+  const timer = setInterval(() => {
+    if (!fast.length || ++tick % 2 === 0) privateDue = true;
+    void sync(privateDue);
+  }, fast.length ? 60_000 : 120_000);
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  void sync();
+  return () => sync();
+}

@@ -265,7 +265,10 @@ function PersonalSettings({ data, run, close }) {
               {toggle('mentions', '群里 @ 我的消息', '仅直接提及我')}
               {toggle('privateChats', '发给我的私聊', '排除自己和机器人发送的消息')}
             </div>
-            <small>每 2 分钟同步。新消息只存到本地看板，不自动回复或交给共享 Agent。</small>
+            <small>
+              指派任务和群聊提及每分钟同步，私聊每 2 分钟同步。新消息只存到本地看板，不自动回复或交给共享
+              Agent。
+            </small>
             {v.tasks && toggle('writeTasks', '回写任务状态', '以我的身份完成或重开飞书任务')}
           </fieldset>
         </>

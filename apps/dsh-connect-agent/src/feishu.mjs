@@ -1,4 +1,4 @@
-import { hasAccess, syncMessages } from './inbox.mjs';
+import { hasAccess, startInboxPolling, syncMessages } from './inbox.mjs';
 import { shareInbox, recoverShared } from './sharing.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -333,7 +333,6 @@ export class Feishu {
   stop() {
     this.life?.abort();
     clearTimeout(this.retry);
-    clearInterval(this.poll);
     clearInterval(this.pump);
   }
   restart() {
@@ -421,36 +420,28 @@ export class Feishu {
       void listen();
     }
     if (this.personal) {
-      let syncing = false;
-      this.sync = async () => {
-        if (syncing || signal.aborted) return;
-        syncing = true;
+      const labels = { tasks: '任务', mentions: '@ 我', privateChats: '私聊' };
+      const errors = new Map();
+      this.sync = startInboxPolling(cfg, signal, async (keys) => {
         status.inbox = '同步中';
         try {
           const user = await check();
-          const errors = [];
-          for (const [key, label] of [
-            ['tasks', '任务'],
-            ['mentions', '@ 我'],
-            ['privateChats', '私聊'],
-          ]) {
-            if (!cfg[key] || signal.aborted) continue;
+          for (const key of keys) {
+            if (signal.aborted) return;
             try {
               if (key === 'tasks') await syncTasks(this.b, cfg, invoke, user);
               else await syncMessages(this.b, cfg, invoke, user, key);
+              errors.delete(key);
             } catch (e) {
-              errors.push(label + '同步失败 · ' + e.message);
+              errors.set(key, labels[key] + '同步失败 · ' + e.message);
             }
           }
-          status.inbox = errors.join('，') || '已同步 · ' + new Date().toTimeString().slice(0, 5);
+          status.inbox =
+            [...errors.values()].join('，') || '已同步 · ' + new Date().toTimeString().slice(0, 5);
         } catch (e) {
           status.inbox = e.message;
-        } finally {
-          syncing = false;
         }
-      };
-      void this.sync();
-      this.poll = setInterval(this.sync, 120000);
+      });
     }
     let busy = false;
     this.pump = setInterval(async () => {
