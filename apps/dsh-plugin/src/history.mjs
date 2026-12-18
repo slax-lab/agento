@@ -1,3 +1,4 @@
+import { branchText } from './branch-text.mjs';
 import { visualizeMarkdown } from './visualize.mjs';
 import { mediaBlocks, toolImage } from './media-history.mjs';
 import { splitMedia, viewedImage } from '@agento/core/media';
@@ -108,7 +109,8 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       const files = blocks.filter(b => b.type === 'file').map(({ attachment: { name, attachmentId } }) =>
         ({ name, attachmentId, messageId: id }));
       const replies = answeredQuestions(stripRouting(media.text));
-      const plain = replies.length
+      const branch = branchText(media.text);
+      const plain = branch ? '从其他 Agent 分叉 · ' + branch.length + ' 条消息' : replies.length
         ? replies.map((q,i) => replies.length > 1 ? (i+1) + '. ' + q.answer : q.answer).join('\n')
         : receipt?.text ?? visibleUserText(media.text);
       const names = media.names.length ? media.names : (item.attachments || []).map(a => a?.name || '附件');
@@ -119,7 +121,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         {
           id,
           role: 'user',
-          source: { kind: 'user', ...(rpcId && { rpcId }), ...(files.length && { agentConnectFiles: files }), ...(replies.length && {agentConnectQuestions:replies.map(q=>q.question)}) },
+          source: { kind: 'user', ...(branch && { agentConnectBranch:branch }), ...(rpcId && { rpcId }), ...(files.length && { agentConnectFiles: files }), ...(replies.length && {agentConnectQuestions:replies.map(q=>q.question)}) },
           content: blocks.length ? [...(plain ? [block(plain)] : []), ...blocks] : [block(fallback)],
         },
         itemTime(item) ?? start,

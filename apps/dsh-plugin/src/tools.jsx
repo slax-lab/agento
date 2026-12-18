@@ -879,7 +879,7 @@ function Details(props) {
   );
 }
 
-export function StudioPane({ sessionId: sid, ctx, kind, rewind, lead }) {
+export function StudioPane({ sessionId: sid, ctx, kind, rewind, lead, chooseFork }) {
   const [error, report] = useState(''),
     [busy, setBusy] = useState(false),
     lock = useRef(false);
@@ -890,7 +890,9 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind, lead }) {
     setBusy(action);
     report('');
     try {
-      const value = await rpc('tools', {
+      const branch = action === 'fork' && chooseFork ? await chooseFork({sessionId:sid,...extra}) : undefined;
+      if (branch === null) return;
+      const value = branch || await rpc('tools', {
         action,
         sessionId: sid,
         ...extra,
@@ -1062,7 +1064,7 @@ export function registerStudio(ctx, rewindState, lead, state) {
           },
           function Pane({ sessionId }) {
             const rewind = React.useSyncExternalStore(state.subscribe, () => enabled(state.getSnapshot(), 'rewind'));
-            return <StudioPane key={sessionId} rewind={rewind && rewindState(sessionId)} {...{ sessionId, kind, ctx, lead }} />;
+            return <StudioPane key={sessionId} chooseFork={state.chooseFork} rewind={rewind && rewindState(sessionId)} {...{ sessionId, kind, ctx, lead }} />;
           },
         ),
       );

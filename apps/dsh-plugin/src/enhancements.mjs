@@ -22,7 +22,7 @@ export const sections = [
   ]],
   ['工具与用量', [
     ['dispatch', '远程 Agent 调度', '通过 @Agent 或任务面板派发任务。关闭后不再派发，已启动的任务继续运行。'],
-    ['handoff', 'Agent 接手', '允许将对话交给其他 Agent 继续。'],
+    ['handoff', 'Agent 接手', '允许将对话交给其他 Agent，或分叉到其他 Agent。'],
     ['insights', '上下文洞察', '显示全局和单个对话的上下文分析入口。'],
     ['balance', '账户余额', '在头像菜单中显示各账号的剩余额度。'],
     ['usage', 'Token 用量页面', '在设置里显示用量统计，不影响已有记录。'],

@@ -624,6 +624,7 @@ async function dispatch(method: string, params: any) {
 const commands = new Set([
   'dispatchSetting',
   'kimiTitle',
+  'forkTo',
   'predictions',
   'phoneGroups',
   'boot',

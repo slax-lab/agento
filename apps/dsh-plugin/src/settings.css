@@ -901,3 +901,18 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
     width: calc(100% - var(--ac-branch));
   }
 }
+
+.ac-fork-dialog { width: min(448px, calc(100vw - 32px)) }
+.ac-fork-dialog label { justify-content: space-between; white-space: nowrap }
+.ac-fork-dialog label span {
+  display:flex; min-width:0; flex:0 1 74%; align-items:center; padding:6px 9px; gap:6px;
+  border:1px solid var(--dsw-alias-border-l2); border-radius:9px;
+}
+.ac-fork-dialog label span:focus-within { border-color:var(--dsw-alias-label-secondary) }
+.ac-fork-dialog select, .ac-fork-dialog input {
+  flex:1; min-width:0; font:inherit; color:inherit; border:none; background:transparent; text-overflow:ellipsis;
+}
+.ac-fork-dialog label button { border:0; padding:0 4px }
+.ac-fork-dialog [role=alert] { color:var(--dsw-alias-label-error, #dc5858); font-size:13px }
+.ac-fork-dialog button:disabled { opacity:.5; cursor:default }
+.ac-branch-context section { max-height:min(42vh, 380px); overflow:auto; overscroll-behavior:contain }

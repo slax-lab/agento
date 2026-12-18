@@ -1,3 +1,4 @@
+import { ForkDialog, forkChooser } from './fork-dialog.jsx';
 import { enabled, featureScope } from './enhancements.mjs';
 import { FolderDialog, registerMenus } from './folder-menu.jsx';
 import { flatGroup, folderPrefix } from './folders.mjs';
@@ -182,6 +183,9 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     },
   }));
   const notice = storeFactory(null);
+  const chooser = forkChooser(storeFactory(null), ctx.sessions);
+  state.chooseFork = chooser.choose;
+  ctx.effect(() => () => chooser.close());
   let hide;
   function publish(value) {
     if ((value.done || value.error) && notice.getSnapshot()?.key !== value.key) return;
@@ -195,7 +199,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
       // Local ACP can create a child but has no independent rename command.
       const provider = rowOrigin(ctx.sessions.list.getSnapshot(), request.sessionId)?.provider;
       return original(acpAgentIDs.includes(provider) ? { ...request, increaseTitle: false } : request);
-    }, child => ctx.uiWorkspace.openSession(child), publish));
+    }, child => ctx.uiWorkspace.openSession(child), publish, chooser.choose));
 
   let revision = 0;
   let pending = Promise.resolve();
@@ -245,6 +249,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     name: 'shell.overlay', id: 'agent-connect.sidebar',
   }, props => <>
     <ForkNotice store={notice} />
+    <ForkDialog store={chooser.store} />
     <RemovalDialog store={removal} />
 
     <FolderIndicators {...props} />

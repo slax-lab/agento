@@ -560,6 +560,22 @@ export function apply(ctx) {
       }, RewindAction),
     );
   });
+  ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
+    name: 'conversation.chat.user.before',
+    select: ({kind,source}) => {
+      const messages = source?.agentConnectBranch;
+      return kind === 'user' && Array.isArray(messages) && messages.length &&
+        messages.every(m => typeof m?.text === 'string') ? { messages } : null;
+    },
+  }, function BranchContext({matched:{messages}}) {
+    const [open,setOpen] = useState(false);
+    return <details className="ac-answer-context ac-branch-context" onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary>{open ? '收起历史问答 ▴' : '查看历史问答 ▾'}</summary>
+      {open && <section>{messages.map((m,i) => <div key={i}>
+        <b>{m.role === 'user' ? '我' : 'Agent'}</b>{'\n'}{m.text}
+      </div>)}</section>}
+    </details>;
+  }));
   ctx.slots.inject('conversation.chat.user.before', () =>
     ctx.slots.register(
       {

@@ -20,13 +20,13 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agento → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.93`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.94`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
 ## Connect your first agent
 
-Right-click an offline device group or conversation and choose **Remove offline device** (移除离线设备). You can also remove it under **Settings → Agent connections → Remote agents**. Remote conversations and pairing are preserved. Expand **Removed devices** to restore visibility.
+Right-click an offline device group or conversation and choose **Remove offline device** (移除离线设备). You can also remove it under **Settings → Agento Connections → Remote agents**. Remote conversations and pairing are preserved. Expand **Removed devices** to restore visibility.
 
 Open **Settings → Agento Connections**. Select your agent under **Remote agents** to sign in, or enable a configured CLI under **Local Agents**. Start a conversation, choose an agent and select its project and model.
 
@@ -46,13 +46,15 @@ To continue on your phone, open **Phone App** in the plugin settings. Scan the o
 
 ## Agento enhancements
 
+Choose **Fork** from the sidebar or a completed reply. Keep the current agent for a native fork. With **Agent handoff** enabled, you can select another device and project. DSH imports individual messages. Other agents receive the visible text through the selected turn as one message and may bill for the reply. Attachments, tools and workspace files stay behind.
+
 Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
 
 Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
 
 ## Local ACP
 
-Configure your CLI in a terminal, then enable it in **Settings → Agent connections → Local agents**. If it is missing, expand the list of undetected agents and specify its executable path.
+Configure your CLI in a terminal, then enable it in **Settings → Agento Connections → Local agents**. If it is missing, expand the list of undetected agents and specify its executable path.
 
 | Agent | Command |
 | --- | --- |

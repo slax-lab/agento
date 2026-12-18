@@ -1,3 +1,4 @@
+import { crossFork, forkTargets } from './cross-fork.mjs';
 import { requireFeature } from './enhancements.mjs';
 import { nativeRewind } from './native-rewind.mjs';
 import { applyControls, sessionOperation } from './native-operations.mjs';
@@ -54,6 +55,14 @@ function messages(turns, history) {
 // must resolve in the currently paired view before any private action.
 export async function runTool(source, input) {
   const { action, sessionId: id } = input;
+  if (action === 'forkTargets') return forkTargets(source,id);
+  if (action === 'forkPreview' || action === 'forkTo') {
+    if (source.rewinding.has(id) || source.forks.has(id)) throw Error('正在处理该对话，请稍后再试');
+    if (action === 'forkPreview') return crossFork(source,input);
+    const task = crossFork(source,input).finally(() => source.forks.delete(id));
+    source.forks.set(id,{ cross:true,task });
+    return task;
+  }
   if (action === 'rewindPreview' || action === 'rollback') await requireFeature(source, 'rewind');
   if (['dispatchGroup', 'agentTargets', 'tasks'].includes(action)) await requireFeature(source, 'dispatch');
   if (action === 'handoff' || action === 'handoffPreview') await requireFeature(source, 'handoff');

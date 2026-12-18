@@ -928,6 +928,26 @@ async function command(method: string, p: any) {
       { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && row.title === '新对话') hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
       return { key };
     }
+    case 'forkTo': {
+      // The transcript is not a task and must not be copied to the dispatch
+      // journal, phone task list, MCP routing or the user's source session.
+      const d = hub.device(required(p.deviceId, 'deviceId', 1000));
+      const cwd = required(p.cwd,'cwd',4096), text = required(p.prompt,'prompt');
+      if (!cwd.startsWith('/') || d.access !== 'ready' || d.reconnecting || d.status !== 'online')
+        throw Error('目标设备或目录已不可用');
+      const client = clients[d.provider];
+      if (d.provider === 'cursor' && client instanceof CloudAgent) {
+        const session = await client.launch(d.remoteId,cwd,text);
+        return hub.upsert(d,session);
+      }
+      const child = await createConversation({deviceId:d.id,cwd});
+      try {
+        const sent = await command('send',{ key:child.id, text, messageId:base.uuid(), delegated:true }) as {key?:string} | null;
+        return hub.session(sent?.key || child.id);
+      } catch (error) {
+        throw Error('已创建目标会话，请先检查首条消息是否送达。' + readableError(error));
+      } finally { releaseIdleReader(child.id); }
+    }
     case 'create': return createConversation(p);
     case 'send': {
       const entry = await pool.ready(open(p.key)), options: SendOptions = p.options || {};

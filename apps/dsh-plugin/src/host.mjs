@@ -518,7 +518,7 @@ export class SessionSource {
               }
               this.flushQueue(id);
               if (data.features || wasLive !== thread.live) this.changed(id);
-              if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
+              if (frames.length || wasLive !== thread.live || initialized !== thread.history.initialized || previous !== thread.history.generation)
                 for (const notify of thread.listeners) notify(frames);
             };
             // Serialize only when restoring bytes, preserving the normal
@@ -703,7 +703,7 @@ export class SessionSource {
     if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
     const existing = this.forks.get(id);
     if (existing) {
-      if (existing.atSeq === options.atSeq && existing.turn === options.turn) return existing.task;
+      if (!existing.cross && existing.atSeq === options.atSeq && existing.turn === options.turn) return existing.task;
       return Promise.reject(Error('该会话正在分叉，请等待本次操作完成'));
     }
     const task = this.createFork(id, options).finally(() => this.forks.delete(id));
@@ -850,6 +850,31 @@ export class SessionSource {
       done();
     }
   }
+  async loadOlder(id,thread) {
+    const h = thread.history;
+    if (!h.hasMore || !h.conversation.agentId) return;
+    const first = [...h.older.values(), ...h.conversation.turns].sort((a, b) => a.ordinal - b.ordinal)[0];
+    if (first) {
+      const generation = h.generation;
+      thread.paging ??= this.call('history', {
+        key: h.row.id,
+        agent: h.conversation.agentId,
+        ordinal: first.ordinal,
+      })
+        .then(async (page) => {
+          await this.media.restore(id, mediaItems(page.turns));
+          if (h.generation !== generation) return;
+          for (const t of page.turns) h.older.set(t.turn_id, t);
+          thread.mirror.update(thread,{paged:true});
+          h.olderHasMore = page.has_more && page.turns.some((t) => t.ordinal < first.ordinal);
+          h.project();
+        })
+        .finally(() => {
+          thread.paging = undefined;
+        });
+      await thread.paging;
+    }
+  }
   async page(request, signal) {
     if (!this.rows.has(request.address.sessionId)) await this.waitForIndex(request.address.sessionId, signal);
     signal?.throwIfAborted();
@@ -859,27 +884,7 @@ export class SessionSource {
       await thread.mediaQueue;
       const h = thread.history;
       if (request.beforeSeq != null && request.beforeSeq <= h.base && h.hasMore && h.conversation.agentId) {
-        const first = [...h.older.values(), ...h.conversation.turns].sort((a, b) => a.ordinal - b.ordinal)[0];
-        if (first) {
-          const generation = h.generation;
-          thread.paging ??= this.call('history', {
-            key: h.row.id,
-            agent: h.conversation.agentId,
-            ordinal: first.ordinal,
-          })
-            .then(async (page) => {
-              await this.media.restore(request.address.sessionId, mediaItems(page.turns));
-              if (h.generation !== generation) return;
-              for (const t of page.turns) h.older.set(t.turn_id, t);
-              thread.mirror.update(thread,{paged:true});
-              h.olderHasMore = page.has_more && page.turns.some((t) => t.ordinal < first.ordinal);
-              h.project();
-            })
-            .finally(() => {
-              thread.paging = undefined;
-            });
-          await thread.paging;
-        }
+        await this.loadOlder(request.address.sessionId,thread);
       }
       return await this.images.project(request.address.sessionId, h.page(request));
     } finally {
