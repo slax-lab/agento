@@ -1,0 +1,226 @@
+import React, { useState } from 'react';
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+  useDraggable,
+  useDroppable,
+  closestCenter,
+  pointerWithin,
+} from '@dnd-kit/core';
+import {
+  Inbox,
+  GitPullRequest,
+  CircleDashed,
+  CircleDot,
+  Eye,
+  CircleCheck,
+  Flag,
+  Plus,
+  ChevronDown,
+  ChevronRight,
+  MessagesSquare,
+  ListChecks,
+  NotebookText,
+  Workflow,
+  Bot,
+  Undo2,
+  Check,
+  Send,
+  GripVertical,
+} from 'lucide-react';
+import { labels, stages } from './stages.mjs';
+
+const marks = [Inbox, CircleDashed, CircleDot, Eye, CircleCheck];
+const colors = ['#728199', '#5384dc', '#ce8722', '#9361dc', '#229773'];
+const when = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' });
+export function Origin({ card }) {
+  const s = card.source;
+  const Glyph =
+    s?.kind === 'github'
+      ? s.pr
+        ? GitPullRequest
+        : CircleDot
+      : s?.kind === 'task'
+        ? ListChecks
+        : s?.dm
+          ? Send
+          : s
+            ? MessagesSquare
+            : NotebookText;
+  return (
+    <span className={'kb-origin ' + (s?.kind || 'local')} title={s?.name || '本地任务'}>
+      <Glyph size={14} />
+      <span>{s?.name || '本地'}</span>
+    </span>
+  );
+}
+function Face({ c }) {
+  const description = c.description.startsWith(c.title + '\n')
+    ? c.description.slice(c.title.length)
+    : c.description;
+  return (
+    <>
+      <div className="kb-meta">
+        <span>K-{c.id}</span>
+        {c.priority && <Flag aria-label="优先" size={13} fill="currentColor" className="kb-flag" />}
+        {!!(c.link || c.follow || c.parent) && <Workflow size={14} aria-label="联动" />}
+        <time title={new Date(c.created).toLocaleString()}>{when.format(c.created)}</time>
+      </div>
+      <strong>{c.title}</strong>
+      {description && description !== c.title && <p>{description}</p>}
+      <div className="kb-foot">
+        <Origin card={c} />
+        {c.run && (
+          <span
+            className="kb-agent"
+            title={[c.run.label, c.run.model, c.run.cwd].filter(Boolean).join(' · ')}
+          >
+            <Bot size={14} />
+            {c.run.label.split(' · ')[0]}
+          </span>
+        )}
+      </div>
+      {c.run && (
+        <div
+          className={'kb-state ' + (c.run.live ? 'live' : /失败|中断|核实/.test(c.run.status) ? 'issue' : '')}
+        >
+          <i />
+          {c.run.status}
+        </div>
+      )}
+    </>
+  );
+}
+function Card({ c, open, move, busy }) {
+  const locked = busy || !!c.run?.live;
+  const { setNodeRef, setActivatorNodeRef, attributes, listeners, isDragging } = useDraggable({
+    id: c.id,
+    data: { card: c },
+    disabled: locked,
+  });
+  const done = c.stage === 'done';
+  return (
+    <article ref={setNodeRef} className={isDragging ? 'dragging' : ''}>
+      <button
+        className="kb-face"
+        onClick={() => open(c)}
+        {...(!locked ? { onPointerDown: listeners?.onPointerDown } : {})}
+      >
+        <Face c={c} />
+      </button>
+      {!locked && (
+        <div className="kb-actions">
+          <button
+            className="kb-grip"
+            ref={setActivatorNodeRef}
+            {...attributes}
+            {...listeners}
+            aria-label={'移动 K-' + c.id}
+          >
+            <GripVertical size={16} />
+          </button>
+          <button
+            className="kb-complete"
+            title={done ? '重开任务' : '完成任务'}
+            aria-label={done ? '重开任务' : '完成任务'}
+            onClick={() => move(c, done ? 'todo' : 'done')}
+          >
+            {done ? <Undo2 size={15} /> : <Check size={15} />}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}
+function Column({ stage, index, cards, collapsed, fold, open, add, connected, ...rest }) {
+  const mini = collapsed.includes(stage);
+  const { setNodeRef, isOver } = useDroppable({ id: stage, disabled: mini });
+  const Mark = marks[index];
+  const connect = stage === 'inbox' && !connected;
+  return (
+    <section
+      ref={setNodeRef}
+      style={{ '--tone': colors[index] }}
+      className={'kb-col ' + stage + (mini ? ' mini' : '') + (isOver ? ' over' : '')}
+    >
+      <div className="kb-line">
+        <button
+          className="kb-stage"
+          aria-expanded={!mini}
+          title={mini ? '展开' : '折叠'}
+          onClick={() => fold(mini ? collapsed.filter((x) => x !== stage) : [...collapsed, stage])}
+        >
+          <Mark size={17} strokeWidth={2.2} />
+          {labels[index]}
+          <em>{cards.length}</em>
+          {mini ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        </button>
+        {!mini && (
+          <button aria-label={'添加到' + labels[index]} onClick={() => add(stage)}>
+            <Plus size={17} />
+          </button>
+        )}
+      </div>
+      {!mini && (
+        <div className="kb-stack">
+          {cards.map((c) => (
+            <Card key={c.id} c={c} open={open} {...rest} />
+          ))}
+          {!cards.length && (
+            <button className="kb-empty" onClick={() => (connect ? open('settings') : add(stage))}>
+              {connect ? <Send size={15} /> : <Plus size={15} />}
+              {connect ? '添加数据源' : '添加任务'}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+const locate = (args) => (args.pointerCoordinates ? pointerWithin(args) : closestCenter(args));
+export function BoardView({ shown, view, move, ...rest }) {
+  const [drag, setDrag] = useState(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor),
+  );
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={locate}
+      onDragStart={(e) => setDrag(e.active.data.current.card)}
+      onDragCancel={() => setDrag(null)}
+      onDragEnd={({ active, over }) => {
+        setDrag(null);
+        const c = active.data.current?.card;
+        if (c && over && over.id !== c.stage) move(c, over.id);
+      }}
+    >
+      <div className={'kb-grid ' + view}>
+        {stages.map((stage, index) => (
+          <Column
+            key={stage}
+            stage={stage}
+            index={index}
+            cards={shown.filter((c) => c.stage === stage)}
+            move={move}
+            {...rest}
+          />
+        ))}
+      </div>
+      <DragOverlay dropAnimation={null}>
+        {drag && (
+          <article className="kb-floating">
+            <div className="kb-face">
+              <Face c={drag} />
+            </div>
+          </article>
+        )}
+      </DragOverlay>
+    </DndContext>
+  );
+}

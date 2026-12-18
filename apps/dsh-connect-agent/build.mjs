@@ -27,8 +27,24 @@ const app = await build({
   format: 'cjs',
   target: 'es2022',
   loader: { '.css': 'text' },
-  external: ['react'],
+  external: ['react', 'react-dom'],
+  minify: true,
+  metafile: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
 });
+// Distribute licenses for the components that actually made it into the plugin.
+const notices = new Map();
+for (const [file, contribution] of Object.entries(Object.values(app.metafile.outputs)[0].inputs)) {
+  if (!file.includes('node_modules/') || !contribution.bytesInOutput) continue;
+  const root = file.match(/^(.*node_modules\/(?:@[^/]+\/)?[^/]+)/)?.[1];
+  if (!root || notices.has(root)) continue;
+  const pkg = JSON.parse(await readFile(root + '/package.json'));
+  const license = await readFile(root + '/LICENSE', 'utf8').catch(() =>
+    readFile(root + '/LICENSE.md', 'utf8'),
+  );
+  notices.set(root, pkg.name + ' ' + pkg.version + '\n' + license);
+}
+await writeFile(dir + '/THIRD-PARTY-NOTICES.txt', [...notices.values()].join('\n\n'));
 await writeFile(
   dir + '/client.js',
   'window.__ModuleLoader__.load({id:' +

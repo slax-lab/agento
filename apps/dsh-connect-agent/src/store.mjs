@@ -89,13 +89,17 @@ export class Board {
       JSON.stringify({ title: clean(title), description, created: Date.now(), source }),
     );
     if (!row.changes) return;
-    this.note(row.lastInsertRowid, source ? '从飞书收录' : '创建任务');
+    this.note(
+      row.lastInsertRowid,
+      source ? (source.kind === 'github' ? '从 GitHub 收录' : '从飞书收录') : '创建任务',
+    );
     return this.card(row.lastInsertRowid);
   }
   notify(c, stage) {
     const opt = this.setting('feishu'),
       s = c.source;
-    if (!s || !opt.enabled || s.account !== opt.account || s.profile !== opt.profile) return;
+    if (!s || s.kind === 'github' || !opt.enabled || s.account !== opt.account || s.profile !== opt.profile)
+      return;
     const kind = s.kind === 'task' ? 'task' : 'message';
     if (kind === 'task' ? !opt.writeTasks || !['done', 'reopen'].includes(stage) : !opt.feedback) return;
     this.run(
@@ -119,7 +123,10 @@ export class Board {
     c.stage = next;
     this.save(
       c,
-      (external ? '飞书同步 · ' : '') + labels[stages.indexOf(old)] + ' → ' + labels[stages.indexOf(next)],
+      (external ? (c.source?.kind === 'github' ? 'GitHub 同步 · ' : '飞书同步 · ') : '') +
+        labels[stages.indexOf(old)] +
+        ' → ' +
+        labels[stages.indexOf(next)],
     );
     if (external)
       this.run(
@@ -179,6 +186,7 @@ export class Board {
       revision: this.revision,
       cards: this.list(),
       settings: this.setting('feishu'),
+      github: this.setting('github'),
       failures: this.q("SELECT id,card,error FROM sends WHERE status IN ('error','check')"),
     };
   }

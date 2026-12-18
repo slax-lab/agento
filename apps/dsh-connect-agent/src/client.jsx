@@ -2,40 +2,45 @@ import React, { useState, useEffect, useRef } from 'react';
 import css from './style.css';
 import { labels, stages } from './stages.mjs';
 
+import * as Switch from '@radix-ui/react-switch';
+import {
+  ArrowRight,
+  Bot,
+  ChevronDown,
+  ExternalLink,
+  Flag,
+  Kanban,
+  Plus,
+  RefreshCw,
+  Search,
+  Workflow,
+  X,
+  Send,
+  ListFilter,
+  LayoutGrid,
+  Rows3,
+  Database,
+  GitPullRequest,
+  ChevronRight,
+  ArrowLeft,
+} from 'lucide-react';
+import { BoardView, Origin } from './board.jsx';
 export const inject = ['slots', 'uiWorkspace'];
-const paths = {
-  board: 'M3 4h18v16H3z M9 4v16M15 4v16 M5 8h2m4 0h2m4 0h2',
-  plus: 'M12 5v14M5 12h14',
-  close: 'M6 6l12 12M6 18L18 6',
-  search: 'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
-  sync: 'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6m-5 5a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
-  arrow: 'M5 12h14m-6-6 6 6-6 6',
-  collapse: 'M9 6l6 6-6 6',
-  expand: 'm6 9 6 6 6-6',
-  link: 'M8 8H4v12h12v-4M13 4h7v7M20 4 9 15',
-  flag: 'M5 21V4c5-4 9 4 14 0v10c-5 4-9-4-14 0',
-  agent: 'M4 7h16v12H4zM12 7V3m-2 0h4M8 12v2m8-2v2M1 11v4m22-4v4',
-  flow: 'M4 4h6v6H4zM14 14h6v6h-6zM7 10v5q0 2 2 2h5m-4-10h5q2 0 2 2v5',
-  inbox: 'M2 13l4-9h12l4 9v7H2zM2 13h6l2 3h4l2-3h6',
-  check: 'M5 12l4 4L19 6',
-  cloud: 'M6 18a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8z',
+const badStatus = (x) => /失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
+const icons = {
+  plus: Plus,
+  board: Kanban,
+  agent: Bot,
+  flow: Workflow,
+  close: X,
+  link: ExternalLink,
+  sync: RefreshCw,
+  flag: Flag,
+  arrow: ArrowRight,
 };
 function Icon({ name = 'board', size = 16 }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={paths[name]} />
-    </svg>
-  );
+  const Glyph = icons[name];
+  return <Glyph size={size} strokeWidth={1.8} />;
 }
 async function rpc(action, input = {}, route = 'connect-kanban') {
   const r = await fetch('/api/' + route, {
@@ -56,15 +61,6 @@ const date = (t) =>
     hour: '2-digit',
     minute: '2-digit',
   });
-function Source({ card: c }) {
-  if (!c.source) return <span>本地</span>;
-  return (
-    <span className="kb-source">
-      <Icon name={c.source.kind === 'task' ? 'check' : 'cloud'} size={13} />
-      {c.source.name}
-    </span>
-  );
-}
 function SelectStage({ value, onChange, disabled }) {
   return (
     <select
@@ -81,21 +77,144 @@ function SelectStage({ value, onChange, disabled }) {
     </select>
   );
 }
-function Settings({ data, run, close }) {
+function Toggle({ label, hint, value, onChange }) {
+  return (
+    <label className="kb-toggle">
+      <span>
+        {label}
+        {hint && <small>{hint}</small>}
+      </span>
+      <Switch.Root className="kb-switch" aria-label={label} checked={!!value} onCheckedChange={onChange}>
+        <Switch.Thumb />
+      </Switch.Root>
+    </label>
+  );
+}
+function GitHubSettings({ data, run, close }) {
+  const [v, set] = useState({ issues: true, reviews: true, repos: '', ...data.github });
+  const toggle = (key, label, hint) => (
+    <Toggle {...{ label, hint }} value={v[key]} onChange={(x) => set({ ...v, [key]: x })} />
+  );
+  return (
+    <>
+      <h2>
+        <GitPullRequest size={20} />
+        GitHub
+      </h2>
+      <p>使用本机 gh 登录的 GitHub.com 账号。每 5 分钟读取一次，不向仓库写入内容。</p>
+      {toggle('enabled', '启用 GitHub', data.github?.login && '@' + data.github.login)}
+      <label>
+        仓库
+        <input
+          placeholder="owner/repo，多个仓库用逗号分隔"
+          value={v.repos}
+          onChange={(e) => set({ ...v, repos: e.target.value })}
+        />
+      </label>
+      <h3>收件箱</h3>
+      <div className="kb-options">
+        {toggle('issues', '指派给我的 Issue')}
+        {toggle('reviews', '邀请我评审的 PR')}
+      </div>
+      <h3>状态联动</h3>
+      <div className="kb-options">
+        {toggle('complete', '同步完成与重开', 'Issue 关闭或 PR 合并时完成本地任务，重新打开时移回待办。')}
+      </div>
+      <small>完成操作会触发卡片已配置的联动，包括关联任务的飞书回写。未合并就关闭的 PR 不会完成任务。</small>
+      {data.status.github && <small>{data.status.github}</small>}
+      <footer>
+        {data.github?.enabled && (
+          <button onClick={() => run(() => rpc('githubSync'))}>
+            <RefreshCw size={15} />
+            立即同步
+          </button>
+        )}
+        <button
+          className="kb-major"
+          onClick={() =>
+            run(async () => {
+              await rpc('githubSettings', v);
+              close();
+            })
+          }
+        >
+          保存设置
+        </button>
+      </footer>
+    </>
+  );
+}
+function Settings(props) {
+  const { data } = props;
+  const [page, choose] = useState('');
+  if (page)
+    return (
+      <>
+        <button className="kb-back" onClick={() => choose('')}>
+          <ArrowLeft size={15} />
+          数据源
+        </button>
+        {page === 'github' ? <GitHubSettings {...props} /> : <FeishuSettings {...props} />}
+      </>
+    );
+  const items = [
+    [
+      'feishu',
+      Send,
+      '飞书',
+      '群关键词、机器人私信和指派给我的任务',
+      data.settings.enabled,
+      [data.status.message, data.status.task].filter(Boolean).join(' · '),
+    ],
+    [
+      'github',
+      GitPullRequest,
+      'GitHub',
+      '指派给我的 Issue 和待评审的 PR',
+      data.github?.enabled,
+      data.status.github,
+    ],
+  ];
+  return (
+    <>
+      <h2>
+        <Database size={19} />
+        数据源
+      </h2>
+      <p>选择要收进看板的任务。新内容会进入收件箱，确认指派后才会交给 Agent。</p>
+      {items.map(([id, Glyph, title, hint, enabled, state]) => (
+        <button key={id} className={'kb-provider ' + id} onClick={() => choose(id)}>
+          <span>
+            <Glyph size={21} />
+          </span>
+          <div>
+            <b>{title}</b>
+            <small>{hint}</small>
+            <small className={enabled ? (badStatus(state) ? 'warn' : 'enabled') : ''}>
+              {enabled ? state || '已启用' : '未启用'}
+            </small>
+          </div>
+          <ChevronRight size={17} />
+        </button>
+      ))}
+    </>
+  );
+}
+function FeishuSettings({ data, run, close }) {
   const [v, set] = useState({ tasks: true, groups: [], ...data.settings });
   const [chats, populate] = useState([]);
   const patch = (x) => set({ ...v, ...x });
-  const toggle = (key, label) => (
-    <label className="kb-toggle">
-      <input type="checkbox" checked={!!v[key]} onChange={(e) => patch({ [key]: e.target.checked })} />
-      {label}
-    </label>
+  const toggle = (key, label, hint) => (
+    <Toggle {...{ label, hint }} value={v[key]} onChange={(x) => patch({ [key]: x })} />
   );
   const group = (i, x) => patch({ groups: v.groups.map((g, j) => (i === j ? { ...g, ...x } : g)) });
   return (
     <>
-      <h2>飞书连接</h2>
-      <p>使用本机 lark-cli，沿用已登录的应用和用户。</p>
+      <h2>
+        <Send size={19} />
+        飞书
+      </h2>
+      <p>通过本机 lark-cli 同步到当前看板。</p>
       <label>
         CLI 配置名
         <input
@@ -109,8 +228,10 @@ function Settings({ data, run, close }) {
       </label>
       {toggle('enabled', '启用飞书同步')}
       <h3>收件箱</h3>
-      {toggle('tasks', '指派给我的任务 · 每 2 分钟同步')}
-      {toggle('dm', '发给应用机器人的私信')}
+      <div className="kb-options">
+        {toggle('tasks', '指派给我的任务', '每 2 分钟同步')}
+        {toggle('dm', '机器人私信', '接收发给飞书应用的私信')}
+      </div>
       <div className="kb-line">
         <b>群关键词</b>
         <button
@@ -171,10 +292,12 @@ function Settings({ data, run, close }) {
       )}
       <p>需订阅接收消息事件。没有全群消息权限时，群内仅匹配机器人能收到的 @ 消息。</p>
       <h3>回写授权</h3>
-      {toggle('feedback', '以机器人身份给命中的原消息加表情、回复进度')}
-      {toggle('writeTasks', '以我的身份同步任务完成与重开')}
+      <div className="kb-options">
+        {toggle('feedback', '消息回执', '机器人在原消息上加表情或回复进度')}
+        {toggle('writeTasks', '任务状态', '以我的身份完成或重开飞书任务')}
+      </div>
       <p>启用后，手动操作与任务联动都会按上述授权回写。</p>
-      {Object.values(data.status).map((s, i) => (
+      {[data.status.message, data.status.task].filter(Boolean).map((s, i) => (
         <small key={i}>{s}</small>
       ))}
       <footer>
@@ -278,7 +401,10 @@ function Assignment({ c, run, close }) {
   }
   return (
     <>
-      <h2>指派 Agent</h2>
+      <h2>
+        <Bot size={20} />
+        指派 Agent
+      </h2>
       <p>
         K-{c.id} · {c.title}
       </p>
@@ -415,16 +541,26 @@ function Detail({ initial, data, run, ctx, close }) {
     });
   return (
     <>
-      <h2>{v.id ? 'K-' + v.id : '新建任务'}</h2>
+      <h2>
+        <Kanban size={19} />
+        {v.id ? '任务详情' : '新建任务'}
+        {v.id && <small>K-{v.id}</small>}
+      </h2>
       {s && (
         <div className="kb-line">
-          <Source card={c} />
-          {url && /^https:\/\/([\w-]+\.)*(feishu\.cn|larksuite\.com)\//i.test(url) && (
-            <a href={url} target="_blank" rel="noreferrer">
-              {s.message ? '打开群聊' : '打开任务'} ↗
-            </a>
+          <Origin card={c} />
+          {s.kind === 'github' && (
+            <small>{{ open: '开放', closed: '已关闭', merged: '已合并' }[s.state]}</small>
           )}
-          <button onClick={() => run(() => navigator.clipboard.writeText(s.message || s.guid))}>
+          {url &&
+            (s.kind === 'github'
+              ? /^https:\/\/github\.com\//.test(url)
+              : /^https:\/\/([\w-]+\.)*(feishu\.cn|larksuite\.com)\//i.test(url)) && (
+              <a href={url} target="_blank" rel="noreferrer">
+                {s.kind === 'github' ? '打开 GitHub' : s.message ? '打开群聊' : '打开任务'} ↗
+              </a>
+            )}
+          <button onClick={() => run(() => navigator.clipboard.writeText(s.message || s.guid || s.name))}>
             复制来源 ID
           </button>
         </div>
@@ -439,7 +575,7 @@ function Detail({ initial, data, run, ctx, close }) {
         onChange={(e) => patch({ title: e.target.value })}
       />
       <textarea
-        placeholder="添加描述或给 Agent 的执行要求…"
+        placeholder="添加任务描述或执行要求…"
         maxLength={12000}
         value={v.description}
         onChange={(e) => patch({ description: e.target.value })}
@@ -511,7 +647,7 @@ function Detail({ initial, data, run, ctx, close }) {
           </select>
         </label>
         {!!v.link && <SelectStage value={v.linkStage} onChange={(linkStage) => patch({ linkStage })} />}
-        <small>每次进入已完成时触发，包括飞书同步的完成事件。</small>
+        <small>每次进入已完成时触发，包括数据源同步的完成事件。</small>
       </details>
       {logs.length > 0 && (
         <>
@@ -548,7 +684,7 @@ function Panel({ ctx }) {
     [collapsed, fold] = useState([]),
     [busy, lock] = useState(false),
     [error, warn] = useState(''),
-    [over, highlight] = useState('');
+    [view, changeView] = useState('board');
   const revision = useRef(),
     dialog = useRef(),
     ticket = useRef(0);
@@ -612,47 +748,74 @@ function Panel({ ctx }) {
       <header>
         <div className="kb-heading">
           <h1>任务看板</h1>
-          <span>{shown.filter((c) => c.stage !== 'done').length} 项未完成</span>
+          <span className="kb-count" title="当前筛选下的完成进度">
+            <svg width="15" height="15" viewBox="0 0 20 20">
+              <circle cx="10" cy="10" r="8" fill="none" stroke="var(--line)" strokeWidth="3" />
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                fill="none"
+                stroke="var(--blue)"
+                strokeWidth="3"
+                pathLength="100"
+                strokeDasharray={
+                  (100 * shown.filter((c) => c.stage === 'done').length) / (shown.length || 1) + ' 100'
+                }
+                transform="rotate(-90 10 10)"
+              />
+            </svg>
+            {shown.filter((c) => c.stage === 'done').length} / {shown.length} 已完成
+          </span>
         </div>
-        <button onClick={() => open('settings')}>
-          <i
-            className={
-              !data.settings.enabled
-                ? ''
-                : Object.values(data.status).some((x) =>
-                      /失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到/.test(x),
-                    )
-                  ? 'warn'
-                  : 'on'
-            }
-          />
-          飞书连接
+        <button className="kb-connect" onClick={() => open('settings')}>
+          <Database size={16} />
+          数据源
+          {(data.settings.enabled || data.github?.enabled) && (
+            <i className={Object.values(data.status).some(badStatus) ? 'warn' : 'on'} />
+          )}
         </button>
         <button className="kb-major" onClick={() => add('todo')}>
-          <Icon name="plus" />
+          <Plus size={16} />
           新建任务
         </button>
       </header>
       <nav>
-        {[
-          ['', '全部'],
-          ['message', '飞书消息'],
-          ['task', '飞书任务'],
-          ['local', '本地'],
-        ].map(([k, title]) => (
-          <button aria-pressed={filter === k} key={k} onClick={() => source(k)}>
-            {title}
+        <div className="kb-segments">
+          <button aria-pressed={view === 'board'} onClick={() => changeView('board')}>
+            <LayoutGrid size={15} />
+            看板
           </button>
-        ))}
+          <button aria-pressed={view === 'list'} onClick={() => changeView('list')}>
+            <Rows3 size={15} />
+            列表
+          </button>
+        </div>
         <div className="kb-search">
-          <Icon name="search" />
+          <Search size={16} />
           <input
             aria-label="搜索任务"
-            placeholder="搜索任务或工作区"
+            placeholder="搜索任务、Agent 或工作区"
             value={search}
             onChange={(e) => query(e.target.value)}
           />
+          {search && (
+            <button aria-label="清空" onClick={() => query('')}>
+              <X size={14} />
+            </button>
+          )}
         </div>
+        <label className="kb-filter">
+          <ListFilter size={16} />
+          <select aria-label="筛选来源" value={filter} onChange={(e) => source(e.target.value)}>
+            <option value="">全部来源</option>
+            <option value="message">飞书消息</option>
+            <option value="task">飞书任务</option>
+            <option value="github">GitHub</option>
+            <option value="local">本地任务</option>
+          </select>
+          <ChevronDown size={14} />
+        </label>
       </nav>
       {!detail && banner}
       {data.failures.length > 0 && (
@@ -674,117 +837,25 @@ function Panel({ ctx }) {
           </div>
         </details>
       )}
-      <div className="kb-grid">
-        {stages.map((stage, i) => {
-          const cards = shown.filter((c) => c.stage === stage);
-          const mini = collapsed.includes(stage);
-          return (
-            <section
-              key={stage}
-              className={'kb-col ' + stage + (mini ? ' mini' : '') + (stage === over ? ' over' : '')}
-              onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('application/x-kanban')) {
-                  e.preventDefault();
-                  highlight(stage);
-                }
-              }}
-              onDrop={(e) => {
-                highlight('');
-                const card = shown.find(
-                  (t) => String(t.id) === e.dataTransfer.getData('application/x-kanban'),
-                );
-                if (card) move(card, stage);
-              }}
-            >
-              <div className="kb-line">
-                <button
-                  title={mini ? '展开' : '折叠'}
-                  onClick={() => fold(mini ? collapsed.filter((x) => x !== stage) : [...collapsed, stage])}
-                >
-                  <i />
-                  {labels[i]}
-                  <em>{cards.length}</em>
-                  <Icon name={mini ? 'collapse' : 'expand'} size={13} />
-                </button>
-                {!mini && (
-                  <button aria-label={'添加到' + labels[i]} onClick={() => add(stage)}>
-                    <Icon name="plus" />
-                  </button>
-                )}
-              </div>
-              {!mini && (
-                <div className="kb-stack">
-                  {cards.map((c) => (
-                    <article
-                      key={c.id}
-                      tabIndex={0}
-                      role="button"
-                      draggable={!c.run?.live}
-                      onDragStart={(e) => e.dataTransfer.setData('application/x-kanban', String(c.id))}
-                      onDragEnd={() => highlight('')}
-                      onClick={() => open(c)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && e.target === e.currentTarget) open(c);
-                      }}
-                    >
-                      <div className="kb-line">
-                        <span>K-{c.id}</span>
-                        {c.priority && (
-                          <span className="kb-flag">
-                            <Icon name="flag" size={14} />
-                          </span>
-                        )}
-                        {(c.link || c.follow || c.parent) && <Icon name="flow" size={14} />}
-                        <div style={{ flex: 1 }} />
-                        <Source card={c} />
-                      </div>
-                      <strong>{c.title}</strong>
-                      {c.description && c.description !== c.title && (
-                        <p>
-                          {c.description.startsWith(c.title + '\n')
-                            ? c.description.slice(c.title.length)
-                            : c.description}
-                        </p>
-                      )}
-                      {c.run && (
-                        <div className="kb-run">
-                          <Icon name="agent" size={15} />
-                          <span>{c.run.label}</span>
-                          <span>{c.run.status}</span>
-                        </div>
-                      )}
-                      {!c.run?.live && (
-                        <button
-                          className="kb-complete"
-                          title={stage === 'done' ? '重开任务' : '完成任务'}
-                          aria-label={stage === 'done' ? '重开任务' : '完成任务'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            move(c, stage === 'done' ? 'todo' : 'done');
-                          }}
-                        >
-                          <Icon name={stage === 'done' ? 'sync' : 'check'} size={15} />
-                        </button>
-                      )}
-                    </article>
-                  ))}
-                  {!cards.length && (
-                    <button
-                      className="kb-empty"
-                      onClick={() =>
-                        stage === 'inbox' && !data.settings.enabled ? open('settings') : add(stage)
-                      }
-                    >
-                      <Icon name={stage === 'inbox' ? 'inbox' : 'plus'} />
-                      {stage === 'inbox' && !data.settings.enabled ? '连接飞书' : '添加任务'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
+      {(search || filter) && !shown.length ? (
+        <div className="kb-none">
+          <Search size={24} />
+          没有匹配的任务
+          <button
+            onClick={() => {
+              query('');
+              source('');
+            }}
+          >
+            清除筛选
+          </button>
+        </div>
+      ) : (
+        <BoardView
+          {...{ shown, view, collapsed, fold, move, open, add, busy }}
+          connected={data.settings.enabled || data.github?.enabled}
+        />
+      )}
       {detail && (
         <dialog
           ref={dialog}

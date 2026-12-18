@@ -1,3 +1,4 @@
+import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ export function apply(ctx) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const b = new Board(join(dir, 'board.sqlite'));
   const fs = new Feishu(b);
+  const gh = new GitHub(b);
   const life = new AbortController();
   let busy = false;
   const timer = setInterval(async () => {
@@ -30,12 +32,13 @@ export function apply(ctx) {
     clearInterval(timer);
     life.abort();
     fs.stop();
+    gh.stop();
     b.db.close();
   });
   async function command(v) {
     switch (v.action) {
       case 'list':
-        return { ...(v.revision === b.revision ? {} : b.snapshot()), status: fs.status };
+        return { ...(v.revision === b.revision ? {} : b.snapshot()), status: { ...fs.status, ...gh.status } };
       case 'edit':
         return b.edit(v);
       case 'move':
@@ -78,6 +81,16 @@ export function apply(ctx) {
             v.id,
           ),
         );
+      case 'githubSync':
+        return gh.sync?.();
+      case 'githubSettings': {
+        const cfg = githubSettings(v);
+        if (cfg.enabled)
+          Object.assign(cfg, await githubIdentity((path) => githubRead(path, {}, life.signal)));
+        b.tx(() => b.set('github', cfg));
+        gh.restart();
+        return;
+      }
       case 'settings': {
         const cfg = settings(v);
         if (cfg.enabled) {
