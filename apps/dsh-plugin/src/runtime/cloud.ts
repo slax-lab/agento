@@ -1,5 +1,5 @@
 import { readHermes, type HermesRun } from './hermes-stream';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { noCapabilities, type ChatAgent, type ModelOption, type SendOptions, type CreateOptions } from '@agento/core/agent';
 import type { HubAdapter } from '@agento/core/hub';
 import type { Session, Frame } from '@agento/core/kimi';
@@ -29,11 +29,14 @@ export function cloudConfig(kind: Cloud, input: Input): Config {
   try { url = new URL(kind === 'cursor' ? 'https://api.cursor.com' : input.url); }
   catch { throw Error('请填写完整服务地址'); }
   const local = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
-  if (url.username || url.password || url.hash || url.search)
-    throw Error(ws ? '请去掉地址中的账号、密码、查询参数和 # 片段，令牌单独填入 Gateway Token' : '服务地址不能包含账号、密码、查询参数或 # 片段');
+  if (url.username || url.password || url.href.includes('#') || (!ws && url.search))
+    throw Error(ws ? '请去掉地址中的账号、密码和 # 片段，网关令牌单独填入 Gateway Token' : '服务地址不能包含账号、密码、查询参数或 # 片段');
   if (url.protocol !== (ws ? 'wss:' : 'https:') && !(local && url.protocol === (ws ? 'ws:' : 'http:')))
     throw Error(ws ? '请填写 wss:// 开头的 Gateway 地址，只有本机回环地址可用 ws://' : '请使用 https 服务地址');
-  return { id: randomUUID(), token, username, url: url.href.replace(/\/+$/, '') };
+  // The WebSocket request target can be signed. Do not reserialize searchParams
+  // or trim trailing slashes from either the path or the last parameter.
+  const endpoint = ws && (url.pathname !== '/' || url.search) ? url.href : url.href.replace(/\/+$/, '');
+  return { id: randomUUID(), token, username, url: endpoint };
 }
 
 export class CloudAgent implements HubAdapter, ChatAgent {
@@ -78,8 +81,14 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         // Keep device identity across pairing-required responses, never
         // persist a rejected token or replace the last working connection.
         const identity = await this.store.load('openclaw-identity');
-        config.key = identity?.url === config.url ? identity.key : gatewayKey();
-        await this.store.save('openclaw-identity', {url:config.url,key:config.key});
+        // A proxy may route different query strings to different gateways.
+        // Bind pairing to the complete endpoint without retaining rejected signatures.
+        const endpointHash = createHash('sha256').update(config.url).digest('hex');
+        const pairedKey = this.config?.url === config.url ? this.config.key : undefined;
+        const pendingKey = identity?.endpointHash === endpointHash || identity?.url === config.url
+          ? identity.key : undefined;
+        config.key = pairedKey ?? pendingKey ?? gatewayKey();
+        await this.store.save('openclaw-identity', {endpointHash, key:config.key});
       }
       if (config) {
         candidate.install(config);

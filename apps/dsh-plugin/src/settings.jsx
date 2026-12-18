@@ -341,6 +341,8 @@ function CloudForm({ id, connected, connections: c, close }) {
   const [token, setToken] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [address, credential] = cloudForms[id];
+  const [editing, setEditing] = useState(false);
+  const maskQuery = id === 'openclaw' && !editing && url.includes('?');
   const submit = async event => {
     event.preventDefault();
     if (!token.trim() || c.busy || (address && !url.trim())) return;
@@ -348,8 +350,9 @@ function CloudForm({ id, connected, connections: c, close }) {
   };
   return <form className="ac-stack" onSubmit={submit}>
     {address && <Input aria-label={address} placeholder={address} autoComplete="off" spellCheck={false}
-      value={url} onChange={e => setUrl(e.target.value)} />}
-    {id === 'openclaw' && <small>远程用 wss://gateway.example.com，本机可用 ws://127.0.0.1:18789。请把令牌填在下方。</small>}
+      onFocus={() => setEditing(true)} onBlur={() => setEditing(false)}
+      value={maskQuery ? url.slice(0, url.indexOf('?')) + '?••••' : url} onChange={e => setUrl(e.target.value)} />}
+    {id === 'openclaw' && <small>支持带参数的转发地址，如 wss://gateway.example.com/ws?route=main。网关令牌单独填写。本机可用 ws://127.0.0.1:18789。</small>}
     {id === 'opencode-web' && <Input placeholder="用户名（默认 opencode）" aria-label="OpenCode 用户名"
       value={username} onChange={e => setUsername(e.target.value)} />}
     <Input placeholder={credential} aria-label={credential} autoComplete="off" spellCheck={false}

@@ -20,9 +20,9 @@ test('cloud credentials stay bound to the configured endpoint',()=>{
 
 test('OpenClaw distinguishes transport and URL credential errors without echoing secrets',()=>{
   const config=(url:string)=>cloudConfig('openclaw',{url,token:'fake'});
-  for(const url of ['wss://example.org:8443/gateway','ws://localhost:18789','ws://[::1]:18789','ws://127.0.0.1:18789'])
+  for(const url of ['wss://example.org:8443/gateway','wss://example.org/proxy/','wss://example.org/?token=hidden','wss://example.org/proxy/?id=a&id=b&sig=a%2Fb+=/','ws://localhost:18789','ws://[::1]:18789','ws://127.0.0.1:18789'])
     assert.equal(config(url).url,url);
-  for(const url of ['wss://admin:hidden@example.org','wss://example.org/?token=hidden','wss://example.org/#hidden'])
+  for(const url of ['wss://admin:hidden@example.org','wss://example.org/?token=hidden#fragment','wss://example.org/#hidden'])
     assert.throws(()=>config(url),(e:Error)=>e.message.includes('Gateway Token')&&!e.message.includes('hidden'));
   for(const url of ['ws://192.168.1.1','https://example.org'])
     assert.throws(()=>config(url),/wss:\/\//);

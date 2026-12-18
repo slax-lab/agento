@@ -34,7 +34,12 @@ export class ClawGateway {
     socket?.terminate();
   }
   private connect() {
-    const socket = this.ws = new WebSocket(this.url, { handshakeTimeout: 10000, maxPayload: 16 << 20 });
+    let socket: WebSocket;
+    try {
+      socket = this.ws = new WebSocket(this.url, { handshakeTimeout: 10000, maxPayload: 16 << 20 });
+    } catch {
+      throw Error('无法连接 OpenClaw，请检查网关地址');
+    }
     return new Promise<void>((resolve, reject) => {
       const fail = (e = Error('OpenClaw 连接中断，请检查网关地址或设备配对')) => {
         clearTimeout(timer);
@@ -63,7 +68,7 @@ export class ClawGateway {
             if (msg.ok) pending.resolve(msg.payload);
             else pending.reject(Error(/pair/i.test(msg.error?.message + ' ' + msg.error?.code)
               ? '请在 OpenClaw 网关批准 Agento 设备配对，再重新连接'
-              : 'OpenClaw 请求失败，请检查令牌和权限 (' + String(msg.error?.code || 'RPC').slice(0, 40) + ')'));
+              : 'OpenClaw 请求失败，请检查网关令牌、转发参数和权限'));
           } else if (msg.event === 'chat') this.changed(msg.payload?.sessionKey, msg.payload?.state);
         } catch { fail(); }
       });

@@ -87,7 +87,7 @@ export function registerPreferences(ctx, source) {
                 } else if (action === 'cloud') {
                   const { url, username, token, disconnect } = input;
                   if (disconnect !== true && (typeof token !== 'string' || typeof url !== 'string' ||
-                    url.length > 2048 || typeof username !== 'string')) throw Error('请检查连接参数');
+                    url.length > (provider === 'openclaw' ? 16384 : 2048) || typeof username !== 'string')) throw Error('请检查连接参数');
                   await source.call('cloudSave', { provider, url, username, token, disconnect });
                   source.updateIndex(await source.call('index'));
                 } else if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
