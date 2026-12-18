@@ -409,6 +409,12 @@
   height: 16px;
   border-radius: 4px;
 }
+.ac-hover-origin {
+  color: var(--dsw-alias-hovercard-label-secondary, inherit);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
 .ac-row-offline {
   flex: none;
   font-size: 11px;

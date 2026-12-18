@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RecentChats, previewTurns } from '@agento/transport/preview';
 import { RelayMobile, type MobileState } from '@agento/transport/mobile';
-import { fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userBubble, userMessage } from '../src/mobile/presentation';
+import { displayGroups, toggleGroup, fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userBubble, userMessage } from '../src/mobile/presentation';
 import { emptyConversation, type Conversation } from '@agento/core/kimi';
 import { ChatSync, SnapshotSync } from '@agento/transport/sync';
 import type { RelaySocket } from '@agento/transport/protocol';
@@ -309,5 +309,59 @@ test('cold previews cannot overwrite an authoritative list or unlock live operat
     f.frame({ type: 'event', event: 'snapshot', data: snapshot(['fresh']) });
     f.client.hydrate(snapshot(['old']), []);
     assert.equal(f.state().snapshot.sessions[0].id, 'fresh');
+  } finally { f.client.stop(); }
+});
+
+test('Mac folders remain visible in every layout, including empty and not-yet-loaded folders', () => {
+  const sidebar = { pins: ['a'], folders: [
+    { id: 'one', name: '日常巡查', pinned: true, members: ['b'] },
+    { id: 'two', name: '开发中', pinned: false, members: [] },
+    { id: 'three', name: '其他', pinned: false, members: ['x'] },
+  ] };
+  const all = { sidebar, scope: 'all', running: false, unread: false, search: '' };
+  const list = snapshot(['a','b','c']);
+  for (const layout of ['recent', 'agent', 'device', 'project'] as const) {
+    const sections = sessionSections(list, all, layout);
+    assert.deepEqual(sections.map(s => s.data.map(v => v.id)), [['a'], ['b'], ['c'], [], []]);
+    assert.equal(sections[1].folder?.pinned, true);
+    const collapsed = new Set(sections.map(s => s.id));
+    const closed = displayGroups(sections, collapsed);
+    assert.deepEqual(closed.map(s => s.count), [1, 1, 1, 0, 0]);
+    assert.equal(closed.flatMap(s => s.data).length, 0);
+    const expanded = displayGroups(sections, toggleGroup(collapsed, 'folder/one'));
+    assert.deepEqual(expanded.flatMap(s => s.data.map(r => r.id)), ['b']);
+    assert.equal(collapsed.has('folder/one'), true);
+    assert.deepEqual(sessionSections(list, { ...all, search: '开发中' }, layout).map(s => s.title), ['开发中']);
+    assert.equal(sessionSections(list, { ...all, unread: true }, layout).length, 0);
+    assert.equal(sessionSections(snapshot([]), all, layout).length, 3);
+  }
+});
+
+test('Mac folder events beat delayed disk and network snapshots, pull to refresh repairs missed changes', async () => {
+  const f = fixture();
+  try {
+    const workspace = { features: ['sidebar'] };
+    const empty = { pins: [], folders: [] };
+    const live = { pins: [], folders: [{ id: 'f', name: '新建', pinned: false, members: ['a'] }] };
+    f.reply('workspace', workspace);
+    await Promise.resolve();
+    f.frame({ type: 'event', event: 'sidebar', data: live });
+    f.client.hydrate(snapshot(), [], empty);
+    f.reply('sidebar', empty);
+    await Promise.resolve();
+    assert.deepEqual(f.state().sidebar, live);
+    const refresh = f.client.request('refresh');
+    f.reply('refresh'); f.reply('workspace', workspace); await Promise.resolve();
+    assert.equal(f.sent.filter(v => v.method === 'sidebar').length, 2);
+    f.reply('sidebar', empty);
+    await refresh;
+    assert.deepEqual(f.state().sidebar, empty);
+    f.frame({ type: 'event', event: 'sidebar', data: live });
+    f.frame({ type: 'host', online: false });
+    assert.deepEqual(f.state().sidebar, live);
+    f.frame({ type: 'host', online: true });
+    f.reply('workspace', workspace); await Promise.resolve();
+    f.reply('sidebar', empty); await Promise.resolve();
+    assert.deepEqual(f.state().sidebar, empty);
   } finally { f.client.stop(); }
 });

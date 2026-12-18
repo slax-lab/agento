@@ -21,6 +21,8 @@ type Listener = () => void;
 export class RelayMobile {
   private transport: RelayTransport;
   private state = initialMobileState();
+  private sidebarRevision = 0;
+  private workspaceRevision = 0;
   private snapshotRevision = 0;
   private connectionRevision = 0;
   private selection = 0;
@@ -40,15 +42,7 @@ export class RelayMobile {
       }, () => this.transport.request('snapshot').then(snapshot => {
         if (connection === this.connectionRevision && revision === this.snapshotRevision && this.state.online) this.snapshot(snapshot);
       })).catch(error => { if (connection === this.connectionRevision && this.state.online) this.publish({ error: error.message }); });
-      void this.transport.request('workspace').then(async workspace => {
-        if (connection !== this.connectionRevision || !this.state.online) return;
-        this.publish({ workspace });
-        if (workspace.features?.includes('sidebar')) {
-          const before = this.state.sidebar;
-          const sidebar = await this.request('sidebar', { action: 'list' });
-          if (connection === this.connectionRevision && before === this.state.sidebar) this.publish({ sidebar });
-        }
-      }).catch(() => {});
+      void this.loadWorkspace(connection).catch(() => {});
       if (this.state.key) void this.select(this.state.key, true).catch(() => {});
     };
     this.transport = new RelayTransport({ phone: { pair: credentials, random }, server: relayServer(), auth: { role: 'mobile', hostId: credentials.hostId, deviceId: credentials.deviceId, token: credentials.token }, socket,
@@ -65,7 +59,7 @@ export class RelayMobile {
         // A late event cannot resurrect the last host's state after disconnect.
         if (!this.state.connected || !this.state.online || message.type !== 'event') return;
         const data = message.data;
-        if (message.event === 'sidebar') this.publish({ sidebar: data });
+        if (message.event === 'sidebar') { this.sidebarRevision++; this.publish({ sidebar: data }); }
         if (message.event === 'workspace') this.publish({ workspace: data });
         if (message.event === 'dispatchTasks') this.publish({ workspace: { ...this.state.workspace, dispatchTasks: data.rows } });
         if (message.event === 'quotas') this.publish({ quotas: data.rows || [] });
@@ -79,10 +73,26 @@ export class RelayMobile {
       },
     });
   }
+  private async loadWorkspace(connection: number) {
+    const current = ++this.workspaceRevision;
+    const workspace = await this.transport.request('workspace');
+    if (current !== this.workspaceRevision || connection !== this.connectionRevision || !this.state.online) return;
+    this.publish({ workspace });
+    if (!workspace.features?.includes('sidebar')) {
+      this.sidebarRevision++;
+      this.publish({ sidebar: undefined });
+      return;
+    }
+    // A delayed disk read is provisional. Only a live push or a newer
+    // request can supersede the list returned by the paired Mac.
+    const revision = ++this.sidebarRevision;
+    const sidebar = await this.request('sidebar', { action: 'list' });
+    if (connection === this.connectionRevision && revision === this.sidebarRevision) this.publish({ sidebar });
+  }
   hydrate(snapshot: HubSnapshot, chats: [string, Conversation][], sidebar?: Sidebar) {
     if (this.snapshotRevision || this.state.listReady) return;
     for (const [key, c] of chats) this.recent.remember(key, c);
-    this.publish({ snapshot, sidebar, listReady: true });
+    this.publish({ snapshot, ...(this.sidebarRevision === 0 && { sidebar }), listReady: true });
   }
   get current() { return this.state; }
   subscribe(listener: Listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
@@ -170,6 +180,9 @@ export class RelayMobile {
   reconnect() { this.closeSocket(); this.start(); }
   request(method: string, params: any = {}) {
     if (!this.state.connected || !this.state.online) return Promise.reject(new Error('中转已断开，请等待 Mac 恢复连接'));
+    if (method === 'refresh') {
+      return Promise.all([this.transport.request(method, params), this.loadWorkspace(this.connectionRevision)]).then(([result]) => result);
+    }
     return this.transport.request(method, params);
   }
 }

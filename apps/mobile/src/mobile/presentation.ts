@@ -27,7 +27,7 @@ export const projectName = (path: string) => path.replace(/\/$/, '').split('/').
 export type ListGrouping = 'recent' | 'device' | 'project' | 'agent';
 export type FocusFilter = 'attention' | 'failed' | 'running' | 'unread';
 export type ListFilter = { sidebar?: Sidebar; focus?: FocusFilter; scope: string; running: boolean; unread: boolean; search: string };
-export type SessionSection = { id: string; title: string; data: HubSession[] };
+export type SessionSection = { id: string; title: string; data: HubSession[]; folder?: { pinned: boolean } };
 // Expo UI recycles an entire section when its data array changes identity.
 // Reuse unaffected sections across list patches, including status-only refreshes.
 export function createSectionView() {
@@ -36,7 +36,7 @@ export function createSectionView() {
     const old = new Map(previous.map(s => [s.id, s]));
     const next = sessionSections(snapshot, filter, grouping).map(s => {
       const prior = old.get(s.id);
-      return prior && prior.title === s.title && prior.data.length === s.data.length &&
+      return prior && prior.title === s.title && prior.folder?.pinned === s.folder?.pinned && prior.data.length === s.data.length &&
         s.data.every((row, i) => prior.data[i] === row) ? prior : s;
     });
     if (previous.length !== next.length || next.some((s, i) => previous[i] !== s)) previous = next;
@@ -88,7 +88,7 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
     const haystack = [s.title, s.preview, s.cwd, s.remoteId, agentName(s.provider), d?.name, d && labels.get(hostKey(d)), membership.get(s.id)].join(' ').toLowerCase();
     return terms.every(term => haystack.includes(term));
   });
-  if (!rows.length) return [];
+  const showEmpty = filter.scope === 'all' && !filter.focus && !filter.running && !filter.unread;
   if (!filter.sidebar) return baseSections(rows, devices, labels, grouping);
   const remaining = new Map(rows.map(s => [s.id, s]));
   const take = (ids: string[]) => ids.flatMap(id => { const row = remaining.get(id); return row && remaining.delete(id) ? [row] : []; });
@@ -96,10 +96,29 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
   const top: SessionSection[] = pinned.length ? [{ id: 'pins', title: '置顶', data: pinned }] : [], rest: SessionSection[] = [];
   for (const f of folders) {
     const members = take(f.members).sort((a,b) => (b.userMessageAt || b.updatedAt).localeCompare(a.userMessageAt || a.updatedAt));
-    if (members.length) (f.pinned ? top : rest).push({ id: 'folder/' + f.id, title: (f.pinned ? '置顶文件夹 · ' : '文件夹 · ') + f.name, data: members });
+    // A folder exists before it contains a visible conversation. The Mac
+    // can also have native-only members or ones outside the cached page.
+    if (members.length || (showEmpty && (!terms.length || (!f.members.length && terms.every(t => f.name.toLowerCase().includes(t)))))) {
+      (f.pinned ? top : rest).push({ id: 'folder/' + f.id, title: f.name, folder: { pinned: f.pinned }, data: members });
+    }
   }
   return [...top, ...baseSections([...remaining.values()], devices, labels, grouping), ...rest];
 }
+export type DisplaySection = SessionSection & { key: string; count: number; collapsed: boolean };
+export function displayGroups(sections: SessionSection[], collapsed: ReadonlySet<string>): DisplaySection[] {
+  return sections.map(section => {
+    const count = section.data.length;
+    const closed = count > 0 && collapsed.has(section.id);
+    return { ...section, key: section.id, count, collapsed: closed, data: closed ? [] : section.data };
+  });
+}
+
+export function toggleGroup(previous: ReadonlySet<string>, id: string) {
+  const next = new Set(previous);
+  if (!next.delete(id)) next.add(id);
+  return next;
+}
+
 function baseSections(rows: HubSession[], devices: Map<string, HubDevice>, labels: Map<string, string>, grouping: ListGrouping) {
   if (grouping === 'recent') {
     const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), day = 86400000;

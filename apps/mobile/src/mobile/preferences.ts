@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { File, Paths } from 'expo-file-system';
+import { toggleGroup } from './presentation';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import type { FocusFilter, ListGrouping } from './presentation';
 
@@ -29,4 +31,31 @@ export function useListPreferences(hostId: string) {
     return next;
   }), [hostId]);
   return { ...value, set };
+}
+
+// The list may contain hundreds of projects. Keep the display state out of
+// the size-limited keychain, scoped to the paired Mac. No session data.
+export function useCollapsedGroups(hostId: string, search: string) {
+  const file = useMemo(() => new File(Paths.document, 'groups-' + encodeURIComponent(hostId) + '.json'), [hostId]);
+  const [saved, save] = useState(() => {
+    try {
+      const ids: unknown = file.exists ? JSON.parse(file.textSync()) : [];
+      if (Array.isArray(ids)) return new Set<string>(ids.filter(id => typeof id === 'string'));
+    } catch { /* A malformed preference should not block the list. */ }
+    return new Set<string>();
+  });
+  const [temporary, change] = useState(() => ({ query: search, ids: new Set<string>() }));
+  if (temporary.query !== search) change({ query: search, ids: new Set<string>() });
+  const writes = useRef(Promise.resolve());
+  const first = useRef(saved);
+  useEffect(() => {
+    if (saved === first.current) return;
+    writes.current = writes.current.then(() => file.write(JSON.stringify([...saved]))).catch(() => {});
+  }, [file, saved]);
+  const searching = !!search;
+  const toggleSection = useCallback((id: string) => {
+    if (searching) change(old => ({ ...old, ids: toggleGroup(old.ids, id) }));
+    else save(old => toggleGroup(old, id));
+  }, [searching]);
+  return { collapsed: searching ? temporary.ids : saved, toggleSection };
 }

@@ -1,38 +1,40 @@
 import { memo, useCallback, useMemo } from 'react';
-import { Host, List, Section, Text as NativeText } from '@expo/ui/swift-ui';
-import { font, foregroundStyle, listStyle, refreshable } from '@expo/ui/swift-ui/modifiers';
+import { Button, Host, HStack, Image, List, Spacer, Text } from '@expo/ui/swift-ui';
+import { buttonStyle, contentShape, font, foregroundStyle, lineLimit, listStyle, padding, refreshable, shapes } from '@expo/ui/swift-ui/modifiers';
 import type { HubSession } from '@agento/core/hub';
 import { View } from 'react-native';
+import type { DisplaySection } from '../presentation';
 import type { Props } from './session-list-types';
 import { ConnectionBanner } from './status';
 
-// Each SwiftUI ForEach owns an independent pool, even for offscreen
-// sections. Use a single pool when grouping by many projects or devices.
-type Heading = { heading: string; id: string };
-type ListItem = HubSession | Heading;
-const listKey = (item: ListItem) => ('heading' in item ? 'h/' : 's/') + item.id;
-export function SessionList({ sections, plain, refresh, renderSession, empty }: Props) {
+// A single recycled list keeps even completely collapsed groups visible,
+// without allocating a separate SwiftUI row pool for each project.
+type ListItem = HubSession | DisplaySection;
+const listKey = (item: ListItem) => ('collapsed' in item ? 'h/' : 's/') + item.id;
+function Heading({ section: s, toggle }: { section: DisplaySection; toggle(id: string): void }) {
+  const content = <HStack spacing={8} modifiers={[padding({ vertical: 6 }), contentShape(shapes.rectangle())]}>
+    {s.folder && <Image systemName={s.collapsed ? 'folder' : 'folder.fill'} size={16} color="blue" />}
+    <Text modifiers={[font({ size: 15, weight: 'semibold' }), lineLimit(1)]}>{s.title}</Text>
+    {(s.folder?.pinned || s.id === 'pins') && <Image systemName="pin.fill" size={12} color="secondary" />}
+    <Spacer />
+    <Text modifiers={[font({ size: 14 }), foregroundStyle({ type: 'hierarchical', style: 'secondary' })]}>{String(s.count)}</Text>
+    {!!s.count && <Image systemName={s.collapsed ? 'chevron.right' : 'chevron.down'} size={12} color="secondary" />}
+  </HStack>;
+  return s.count ? <Button onPress={() => toggle(s.id)} modifiers={[buttonStyle('plain')]}>{content}</Button> : content;
+}
+
+export const SessionList = memo(function SessionList({ sections, toggleSection, refresh, renderSession, empty }: Props) {
+  const rows = useMemo(() => sections.flatMap<ListItem>(s => [s, ...s.data]), [sections]);
+  const render = useCallback(({ item }: { item: ListItem }) => 'collapsed' in item
+    ? <Heading section={item} toggle={toggleSection} />
+    : renderSession(item), [renderSession, toggleSection]);
   return <View style={{ flex: 1 }}>
-    <Rows sections={sections} plain={plain} refresh={refresh} renderSession={renderSession} />
+    <Host style={{ flex: 1 }}>
+      <List modifiers={[listStyle('plain'), refreshable(refresh)]}>
+        <List.ForEach data={rows} keyExtractor={listKey} estimatedItemSize={72}>{render}</List.ForEach>
+      </List>
+    </Host>
     {!sections.length && <View pointerEvents="box-none" style={{ position: 'absolute', inset: 0 }}>{empty}</View>}
     <View style={{ position: 'absolute', left: 0, right: 0, top: 0 }}><ConnectionBanner /></View>
   </View>;
-}
-const Rows = memo(function Rows({ sections, plain, refresh, renderSession }: Pick<Props, 'sections' | 'plain' | 'refresh' | 'renderSession'>) {
-  const pooled = useMemo(() => sections.length > 8
-    ? sections.flatMap<ListItem>(s => [{ heading: s.title, id: s.id }, ...s.data])
-    : null, [sections]);
-  const render = useCallback(({ item }: { item: ListItem }) => 'heading' in item
-    ? <NativeText modifiers={[font({ size: 15, weight: 'semibold' }), foregroundStyle({ type: 'hierarchical', style: 'secondary' })]}>{item.heading}</NativeText>
-    : renderSession(item), [renderSession]);
-  return <Host style={{ flex: 1 }}>
-    <List modifiers={[listStyle(plain || pooled ? 'plain' : 'insetGrouped'), refreshable(refresh)]}>
-      {pooled ? <List.ForEach data={pooled} keyExtractor={listKey} estimatedItemSize={72}>{render}</List.ForEach>
-        : sections.map((section, index) => <Section key={section.id} title={section.title || undefined}>
-          <List.ForEach data={section.data} keyExtractor={listKey} overscanCount={index ? 5 : 10} estimatedItemSize={78}>
-            {render}
-          </List.ForEach>
-        </Section>)}
-    </List>
-  </Host>;
 });

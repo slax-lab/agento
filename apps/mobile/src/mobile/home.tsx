@@ -10,8 +10,8 @@ import type { HubSession } from '@agento/core/hub';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '@agento/transport/protocol';
 import { deviceOnline } from '@agento/core/presence';
-import { agentName, hostKey, hostLabels, inScope, createSectionView, matchesFocus, type FocusFilter, type ListGrouping } from './presentation';
-import { useListPreferences } from './preferences';
+import { agentName, hostKey, hostLabels, inScope, displayGroups, createSectionView, matchesFocus, type FocusFilter, type ListGrouping } from './presentation';
+import { useCollapsedGroups, useListPreferences } from './preferences';
 import { deviceActions, runSessionAction } from './session-actions';
 import { Empty } from './ui/empty';
 import { SessionRow } from './ui/session-row';
@@ -56,11 +56,12 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, { name: hosts.get(hostKey(d)), offline: deviceOnline(d) === false }])), [snapshot.devices, hosts]);
   const project = useMemo(() => createSectionView(), []);
   const query = useDeferredValue(search);
-  const [group, setGroup] = useState(''), [showGroups, setShowGroups] = useState(false);
+  const [selection, setGroup] = useState(''), [showGroups, setShowGroups] = useState(false);
+  const group = selection.startsWith('folder/') && sidebar && !sidebar.folders.some(f => 'folder/' + f.id === selection) ? '' : selection;
   const allSections = useMemo(() => project(snapshot, { sidebar, focus, scope: prefs.scope, running: false, unread, search: query }, prefs.grouping), [project, snapshot, sidebar, prefs.scope, focus, unread, prefs.grouping, query]);
   const sections = useMemo(() => group ? allSections.filter(s => s.id === group) : allSections, [allSections, group]);
   const groups = useMemo(() => [{ id: '', label: '所有分组' }, ...allSections.map(s => ({
-    id: s.id, label: s.title, detail: s.data.length + ' 条对话',
+    id: s.id, label: s.title, detail: (s.folder ? (s.folder.pinned ? '置顶文件夹 · ' : '文件夹 · ') : '') + s.data.length + ' 条对话',
   }))], [allSections]);
   const chooseGroup = (grouping: ListGrouping) => { setGroup(''); prefs.set({ grouping }); };
   const ready = snapshot.devices.filter(canCreate).length;
@@ -102,17 +103,20 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const pages = useRef(0);
   useEffect(() => { pages.current = 0; }, [query, group, prefs.scope, focus, unread]);
   useEffect(() => {
-    if (!focused || !online || !snapshot.hasMore || !query.trim() || paging || pages.current >= 3 || sections.length) return;
+    if (!focused || !online || !snapshot.hasMore || !query.trim() || paging || pages.current >= 3 || sections.some(s => s.data.length)) return;
     const timer = setTimeout(() => { pages.current++; more(); }, 450);
     return () => clearTimeout(timer);
   }, [focused, online, snapshot.hasMore, query, paging, sections, more]);
   const hideIcon = useMemo(() => new Set(prefs.grouping === 'agent'
     ? sections.filter(g => g.id.startsWith('agent/')).flatMap(g => g.data.map(s => s.id)) : []), [prefs.grouping, sections]);
-  const displaySections = useMemo(() => group && sections.length === 1 ? [{ ...sections[0], title: '' }] : sections, [sections, group]);
+  const { collapsed, toggleSection } = useCollapsedGroups(hostId, query.trim());
+  const displaySections = useMemo(() => displayGroups(sections, collapsed), [sections, collapsed]);
+  const lastGroup = displaySections.at(-1);
+  const lastRow = lastGroup?.data.at(-1);
   const renderSession = useCallback((item: HubSession) => (
     <SessionRow session={item} hideIcon={hideIcon.has(item.id)} device={devices.get(item.deviceId)?.name || ''} offline={!!devices.get(item.deviceId)?.offline} actions={actions[item.deviceId] || noActions}
-      open={open} act={act} onAppear={item === sections.at(-1)?.data.at(-1) ? more : undefined} />
-  ), [devices, actions, open, act, sections, more, hideIcon]);
+      open={open} act={act} onAppear={item === lastRow ? more : undefined} />
+  ), [devices, actions, open, act, lastRow, more, hideIcon]);
   const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';
   const heading = sections.find(s => s.id === group)?.title || filters.filter(f => chosen(f.id)).map(f => f.label).join(' · ') || title;
   const filtered = !!group || prefs.scope !== 'all' || !!focus || unread;
@@ -135,7 +139,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
       <Pressable accessibilityLabel="筛选与分组" onPress={() => setChoices(androidMenu)} hitSlop={8}><Icon name="filter" color={filtered ? color.tint : color.label} /></Pressable>
       <Pressable accessibilityLabel="新对话" disabled={!online || !ready} onPress={create} hitSlop={8}><Icon name="compose" color={online && ready ? color.tint : color.tertiary} /></Pressable>
     </View> }} />
-    <TextInput value={search} onChangeText={setSearch} accessibilityLabel="搜索对话" placeholder="搜索对话、项目、设备" placeholderTextColor={color.secondary} style={{ marginHorizontal: 16, borderRadius: 14, backgroundColor: color.fill, padding: 12, color: color.label }} />
+    <TextInput value={search} onChangeText={setSearch} accessibilityLabel="搜索对话" placeholder="搜索对话、文件夹、项目、设备" placeholderTextColor={color.secondary} style={{ marginHorizontal: 16, borderRadius: 14, backgroundColor: color.fill, padding: 12, color: color.label }} />
     {choices && <ChoiceSheet title="筛选与分组" rows={choices} selected={[...counts.filter(f => chosen(f.id)).map(f => 'focus/' + f.id), 'group/' + prefs.grouping, ...(!filtered || prefs.scope !== 'all' ? [prefs.scope] : [])]} close={() => setChoices(undefined)} onSelect={id => {
       if (id === 'all') clear();
       else if (id.startsWith('group/')) chooseGroup(id.slice(6) as ListGrouping);
@@ -144,7 +148,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     }} />}
   </> : <>
     <Stack.Screen options={{ title: heading, headerLargeTitleEnabled: true }} />
-    <Stack.SearchBar placeholder="搜索对话、项目、设备" onChangeText={e => setSearch(e.nativeEvent.text)} onCancelButtonPress={() => setSearch('')} hideWhenScrolling={false} />
+    <Stack.SearchBar placeholder="搜索对话、文件夹、项目、设备" onChangeText={e => setSearch(e.nativeEvent.text)} onCancelButtonPress={() => setSearch('')} hideWhenScrolling={false} />
     <Stack.Toolbar placement="left">
       <Stack.Toolbar.Button icon="gearshape" accessibilityLabel="设置" onPress={() => router.push('/settings')} />
     </Stack.Toolbar>
@@ -174,10 +178,10 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
       rows={[{ id: 'all', label: '全部设备' }, ...scopes.map(s => ({
         id: s.id, label: s.title.replace(/^设备 · /, ''), group: s.id.startsWith('host/') ? '设备' : 'Agent',
       }))]} onSelect={scope => { setGroup(''); prefs.set({ scope }); }} />}
-    {showGroups && <ChoiceSheet title="分组" rows={groups} selected={group} close={() => setShowGroups(false)} onSelect={setGroup} />}
-    <SessionList sections={displaySections} plain={prefs.grouping === 'recent'} refresh={refresh} renderSession={renderSession}
+    {showGroups && <ChoiceSheet title="分组" rows={groups} selected={group} close={() => setShowGroups(false)} onSelect={id => { if (collapsed.has(id)) toggleSection(id); setGroup(id); }} />}
+    <SessionList sections={displaySections} toggleSection={toggleSection} refresh={refresh} renderSession={renderSession}
       refreshing={refreshing} more={more} empty={empty} />
-    {online && snapshot.hasMore && (!!search || filtered || !sections.length) && <Pressable disabled={paging} onPress={more}
+    {online && snapshot.hasMore && (!!search || filtered || !lastRow) && <Pressable disabled={paging} onPress={more}
       style={{ alignItems: 'center', padding: 12, backgroundColor: color.background }}>
       <Text style={{ color: color.tint }}>{paging ? '正在查找更早对话…' : '加载更早的对话'}</Text>
     </Pressable>}

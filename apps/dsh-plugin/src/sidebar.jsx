@@ -31,6 +31,14 @@ function AgentMark({ sessionId, useSessions, useShowRowMarks }) {
   return <SessionMark sessionId={sessionId} useSessions={useSessions} />;
 }
 
+// Contribute one line to DSH's own hover card. The list projection is
+// already available offline and reading it never opens a conversation.
+function SessionOrigin({ sessionId, useSessions }) {
+  const origin = useSessions(list => rowOrigin(list, sessionId));
+  if (!origin) return null;
+  return <div className="ac-hover-origin"><bdi>{origin.device}</bdi> · <bdi>{origin.agent}</bdi></div>;
+}
+
 function SessionMark({ sessionId, useSessions }) {
   const origin = useSessions(list => rowOrigin(list, sessionId));
   const src = origin && brandIcon(origin.provider);
@@ -107,6 +115,10 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
   const visible = storeFactory(new Set());
   const rowHooks = () => ({ hooks: { showRowMarks: visible } });
+  const hover = 'sidebar.session.row.hover';
+  ctx.slots.inject(hover, () => ctx.slots.register({
+    name: hover, id: 'agent-connect.origin', order: 5,
+  }, SessionOrigin));
   const trailing = 'sidebar.session.row.trailing';
   ctx.slots.inject(trailing, () => ctx.slots.register({
     name: trailing, id: 'agent-connect.offline', order: 20, inject: rowHooks,
