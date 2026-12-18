@@ -1,3 +1,4 @@
+import { visibleView, requireFeature } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
 import { pinImportedSession } from './workspaces.mjs';
 import { sessionId } from './history.mjs';
@@ -7,6 +8,7 @@ export async function phoneAction(source, method, input) {
   if (source.disposed || source.recovering) throw Error('DSH 正在重连');
   const id = source.rowIds.get(input.key);
   if (method === 'mobileRewind') {
+    await requireFeature(source, 'rewind');
     if (!id) throw Error('会话不可用');
     const { thread, done } = source.acquire(id);
     try {
@@ -40,7 +42,7 @@ export async function phoneAction(source, method, input) {
   const keys = ids => ids.map(k => source.rows.get(k)?.row.id).filter(Boolean);
   return {
     pins: keys(registry?.pinnedSessionIds || []),
-    folders: (source.preferences.state.folders || []).map(f => ({
+    folders: (visibleView(source.preferences.state).folders || []).map(f => ({
       id: f.id, name: f.name, pinned: f.pinned, members: keys(f.members),
     })),
   };

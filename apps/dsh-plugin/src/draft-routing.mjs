@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import { folderPrefix, flatGroup } from './folders.mjs';
 import { mentionNames } from './mentions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -56,7 +57,7 @@ export function draftTargets(source, previousId) {
       .filter((r) => located(r.cwd) && source.rowIds?.has(r.id))
       .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt))
       .slice(0, 24)
-      .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })),
+      .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: source.rows?.get(source.rowIds.get(r.id))?.summary?.projections?.values?.title || r.title, cwd: r.cwd })),
     previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd },
   };
 }
@@ -103,7 +104,7 @@ export async function dispatchDraft(ctx, source, input) {
     ? await source.uploads.includeLocal(text, device, cwd, resolved)
     : text;
   const mediaId = resolved.blocks?.length ? randomUUID() : undefined;
-  const mentioned = mentionNames(text).length > 0;
+  const mentioned = enabled(source.preferences?.state, 'dispatch') && mentionNames(text).length > 0;
   const result = await source.call('dshDispatch', {
     source: draftId,
     ...(source.recovery && { trackOrigin: true }),
@@ -136,5 +137,10 @@ export async function dispatchDraft(ctx, source, input) {
   if (input.model) source.selections.set(id, {
     model: input.model, ...(input.effort && { reasoningEffort: input.effort }),
   });
+  // Kimi reads its own session. Never forward the prompt to another model.
+  if (device.provider === 'kimi' && text.trim() && enabled(source.preferences?.state, 'autoTitle'))
+    void source.call('kimiTitle', { key: result.conversationId }).catch(() => {
+      source.ctx.logger?.warn('Kimi Code 暂时无法生成标题，已保留原名称');
+    });
   return { sessionId: id };
 }

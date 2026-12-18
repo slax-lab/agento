@@ -72,7 +72,7 @@ async function approveLocal(device, paths) {
   const prompt = '将下列本机文件发送到远程设备「' + device.name + '」？\n\n' + paths.join('\n');
   try {
     const script =
-      'on run argv\nreturn button returned of (display dialog (item 1 of argv) with title "Agent Connect" buttons {"取消", "仅发送路径", "发送附件"} default button "发送附件" cancel button "取消")\nend run';
+      'on run argv\nreturn button returned of (display dialog (item 1 of argv) with title "Agento" buttons {"取消", "仅发送路径", "发送附件"} default button "发送附件" cancel button "取消")\nend run';
     const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-e', script, '--', prompt], {
       timeout: 90000,
     });

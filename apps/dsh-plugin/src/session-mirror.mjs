@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import { agentActivity } from './agent-activity.mjs';
 import { SessionStats } from './session-stats.mjs';
 import { goalView } from './goal-view.mjs';
@@ -130,10 +131,15 @@ export class SessionMirror {
       this.values[key] = val;
       changes.push({ key, val });
     };
+    const preferences = this.source.preferences?.state;
+    const stats = enabled(preferences, 'stats');
+    if (!stats && data.optionsChanged && this.values.sessionStats) {
+      for (const [key, value] of Object.entries(this.stats.empty())) set(key, value);
+    }
     const patch = data.patch;
     const provider = thread.history.row.provider;
     if (
-      thread.live &&
+      stats && thread.live &&
       !this.readUsage &&
       c.turns.length &&
       (provider === 'kimi' ? c.hasMore : provider?.startsWith('codex') && !c.usage?.total)
@@ -143,7 +149,7 @@ export class SessionMirror {
     }
     // Text appends cannot change provider usage or decode timing.
     if (
-      /^(kimi|codex)(-local)?$/.test(thread.history.row.provider) &&
+      stats && /^(kimi|codex)(-local)?$/.test(thread.history.row.provider) &&
       (!this.values.sessionStats ||
         data.paged ||
         patch?.reset ||
@@ -164,10 +170,12 @@ export class SessionMirror {
       if (pending || view.plan.length || view.rows.length || this.values.agentConnectActivity)
         set('agentConnectActivity', { ...view, ...(pending && { pending }) });
     }
-    if (c.plans || c.plan || c.childPlans || this.values.timeline) {
+    if (!enabled(preferences, 'timeline')) {
+      if (this.values.timeline?.trees.length) set('timeline', timelineView({}, ''));
+    } else if (c.plans || c.plan || c.childPlans || this.values.timeline) {
       // Text deltas never require a new tree.
       if (
-        this.latest !== c.plan ||
+        data.optionsChanged || this.latest !== c.plan ||
         this.plans !== c.plans ||
         this.children !== c.childPlans ||
         this.planTurn !== c.planTurn

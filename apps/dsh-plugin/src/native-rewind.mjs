@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
 
 const changed = '会话已变化，请重新选择要撤回的消息';
@@ -140,7 +141,7 @@ export async function nativeRewind(source, input) {
         }
       }
       const warnings = [];
-      const folder = source.preferences?.state?.folders?.find(f => f.members.includes(id));
+      const folder = enabled(source.preferences?.state, 'folders') && source.preferences?.state?.folders?.find(f => f.members.includes(id));
       if (folder) {
         try {
           await source.preferences.edit({ action: 'move', id: folder.id, sessionId: childId });

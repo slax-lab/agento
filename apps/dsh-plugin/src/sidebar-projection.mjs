@@ -1,3 +1,4 @@
+import { visibleView } from './enhancements.mjs';
 import { folderPrefix } from './folders.mjs';
 
 const localDSH = { local: true, agent: 'DSH', device: '本机', deviceId: 'localhost' };
@@ -10,6 +11,7 @@ const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !
 // selection, pinned items, filters and all rendering.
 export function projectSidebar(workspaces, byId, prefs) {
   if (!prefs) return workspaces;
+  prefs = visibleView(prefs);
   if (!prefs.folders?.length) return baseGroups(workspaces, byId, prefs);
   const assigned = new Set(), top = [], rest = [];
   for (const f of prefs.folders) {

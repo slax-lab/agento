@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import React, { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { blockComposer, reconnectReason } from './reconnect.mjs';
 
@@ -15,14 +16,8 @@ function empty(input) {
 function Prediction({ input, store }) {
   const suggestion = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [dismissed, dismiss] = useState();
-  useLayoutEffect(() => {
-    if (!suggestion) return;
-    const check = () => { if (!empty(input)) dismiss(suggestion.turnId); };
-    const stop = input.state.subscribe(check);
-    check();
-    return stop;
-  }, [suggestion, input]);
-  if (!suggestion || dismissed === suggestion.turnId) return null;
+  const available = useSyncExternalStore(input.state.subscribe, () => empty(input));
+  if (!available || !suggestion || dismissed === suggestion.turnId) return null;
   const hide = () => dismiss(suggestion.turnId);
   const accept = () => {
     if (store.getSnapshot() !== suggestion || !empty(input)) return;
@@ -39,7 +34,8 @@ function Prediction({ input, store }) {
   </div>;
 }
 
-function ChatNotice({ chat, composerFacade, ...props }) {
+function ChatNotice({ chat, composerFacade, state, ...props }) {
+  const suggest = useSyncExternalStore(state.subscribe, () => enabled(state.getSnapshot(), 'prediction'));
   const { link } = chat;
   const reason = useSyncExternalStore(link.subscribe, link.getSnapshot);
   // The session-added notification can be lost while DSH reconnects.
@@ -58,7 +54,7 @@ function ChatNotice({ chat, composerFacade, ...props }) {
   }, [chat, link, reason]);
   return <>
     <Notice {...props} reason={reason} />
-    {!reason && composerFacade && <Prediction key={props.id} store={chat.prediction} input={composerFacade} />}
+    {suggest && !reason && composerFacade && <Prediction key={props.id} store={chat.prediction} input={composerFacade} />}
   </>;
 }
 

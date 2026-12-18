@@ -1,3 +1,4 @@
+import { sections, enabled, featureScope } from './enhancements.mjs';
 import { agentNames as names } from '@agento/core/mentions';
 import { RemoveDevice } from './device-removal.jsx';
 import { agentConnections, remoteName } from './remote-connections.mjs';
@@ -7,10 +8,11 @@ import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, ConnectionOptions, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
 import { brandIcon } from './brand.mjs';
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import {
   Button,
   IconLinkOutlineRegular,
+  IconSlidersTwoOutlineRegular,
   IconDataOutlineRegular,
   IconRefreshOutlineRegular,
   IconChevronRightOutlineRegular,
@@ -489,7 +491,7 @@ function Connections() {
   );
   return (
     <section className="ac-panel">
-      <PageHead title="Agent 连接" action={(tab === 'remote' || tab === 'local') &&
+      <PageHead title="Agento 连接" action={(tab === 'remote' || tab === 'local') &&
         <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />} />
       <div className="ac-controls ac-connection-tabs">
         <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />
@@ -500,7 +502,35 @@ function Connections() {
     </section>
   );
 }
-export function registerDesktopSettings(ctx, storeFactory, extend, rewindState, lead) {
+function Enhancements({ state }) {
+  const view = useSyncExternalStore(state.subscribe, state.getSnapshot);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function toggle(key, value) {
+    setBusy(true);
+    setError('');
+    try { await state.save({ action: 'feature', key, enabled: value }); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="ac-panel">
+    <PageHead title="Agento 增强" />
+    {!view && <Button {...btn} onClick={state.refresh}>重新加载设置</Button>}
+    {error && <div role="alert">{error}</div>}
+    {view && sections.map(([title, rows]) => <Group title={title} key={title}>
+      <div className="ac-card ac-list">
+        {rows.map(([key, label, detail]) => {
+          const checked = enabled(view, key);
+          return <Line key={key} title={label} detail={detail}>
+            <Switch label={label} checked={checked} disabled={busy} onChange={() => toggle(key, !checked)} />
+          </Line>;
+        })}
+      </div>
+    </Group>)}
+  </section>;
+}
+
+export function registerDesktopSettings(ctx, state, storeFactory, extend, rewindState, lead) {
   ctx.effect(() => {
     let timer;
     const online = () => {
@@ -510,30 +540,35 @@ export function registerDesktopSettings(ctx, storeFactory, extend, rewindState, 
     window.addEventListener('online',online);
     return () => { clearTimeout(timer); window.removeEventListener('online',online); };
   });
-  registerStudio(ctx, rewindState, lead);
-  registerBalance(ctx, names);
-  const refreshSidebar = registerSidebar(ctx, extend, rpc, storeFactory);
+  registerStudio(ctx, rewindState, lead, state);
+  featureScope(ctx, state, 'balance', scope => registerBalance(scope, names));
+  const refreshSidebar = registerSidebar(ctx, extend, rpc, storeFactory, state);
   const pages = [
-    ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
+    ['connections', 'Agento 连接', Connections, IconLinkOutlineRegular],
+    ['enhancements', 'Agento 增强', () => <Enhancements state={state} />, IconSlidersTwoOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
   ];
   for (const [index, [id, label, Page, Icon]] of pages.entries()) {
-    ctx.slots.inject('settings.section.icon', () =>
-      ctx.slots.register({ name: 'settings.section.icon', id: 'agent-connect-' + id }, ({ size }) => (
-        <Icon size={size} />
-      )),
-    );
-    ctx.slots.inject('settings.section', () =>
-      ctx.slots.register(
-        {
-          name: 'settings.section',
-          id: 'agent-connect-' + id,
-          label: () => label,
-          order: 35 + index,
-        },
-        Page,
-      ),
-    );
+    function register(scope) {
+      scope.slots.inject('settings.section.icon', () =>
+        scope.slots.register({ name: 'settings.section.icon', id: 'agent-connect-' + id }, ({ size }) => (
+          <Icon size={size} />
+        )),
+      );
+      scope.slots.inject('settings.section', () =>
+        scope.slots.register(
+          {
+            name: 'settings.section',
+            id: 'agent-connect-' + id,
+            label: () => label,
+            order: 35 + index,
+          },
+          Page,
+        ),
+      );
+    }
+    if (id === 'usage') featureScope(ctx, state, 'usage', register);
+    else register(ctx);
   }
   return refreshSidebar;
 }

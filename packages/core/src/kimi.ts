@@ -441,13 +441,20 @@ export class KimiClient {
     await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
+  async generateTitle(device: string, session: string) {
+    const api = await this.schema(device);
+    if (!api.paths?.['/api/v1/sessions/{session_id}/title/generate']?.post) return null;
+    const result = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/title/generate'),
+      { force: false, source: 'user_prompts' });
+    return typeof result?.title === 'string' ? result.title.trim() || null : null;
+  }
   async predictPrompt(device: string, session: string, turn: Turn, signal: AbortSignal) {
     if (!Number.isSafeInteger(turn.turn_number) || turn.turn_number < 0 || signal.aborted) return null;
     const api = await this.schema(device);
-    // KAP 2.10 documents the experimental action in kap.md but omits
+    // Kimi 2.8+ implements this experimental action but omits
     // it from OpenAPI. The server itself can decline by returning null.
     if (!api.paths?.['/api/v1/sessions/{session_id}:predict-prompt']?.post &&
-        !(api.info?.title === 'Kimi Code Server API' && /^2\.(1[0-9]|[2-9]\d)\./.test(api.info.version))) return null;
+        !(api.info?.title === 'Kimi Code Server API' && /^2\.(8|9|[1-9]\d+)\./.test(api.info.version))) return null;
     if (signal.aborted) return null;
     const path = this.path(device, '/api/v1/sessions/' + encodeURIComponent(session));
     const prediction_id = this.io.uuid();

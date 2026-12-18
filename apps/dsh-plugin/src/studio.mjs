@@ -1,3 +1,4 @@
+import { requireFeature } from './enhancements.mjs';
 import { nativeRewind } from './native-rewind.mjs';
 import { applyControls, sessionOperation } from './native-operations.mjs';
 import { sessionId, visibleUserText } from './history.mjs';
@@ -53,6 +54,10 @@ function messages(turns, history) {
 // must resolve in the currently paired view before any private action.
 export async function runTool(source, input) {
   const { action, sessionId: id } = input;
+  if (action === 'rewindPreview' || action === 'rollback') await requireFeature(source, 'rewind');
+  if (['dispatchGroup', 'agentTargets', 'tasks'].includes(action)) await requireFeature(source, 'dispatch');
+  if (action === 'handoff' || action === 'handoffPreview') await requireFeature(source, 'handoff');
+  if (['contextOverview', 'contextInsight', 'contextFleet'].includes(action)) await requireFeature(source, 'insights');
   const row = source.rows.get(id)?.row;
   const call = (p) => source.call('studio', p);
   if (action === 'archives') {

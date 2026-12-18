@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Use Codex, Kimi Code and other coding agents in DeepSeek Harness (DSH) on your Mac. Continue the same conversation from your phone with **Agent Connect**.
+Use Codex, Kimi Code and other coding agents in DeepSeek Harness (DSH) on your Mac. Continue the same conversation from your phone with **Agento**.
 
 [Download the latest plugin](https://github.com/slax-lab/agento/releases/latest) · [Android](https://www.pgyer.com/agentconnect) · [iPhone and pairing](apps/mobile/README.md)
 
@@ -18,9 +18,9 @@ On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel.
 dsh-agent-connect
 ```
 
-**Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
+**Updates** · Choose **Plugins → Refresh → Agento → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.87`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.93`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -28,7 +28,7 @@ dsh-agent-connect
 
 Right-click an offline device group or conversation and choose **Remove offline device** (移除离线设备). You can also remove it under **Settings → Agent connections → Remote agents**. Remote conversations and pairing are preserved. Expand **Removed devices** to restore visibility.
 
-Open **Settings → Agent Connect**. Select your agent under **Remote agents** to sign in, or enable a configured CLI under **Local Agents**. Start a conversation, choose an agent and select its project and model.
+Open **Settings → Agento Connections**. Select your agent under **Remote agents** to sign in, or enable a configured CLI under **Local Agents**. Start a conversation, choose an agent and select its project and model.
 
 Choose permissions at the lower left of the composer in a new or existing chat. Codex offers read-only, workspace write or full access as allowed by the project. Kimi Code and Claude Code show their own approval modes. Your choice applies from the next turn and stays with this device, project and conversation.
 
@@ -40,9 +40,15 @@ In a native DSH main conversation, hover over the first question of a turn and c
 
 In supported Codex and remote Kimi Code sessions, hover over your message and choose **Rewind from here** (从这里撤回), or open `/ac-rollback`. Confirming permanently removes that turn and all later turns from the same conversation. Workspace files stay unchanged.
 
-To continue on your phone, open **Phone App** in the plugin settings. Scan the one-time code with Agent Connect and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
+To continue on your phone, open **Phone App** in the plugin settings. Scan the one-time code with Agento and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
 
 [Using the plugin](apps/dsh-plugin/README.md) · [Phone pairing](apps/mobile/README.md) · [Developer guide](docs/README.md) · [License](LICENSE)
+
+## Agento enhancements
+
+Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
+
+Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
 
 ## Local ACP
 

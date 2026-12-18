@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -15,10 +16,10 @@ export function registerMenus(ctx, extend, state, dialog, change) {
   for (const target of ['session', 'sessionHeader']) {
     ctx.effect(() => menus.register({
       id: copy, target, order: target === 'session' ? 450 : 200,
-      observe: () => [ctx.sessions.list],
+      observe: () => [ctx.sessions.list, state],
       resolve: ({ sessionId }) => {
         const id = remote(sessionId);
-        if (!id) return [];
+        if (!id || !enabled(state.getSnapshot(), 'copyId')) return [];
         return [{
           id: 'copy', label: '复制远程会话 ID', icon: { key: 'workspace.copy' },
           run: async () => {
@@ -54,6 +55,7 @@ export function registerMenus(ctx, extend, state, dialog, change) {
     id: 'agent-connect.folders', target, order: 150,
     observe: () => [state],
     resolve: ({ sessionId }) => {
+      if (!enabled(state.getSnapshot(), 'folders')) return [];
       const current = folders().find(f => f.members.includes(sessionId));
       const children = folders().map(f => ({
         id: f.id, label: (f === current ? '✓ ' : '') + f.name, disabled: f === current,
@@ -68,6 +70,7 @@ export function registerMenus(ctx, extend, state, dialog, change) {
     id: 'agent-connect.folder', target: 'workspace', order: 30,
     observe: () => [state],
     resolve: ({ workspaceId }) => {
+      if (!enabled(state.getSnapshot(), 'folders')) return [];
       const folder = folders().find(f => folderPrefix + f.id === workspaceId);
       if (!folder) return [create()];
       const { id, pinned } = folder;

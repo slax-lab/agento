@@ -91,6 +91,9 @@ function foldTurn(turn, kimi) {
 export class SessionStats {
   cache = new WeakMap();
   records = [];
+  empty() {
+    return { sessionStats: empty(), tokenUsage: blank(), contextPressure: {} };
+  }
   read(history) {
     const c = history.conversation,
       kimi = history.row.provider === 'kimi';

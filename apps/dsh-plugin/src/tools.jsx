@@ -1,3 +1,4 @@
+import { enabled, featureScope } from './enhancements.mjs';
 import { registerActivity, StepMark } from './agent-activity.jsx';
 import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -944,10 +945,7 @@ const tabs = [
   ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],
 ];
-export function registerStudio(ctx, rewindState, lead) {
-  registerActivity(ctx, (sid, field, item) => openPane(ctx, sid, activityTabs[field], { item: field === 'plan' ? undefined : item }));
-  const imported = (session) => session.sessionId?.startsWith('agent-connect-');
-  const available = s => !!s.sessionId;
+function registerDispatch(ctx, lead) {
   const canMention = s => !!s.sessionId && lead(s.sessionId).enabled;
   let suggestions;
   const targets = async (session, signal) => {
@@ -990,6 +988,13 @@ export function registerStudio(ctx, rewindState, lead) {
       codec: { clipboardText: ref => ref, serialize: async ref => ref },
     }));
   });
+}
+
+export function registerStudio(ctx, rewindState, lead, state) {
+  featureScope(ctx, state, 'activity', scope => registerActivity(scope, (sid, field, item) => openPane(ctx, sid, activityTabs[field], { item: field === 'plan' ? undefined : item })));
+  featureScope(ctx, state, 'dispatch', scope => registerDispatch(scope, lead));
+  const imported = (session) => session.sessionId?.startsWith('agent-connect-');
+  const available = s => !!s.sessionId;
   const commands = [
     ['history', '我的提问', 'ac-history', { mine: true }],
     ['rollback', '撤回消息', 'ac-history', { mine: true }],
@@ -1008,15 +1013,21 @@ export function registerStudio(ctx, rewindState, lead) {
       ['native', '远端会话工具', 'native'],
     ].map(([name, label, field]) => [name, label, 'ac-controls', { field }]),
   ];
+  function optional(key, setup) {
+    if (key) featureScope(ctx, state, key, setup);
+    else setup(ctx);
+  }
+  const options = { 'ac-tasks': 'dispatch', 'ac-handoff': 'handoff', ...Object.fromEntries(Object.values(activityTabs).map(id => [id, 'activity'])) };
   for (const [name, label, kind, params] of commands) {
-    ctx.effect(() =>
-      ctx.commandUi.register({
+    const key = name === 'rollback' ? 'rewind' : name === 'history' ? 'history' : options[kind];
+    optional(key, scope => {
+      scope.effect(() => scope.commandUi.register({
         name: 'ac-' + name,
         label: () => label,
         available: name === 'tasks' ? available : name === 'rollback' ? s => rewindState(s.sessionId).getSnapshot() : imported,
         ui: { kind: 'action', run: (s) => openPane(ctx, s.sessionId, kind, params) },
-      }),
-    );
+      }));
+    });
   }
   ctx.effect(() =>
     ctx.commandUi.register({
@@ -1037,20 +1048,25 @@ export function registerStudio(ctx, rewindState, lead) {
   );
   ctx.effect(() => () => paneIntents.clear());
   for (const [kind, label] of tabs) {
-    const id = 'agent-connect.' + kind;
-    ctx.effect(() =>
-      ctx.sidebarRightTabs.register({ id, kind, multiple: false, priority: 'extension', title: () => label }),
-    );
-    ctx.slots.inject('sidebar.right.pane.tab', () =>
-      ctx.slots.register(
-        {
-          name: 'sidebar.right.pane.tab',
-          key: id,
-          inject: (sessionId) => ({ sessionId }),
-        },
-        ({ sessionId }) => <StudioPane key={sessionId} rewind={rewindState(sessionId)} {...{ sessionId, kind, ctx, lead }} />,
-      ),
-    );
+    optional(options[kind], scope => {
+      const id = 'agent-connect.' + kind;
+      scope.effect(() =>
+        scope.sidebarRightTabs.register({ id, kind, multiple: false, priority: 'extension', title: () => label }),
+      );
+      scope.slots.inject('sidebar.right.pane.tab', () =>
+        scope.slots.register(
+          {
+            name: 'sidebar.right.pane.tab',
+            key: id,
+            inject: (sessionId) => ({ sessionId }),
+          },
+          function Pane({ sessionId }) {
+            const rewind = React.useSyncExternalStore(state.subscribe, () => enabled(state.getSnapshot(), 'rewind'));
+            return <StudioPane key={sessionId} rewind={rewind && rewindState(sessionId)} {...{ sessionId, kind, ctx, lead }} />;
+          },
+        ),
+      );
+    });
   }
 }
 function Phone({ run }) {
@@ -1127,7 +1143,7 @@ function Phone({ run }) {
                   ? d.status || '正在连接…'
                   : devices.length
                     ? (needsPairing ? '请用新版 App 重新扫码，连接成功后可移除旧设备记录。' : '已配对的手机可以在这台 Mac 在线时继续对话。')
-                    : '用 Agent Connect 手机 App 扫码，通过中转服务连接这台 Mac。'}
+                    : '用 Agento 手机 App 扫码，通过中转服务连接这台 Mac。'}
           </p>
           {qr && (
             <div className="ac-caption">

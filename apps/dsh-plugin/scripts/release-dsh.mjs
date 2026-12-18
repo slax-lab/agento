@@ -152,7 +152,7 @@ async function release(mode) {
     let published = mode === '--publish' ? await npmPackage(name) : null;
     const publish = mode === '--publish' && needsPublish(published, target, integrity);
     if (!existing) {
-      run('gh', 'release', 'create', tag, '-R', repo, '--verify-tag', '--title', 'Agent Connect for DSH ' + version,
+      run('gh', 'release', 'create', tag, '-R', repo, '--verify-tag', '--title', 'Agento for DSH ' + version,
         '--notes-file', notes, archive, sums);
     }
     const assets = JSON.parse(read('gh', 'release', 'view', tag, '-R', repo, '--json', 'assets')).assets;

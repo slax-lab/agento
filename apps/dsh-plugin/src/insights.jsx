@@ -590,7 +590,7 @@ function Overview({ ctx, choose, filters, change }) {
     <>
       <Header
         title={insightTitle}
-        detail={'Agent Connect · ' + agents.length + ' 类 Agent · ' + deviceNames.size + ' 个连接'}
+        detail={'Agento · ' + agents.length + ' 类 Agent · ' + deviceNames.size + ' 个连接'}
         query={{
           ...q,
           load: () => {

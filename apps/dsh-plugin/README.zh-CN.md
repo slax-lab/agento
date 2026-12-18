@@ -1,4 +1,4 @@
-# Agent Connect for DeepSeek Harness
+# Agento for DeepSeek Harness
 
 [English](README.md) · **简体中文**
 
@@ -16,17 +16,17 @@
 dsh-agent-connect
 ```
 
-**后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agent Connect，点击「更新到新版本」即可。
+**后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agento，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.87`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.93`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
-进入「设置 → Agent 连接」，添加远程设备或启用配置好的本机 Codex、Kimi Code、Claude Code、OpenCode 等 CLI。启用前请检查各 Agent 的启动权限。完全访问允许 CLI 修改文件和运行命令，关闭后遵循 CLI 自身的权限配置。
+进入「设置 → Agento 连接」，添加远程设备或启用配置好的本机 Codex、Kimi Code、Claude Code、OpenCode 等 CLI。启用前请检查各 Agent 的启动权限。完全访问允许 CLI 修改文件和运行命令，关闭后遵循 CLI 自身的权限配置。
 
 ## 在项目里工作
 
-- 右键点击离线设备的分组或对话，选择「移除离线设备」，也可以在「设置 → Agent 连接 → 远程 Agent」中移除。此操作保留远端对话和配对。展开「已移除的设备」可恢复显示。
+- 右键点击离线设备的分组或对话，选择「移除离线设备」，也可以在「设置 → Agento 连接 → 远程 Agent」中移除。此操作保留远端对话和配对。展开「已移除的设备」可恢复显示。
 
 - 新建对话时先选 Agent。远程 Codex 和 Kimi Code 支持浏览目标设备的目录，或输入那台设备上的绝对路径。
 - 点击模型选择器或输入 `/model` 切换模型。Kimi 按提供方分组，本机 Kimi 需要 CLI 支持 `kimi provider list --json` 才能读取模型列表。
@@ -38,17 +38,23 @@ dsh-agent-connect
 - 在侧栏右键点击会话，选择「移到文件夹」即可新建或选择文件夹。右键点击文件夹可单独置顶、重命名或解散。切换分组方式后，文件夹仍会显示。文件夹菜单左侧的绿点表示有未读的完成消息，黄点表示待操作，红点表示有未读的执行错误。折叠时也可以同时显示三种提示。解散时会话回到原分组。
 - 在远程会话的侧栏菜单或标题菜单中选择「复制 Session ID」，即可复制 Codex 的线程 ID 或 Kimi Code 的原始会话 ID。
 - 在已完成的回复下分叉，可保留截至该轮的历史。侧栏菜单可复制完整对话。部分旧版 Kimi 服务和本机 ACP 会话仅支持任务结束后完整分叉。
-- 在 DSH 对话里输入 `@Agent` 自动匹配，或输入 `@Kimi Code` 指定 Agent。批准前请核对设备、项目和任务。主对话能调用 Agent Connect MCP 时才提供 Agent 候选，接收任务无需配置 MCP。
+- 在 DSH 对话里输入 `@Agent` 自动匹配，或输入 `@Kimi Code` 指定 Agent。批准前请核对设备、项目和任务。主对话能调用 Agento MCP 时才提供 Agent 候选，接收任务无需配置 MCP。
 - 使用 Codex 或兼容的本地客户端时，在新对话的第一条消息里点名即可注册工具。远程 Codex 需要服务端支持动态工具。没有注册工具的旧线程不能调度。
-- 需要用 Kimi Code Web 发起调度时，在「Agent 连接 → 权限」里验证并启用主机级 MCP。Kimi 主机需要能通过回环端口 47823 连接到这台 Mac 上的 MCP。验证失败时可直接用 DSH 发起调度。在同一设置页可移除服务。
+- 需要用 Kimi Code Web 发起调度时，在「Agento 连接 → 权限」里验证并启用主机级 MCP。Kimi 主机需要能通过回环端口 47823 连接到这台 Mac 上的 MCP。验证失败时可直接用 DSH 发起调度。在同一设置页可移除服务。
+
+## Agento 增强
+
+在「设置 → Agento 增强」中分别开关对话、文件与预览、侧边栏、工具与用量功能。关闭文件夹会保留已有分组和成员。设备管理与手机配对在「Agento 连接」。
+
+Codex 的标题跟随原生会话。通过 Kimi 托管账号登录后，可选择为从 DSH 新建的远程 Kimi Code 会话开启原生标题生成。实时对话完成后，若 Codex 或远程 Kimi Code 返回输入建议，空输入框上方会显示建议，点击填入后可以编辑。Agento 不会另调模型生成标题或建议。
 
 ## 配对手机
 
-打开「设置 → Agent 连接 → 手机 App」，使用配套 App 扫码。二维码包含密钥，五分钟后过期，请勿转发。两端都需要支持 `ac2`，旧设备升级后需重新扫码。使用期间请保持 Mac 在线，并从配对列表中移除遗失的手机。
+打开「设置 → Agento 连接 → 手机 App」，使用配套 App 扫码。二维码包含密钥，五分钟后过期，请勿转发。两端都需要支持 `ac2`，旧设备升级后需重新扫码。使用期间请保持 Mac 在线，并从配对列表中移除遗失的手机。
 
 ## 本机 ACP
 
-先在终端里配置好要使用的 CLI，再打开 **设置 → Agent 连接 → 本机 Agent**，启用对应工具。若没有自动识别，展开「显示未检测到的 Agent」并指定可执行文件路径。
+先在终端里配置好要使用的 CLI，再打开 **设置 → Agento 连接 → 本机 Agent**，启用对应工具。若没有自动识别，展开「显示未检测到的 Agent」并指定可执行文件路径。
 
 | Agent | 启动命令 |
 | --- | --- |

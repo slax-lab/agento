@@ -1,3 +1,4 @@
+import { featureScope } from './enhancements.mjs';
 import { extend, recoverModelSeat } from './service-extension.mjs';
 import { ReconnectDock } from './reconnect.jsx';
 import { reconnectReason } from './reconnect.mjs';
@@ -174,7 +175,8 @@ function registerImageNode(ctx) {
 }
 export function apply(ctx) {
   registerImageNode(ctx);
-  registerVisuals(ctx);
+  const state = store(null);
+  registerVisuals(ctx, state);
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
@@ -182,7 +184,7 @@ export function apply(ctx) {
     document.head.appendChild(style);
     return () => style.remove();
   });
-  registerInsights(ctx);
+  featureScope(ctx, state, 'insights', registerInsights);
   const bindings = new Map(),
     pending = new Map(),
     addPending = ctx.uiSession.registerPendingInteraction(() => 1);
@@ -435,7 +437,7 @@ export function apply(ctx) {
       !ctx.workspaces.list.getSnapshot().archivedSessionIds?.includes(id) && !ctx.get('remote.rewind')
       ? nativeRewind : noRewind;
   }
-  const refreshSidebar = registerDesktopSettings(ctx, store, extend, rewindState, id => {
+  const refreshSidebar = registerDesktopSettings(ctx, state, store, extend, rewindState, id => {
     if (owned(id)) {
       const entry = bindings.get(id);
       return { enabled: entry?.canLead === true && !entry.link.getSnapshot() };
@@ -545,17 +547,19 @@ export function apply(ctx) {
       if (byId[id] && ctx.sessions.binding(id) === entry.binding) void entry.refresh();
     }
   });
-  ctx.slots.inject('conversation.chat.user-actions', () =>
-    ctx.slots.register({
-      name: 'conversation.chat.user-actions',
-      id: 'agent-connect-rewind',
-      order: 20,
-      inject: sid => {
-        const binding = owned(sid) && ctx.sessions.binding(sid);
-        return { sid, ctx, enabled: binding ? attach(binding).rewind : rewindState(sid) };
-      },
-    }, RewindAction),
-  );
+  featureScope(ctx, state, 'rewind', scope => {
+    scope.slots.inject('conversation.chat.user-actions', () =>
+      scope.slots.register({
+        name: 'conversation.chat.user-actions',
+        id: 'agent-connect-rewind',
+        order: 20,
+        inject: sid => {
+          const binding = owned(sid) && ctx.sessions.binding(sid);
+          return { sid, ctx, enabled: binding ? attach(binding).rewind : rewindState(sid) };
+        },
+      }, RewindAction),
+    );
+  });
   ctx.slots.inject('conversation.chat.user.before', () =>
     ctx.slots.register(
       {
@@ -619,7 +623,7 @@ export function apply(ctx) {
       inject: id => {
         const list = ctx.sessions.list;
         const binding = owned(id) && ctx.sessions.binding(id);
-        return { id, blocks: ctx.conversation.blocks, composerFacade: binding ? ctx.conversation.input.for(binding.ctx) : undefined, chat: binding ? attach(binding) : undefined,
+        return { id, state, blocks: ctx.conversation.blocks, composerFacade: binding ? ctx.conversation.input.for(binding.ctx) : undefined, chat: binding ? attach(binding) : undefined,
           draft: !owned(id) && list.getSnapshot().byId[id]?.blank ? draftOf(id) : undefined };
       },
     }, ReconnectDock),

@@ -499,6 +499,7 @@ export class CodexClient {
   }
   private closeDevice(device: string) { const connection = this.connections.get(device); this.connections.delete(device); void connection?.then(stream => { stream.close(); this.liveStreams.delete(stream); }).catch(() => {}); }
   onRemoteTool?: (device: string, thread: string, args: unknown) => Promise<unknown>;
+  onTitle?: (device: string, thread: string, title: string) => void;
   onReading?: (device: string, frame: Frame) => void;
   onUsage?: (device: string, frame: Frame) => void;
   private observeUsage(device: string, stream: AppStream) {
@@ -516,6 +517,9 @@ export class CodexClient {
         void this.onRemoteTool(device, p.threadId, p.arguments)
           .then(result => reply(true, JSON.stringify(result)), error => reply(false, String(error))).catch(() => {});
       }
+      if (generation === this.connectionGeneration && message.method === 'thread/name/updated' &&
+          typeof p?.threadId === 'string' && typeof p.threadName === 'string' && p.threadName.trim())
+        this.onTitle?.(device, p.threadId, p.threadName.trim());
       if (generation === this.connectionGeneration && message.method === 'thread/readState/changed' && p?.threadId && p.readState) {
         this.readStates.set(device + ':' + p.threadId, p.readState);
         this.onReading?.(device, { type: 'read_state', session_id: p.threadId, unread: p.readState.firstUnread != null });

@@ -369,7 +369,7 @@ async function studio(p: any): Promise<any> {
 
 // Older pages live in the DSH projection, outside the pool's live window.
 // Retain only the attachment identities from those pages for this watch.
-const watches = new Map<string, { close(): void; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
+const watches = new Map<string, { close(): void; suggestions: boolean; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
 const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
 async function dispatch(method: string, params: any) {
   if (method === 'studio') return studio(params);
@@ -430,6 +430,21 @@ async function dispatch(method: string, params: any) {
     if (!localAgentIDs.includes(params.id) || typeof params.enabled !== 'boolean')
       throw new Error('无效的本机 Agent');
     return command('saveSettings', { localAgent: { id: params.id, enabled: params.enabled } });
+  }
+  if (method === 'kimiTitle') {
+    const row = hub.session(params.key), device = hub.device(row.deviceId);
+    if (row.provider !== 'kimi' || device.access !== 'ready' || device.status !== 'online') return null;
+    const title = await (clients.kimi as KimiClient).generateTitle(device.remoteId, row.remoteId);
+    // Prefer a rename or a session notification that raced this request.
+    if (title && hub.findSession(row.id)?.title === row.title) hub.setTitle(row.id, title);
+    return null;
+  }
+  if (method === 'predictions') {
+    for (const watch of watches.values()) {
+      watch.suggestions = params.enabled;
+      if (!params.enabled) watch.prediction.clear();
+    }
+    return null;
   }
   if (method === 'unwatch') {
     watches.get(params.key)?.close();
@@ -511,7 +526,9 @@ async function dispatch(method: string, params: any) {
   }
   watches.get(key)?.close();
   const sync = new ChatSync();
-  const prediction = new PromptPrediction();
+  // Kimi won't predict while the just-finished main loop is settling.
+  // Codex must request immediately on the existing writer before it detaches.
+  const prediction = new PromptPrediction(row.provider === 'kimi' ? 400 : 0);
   let closed = false,
     timer: ReturnType<typeof setTimeout> | undefined,
     stop: (() => void) | undefined;
@@ -524,7 +541,8 @@ async function dispatch(method: string, params: any) {
     clearTimeout(timer);
     stop?.();
   };
-  watches.set(key, { close, prediction, olderMedia: new Map() });
+  const watch = { close, prediction, suggestions: params.prediction !== false, olderMedia: new Map() };
+  watches.set(key, watch);
   let lastFeatures = '',
     lastStatus = '',
     lastReceived = false,
@@ -580,7 +598,7 @@ async function dispatch(method: string, params: any) {
       pool.hydrate(key, { conversation: { ...cached.conversation, permission: entry.conversation.permission }, capabilities: entry.capabilities });
     function readPool(frame?: Frame) {
       const entry = pool.get(key);
-      prediction.observe(entry, frame, schedule);
+      if (watch.suggestions) prediction.observe(entry, frame, schedule);
       status = entry?.status || '会话已断开';
       if (entry?.loaded || entry?.conversation.turns.length || entry?.conversation.error) {
         conversation = entry.conversation;
@@ -604,6 +622,9 @@ async function dispatch(method: string, params: any) {
 }
 
 const commands = new Set([
+  'dispatchSetting',
+  'kimiTitle',
+  'predictions',
   'phoneGroups',
   'boot',
   'index',

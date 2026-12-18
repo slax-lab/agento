@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
 import { installSessionEndpoints } from './session-endpoints.mjs';
@@ -435,6 +436,7 @@ export class SessionSource {
     const title = firstPrompt(conversation);
     if (!title) return;
     this.titles.set(id, title);
+    this.publishProjection(id, [{ key: 'title', val: title }]);
     const { projections } = entry.summary;
     entry.summary = { ...entry.summary, projections: { ...projections, values: { ...projections.values, title } } };
     this.ctx.emit('api-session/added', entry.summary);
@@ -443,7 +445,7 @@ export class SessionSource {
     return sessionId(key).slice(prefix.length, prefix.length + 12);
   }
   async start() {
-    if (this.access && !this.ready) await this.access.ready;
+    if (this.access && !this.ready) await Promise.all([this.access.ready, this.preferences?.ready.catch(() => {})]);
     if (this.disposed) return Promise.reject(Error('插件已卸载'));
     if (this.ready) return this.ready;
     clearTimeout(this.retry);
@@ -549,7 +551,7 @@ export class SessionSource {
     );
     this.runtime = runtime;
     this.ready = runtime
-      .call('boot', { dshPlugin: true })
+      .call('boot', { dshPlugin: true, ...(!enabled(this.preferences?.state, 'dispatch') && { dispatchEnabled: false }) })
       .then(() => runtime.call('index'))
       .then((snapshot) => {
         if (this.runtime === runtime && !restarted) this.updateIndex(snapshot);
@@ -769,7 +771,8 @@ export class SessionSource {
   }
   watchThread(thread) {
     thread.watchFailed = false;
-    const watch = this.call('watch', { key: thread.history.row.id });
+    const watch = this.call('watch', { key: thread.history.row.id,
+      ...(!enabled(this.preferences?.state, 'prediction') && { prediction: false }) });
     thread.watch = watch;
     void watch.catch(() => { if (thread.watch === watch) thread.watchFailed = true; });
   }

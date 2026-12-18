@@ -127,3 +127,14 @@ test('Codex reconnect applies only offline marks for the same device and the sam
   assert.equal((await client.sessions('one')).items[0].unread,true);
   assert.equal(writes.length,1);
 });
+
+test('Codex title notices use the device stream without opening the named thread', () => {
+  const client = new CodexClient({} as any);
+  const titles: string[][] = [];
+  client.onTitle = (...values) => titles.push(values);
+  let notify: any;
+  (client as any).observeUsage('mac', { subscribe(fn: any) { notify = fn; }, subscribeClose() {} });
+  for (const threadName of [undefined, ' ', ' 服务器生成的标题 '])
+    notify({ method: 'thread/name/updated', params: { threadId: 'remote', threadName } });
+  assert.deepEqual(titles, [['mac', 'remote', '服务器生成的标题']]);
+});

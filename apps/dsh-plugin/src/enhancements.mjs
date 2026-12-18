@@ -1,0 +1,76 @@
+// Keep optional presentation independent of transport, approvals and session identity.
+export const sections = [
+  ['对话', [
+    ['autoTitle', 'Kimi Code 自动生成标题', '从 DSH 新建远程对话时，请 Kimi Code 使用原生标题服务。需要 Kimi 托管登录。Codex 与 DSH 的原生标题始终同步。'],
+    ['rewind', '撤回消息', '在支持的对话中从指定提问重新开始，包括 DSH 本地对话。'],
+    ['prediction', '输入建议', '对话结束后，在空输入框上方显示 Codex 或远程 Kimi Code 返回的建议。需要主机支持并开启预测，部分轮次没有建议。'],
+    ['stats', '对话用量与速度', '显示 Codex 和 Kimi Code 返回的用量、上下文和生成速度。'],
+    ['timeline', '计划时间线', '把 Agent 的计划同步到 DSH 时间线。'],
+    ['activity', '执行进度与后台任务', '在输入框和会话面板显示进度、子 Agent 与后台任务。'],
+    ['history', '提问记录与引用', '从侧栏查找并引用之前的消息。'],
+  ]],
+  ['文件与预览', [
+    ['download', '远程文件下载', '在文件菜单、预览和附件旁提供下载或另存为。'],
+    ['preview', 'HTML 预览', '在对话中直接查看 Agent 生成的交互页面。'],
+  ]],
+  ['侧边栏', [
+    ['folders', '会话文件夹', '跨分组整理、置顶并同步到手机。关闭后保留文件夹和成员。'],
+    ['grouping', '按 Agent 或设备分组', '在 DSH 的视图菜单中增加两种分组方式。'],
+    ['icons', 'Agent 图标', '在分组标题或会话名称前显示来源图标。'],
+    ['origin', '悬浮显示来源', '鼠标停在会话上时显示设备和 Agent。'],
+    ['copyId', '复制远程会话 ID', '复制时使用 Agent 原始 ID。关闭后使用 DSH 的 ID。'],
+  ]],
+  ['工具与用量', [
+    ['dispatch', '远程 Agent 调度', '通过 @Agent 或任务面板派发任务。关闭后不再派发，已启动的任务继续运行。'],
+    ['handoff', 'Agent 接手', '允许将对话交给其他 Agent 继续。'],
+    ['insights', '上下文洞察', '显示全局和单个对话的上下文分析入口。'],
+    ['balance', '账户余额', '在头像菜单中显示各账号的剩余额度。'],
+    ['usage', 'Token 用量页面', '在设置里显示用量统计，不影响已有记录。'],
+  ]],
+];
+const defaults = Object.fromEntries(sections.flatMap(([, rows]) => rows.map(([id]) => [id, id !== 'autoTitle'])));
+export function savedFeatures(features) {
+  return Object.fromEntries(Object.entries(features || {}).filter(([key, value]) =>
+    Object.hasOwn(defaults, key) && typeof value === 'boolean' && value !== defaults[key]));
+}
+export function enabled(state, key) {
+  return Object.hasOwn(defaults, key) && (state?.features?.[key] ?? defaults[key]) === true;
+}
+export function configure(state, key, value) {
+  if (!Object.hasOwn(defaults, key) || typeof value !== 'boolean') throw Error('无效的功能设置');
+  if (enabled(state, key) === value) return state;
+  const { features, ...rest } = state;
+  const next = savedFeatures({ ...features, [key]: value });
+  return Object.keys(next).length ? { ...rest, features: next } : rest;
+}
+export function visibleView(state) {
+  const hideGroups = !enabled(state, 'grouping') && ['agents', 'devices'].includes(state.mode);
+  if (!hideGroups && enabled(state, 'folders')) return state;
+  const view = { ...state };
+  if (hideGroups) view.mode = 'projects';
+  if (!enabled(state, 'folders')) delete view.folders;
+  return view;
+}
+export async function requireFeature(source, key) {
+  await source.preferences?.ready;
+  if (!enabled(source.preferences?.state, key)) throw Error('该功能已在「Agento 增强」中关闭');
+}
+
+// Dispose the whole group of Cordis contributions together. This removes
+// commands and tab registrations as well as any subscriptions they own.
+export function featureScope(ctx, state, key, install) {
+  ctx.effect(() => {
+    let active;
+    const sync = () => {
+      const view = state.getSnapshot();
+      if (!view) return;
+      if (enabled(view, key)) active ??= ctx.inject([], install);
+      else if (active) {
+        active.dispose();
+        active = undefined;
+      }
+    };
+    sync();
+    return state.subscribe(sync);
+  });
+}

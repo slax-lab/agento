@@ -47,7 +47,7 @@ test('Kimi uses numeric KAP turn number, supports cancellation and skips unsuppo
     load: async () => ({ accessToken: 'test', expiresAt: Date.now() + 3600000 }),
     request: async (url: string, options: any) => {
       if (url.endsWith('openapi.json')) return { status: 200, text: JSON.stringify({
-        info: { title: 'Kimi Code Server API', version: url.includes('/old/') ? '2.8.0' : '2.10.1' },
+        info: { title: 'Kimi Code Server API', version: url.includes('/old/') ? '2.7.0' : url.includes('/legacy/') ? '2.8.1' : '2.10.1' },
       }) };
       calls.push([new URL(url).pathname, JSON.parse(options.body)]);
       if (url.endsWith(':cancel-prompt-prediction')) return { status: 200, text: '{}' };
@@ -63,12 +63,12 @@ test('Kimi uses numeric KAP turn number, supports cancellation and skips unsuppo
   finish('继续测试');
   assert.equal(await first, '继续测试');
   assert.deepEqual(calls, [['/devices/mac/api/v1/sessions/a%2Fb:predict-prompt', { prediction_id: 'p1', expected_turn_id: 0 }]]);
-  const next = call('mac');
+  const next = call('legacy');
   await tick();
   controller.abort();
   finish('late');
   assert.equal(await next, null);
-  assert.deepEqual(calls[2], ['/devices/mac/api/v1/sessions/a%2Fb:cancel-prompt-prediction', { prediction_id: 'p1', reason: 'session' }]);
+  assert.deepEqual(calls[2], ['/devices/legacy/api/v1/sessions/a%2Fb:cancel-prompt-prediction', { prediction_id: 'p1', reason: 'session' }]);
 });
 
 test('only live main completions produce suggestions and a new turn invalidates delayed results', async () => {
@@ -103,4 +103,57 @@ test('only live main completions produce suggestions and a new turn invalidates 
   await tick();
   assert.equal(updates, 1);
   assert.equal(predictor.value, undefined);
+});
+
+test('a running Codex turn settling via a live delta requests once, history alone never requests', async () => {
+  const predictor = new PromptPrediction();
+  let count = 0;
+  const entry: any = { loaded:true, status:'已连接', capabilities:{}, conversation:{ interactions:[], turns:[turn] },
+    client: { async predictPrompt() { count++; return '继续'; } } };
+  const delta = { type:'turns', history_replay:false, turns:[turn] };
+  const observe = (frame: any) => predictor.observe(entry, frame, () => {});
+  observe(delta);
+  assert.equal(count,0);
+  entry.conversation.turns = [{ ...turn, status:'running' }];
+  observe({ type:'turn.started', turn:entry.conversation.turns[0] });
+  entry.conversation.turns = [turn];
+  observe(delta);
+  observe({ type:'turn.ended', turn });
+  await tick();
+  assert.equal(count,1);
+  assert.equal(predictor.value?.text,'继续');
+});
+
+test('Kimi waits for idle and cancels a settling request if the watch closes', async () => {
+  const predictor = new PromptPrediction(10);
+  let count = 0;
+  const entry: any = { loaded:true, status:'已连接', capabilities:{}, conversation:{ interactions:[], turns:[turn] },
+    client:{ async predictPrompt() { count++; return null; } } };
+  predictor.observe(entry,{ type:'turn.ended', turn },() => {});
+  predictor.clear();
+  const second = { ...turn, turn_id:'second' };
+  entry.conversation.turns = [second];
+  predictor.observe(entry,{ type:'turn.ended', turn:second },() => {});
+  assert.equal(count,0);
+  await new Promise(resolve => setTimeout(resolve,30));
+  assert.equal(count,1);
+  assert.equal(predictor.value,undefined);
+});
+
+test('Kimi titles use only the advertised session action, without a prompt or forced rename', async () => {
+  const calls: any[] = [];
+  const client = new KimiClient({
+    load: async () => ({ accessToken:'test', expiresAt: Date.now()+3600000 }),
+    request: async (url:string, options:any) => {
+      if (url.endsWith('openapi.json')) return { status:200, text:JSON.stringify({
+        paths: url.includes('/old/') ? {} : { '/api/v1/sessions/{session_id}/title/generate': { post:{} } },
+      }) };
+      calls.push([new URL(url).pathname, JSON.parse(options.body)]);
+      return { status:200, text:JSON.stringify({ code:0, data:{ title:' 云端标题 ' } }) };
+    },
+  } as unknown as Runtime);
+  await client.restore();
+  assert.equal(await client.generateTitle('old','s'), null);
+  assert.equal(await client.generateTitle('mac','a/b'),'云端标题');
+  assert.deepEqual(calls,[['/devices/mac/api/v1/sessions/a%2Fb/title/generate',{ force:false, source:'user_prompts' }]]);
 });

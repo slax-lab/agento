@@ -1,3 +1,4 @@
+import { configure, enabled, savedFeatures } from './enhancements.mjs';
 import { updateFolders } from './folders.mjs';
 
 export const views = [
@@ -48,6 +49,8 @@ export class SidebarPreferences {
         this.unit = unit;
         const { global } = await unit.loadAll();
         if (supported(global?.mode)) this.state = { mode: global.mode };
+        const features = savedFeatures(global?.features);
+        if (Object.keys(features).length) this.state.features = features;
         if (Array.isArray(global?.folders) && global.folders.length) this.state.folders = global.folders;
       });
   }
@@ -55,10 +58,14 @@ export class SidebarPreferences {
     if (!supported(mode)) throw Error('未知侧栏视图');
     return this.change(state => mode === state.mode ? state : { ...state, mode });
   }
+  feature(key, value) {
+    return this.change(state => configure(state, key, value));
+  }
   edit(input, createId) {
-    return this.change(({ mode, folders = [] }) => {
+    return this.change(({ folders = [], ...state }) => {
+      if (!enabled(state, 'folders')) throw Error('会话文件夹已关闭');
       const next = updateFolders(folders, input, createId);
-      return next.length ? { mode, folders: next } : { mode };
+      return next.length ? { ...state, folders: next } : state;
     });
   }
   change(transform) {

@@ -1,4 +1,4 @@
-# Agent Connect for DeepSeek Harness
+# Agento for DeepSeek Harness
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -16,13 +16,13 @@ On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel.
 dsh-agent-connect
 ```
 
-**Updates** · Choose **Plugins → Refresh → Agent Connect → Update** when a new version appears. Installing by name keeps this option available.
+**Updates** · Choose **Plugins → Refresh → Agento → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.87`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.93`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
-Open Agent Connect settings. Add a remote device or enable a configured local CLI such as Codex, Kimi Code, Claude Code or OpenCode. Check the launch permissions for each local agent before enabling it. Full access allows the CLI to change files and run commands. Turn it off to follow the CLI's own policy.
+Open Agento Connections settings. Add a remote device or enable a configured local CLI such as Codex, Kimi Code, Claude Code or OpenCode. Check the launch permissions for each local agent before enabling it. Full access allows the CLI to change files and run commands. Turn it off to follow the CLI's own policy.
 
 ## Work in a project
 
@@ -38,13 +38,19 @@ Open Agent Connect settings. Add a remote device or enable a configured local CL
 - Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dots to the left of the folder menu show unread completions (green), requests for your input (yellow) and unread failures (red), even when collapsed. Dissolving one returns its conversations to their original groups.
 - Use **Copy Session ID** in the sidebar or conversation header to copy the original Codex thread ID or Kimi Code session ID for a remote conversation.
 - Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and local ACP sessions support only whole-conversation forks after a task ends.
-- In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agent Connect MCP. Receiving tasks requires no MCP setup.
+- In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agento MCP. Receiving tasks requires no MCP setup.
 - For Codex and compatible local clients, mention an agent in the first message to register the tool. Remote Codex needs server support for dynamic tools. Existing threads without a tool binding cannot dispatch.
 - To lead from Kimi Code Web, use **Agent connections → Permissions** to verify and enable the host-wide MCP. The Kimi host must reach this Mac’s MCP on loopback port 47823. If verification fails, use DSH as the lead. Use the same settings to remove the service.
 
+## Agento enhancements
+
+Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
+
+Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
+
 ## Pair a phone
 
-Open the phone section of Agent Connect settings and scan the code in the companion app. The QR code includes a secret and expires after five minutes. Both endpoints must support `ac2`. Pair older devices again after upgrading. Keep the Mac online and remove lost devices from the pairing list.
+Open the phone section of Agento Connections settings and scan the code in the companion app. The QR code includes a secret and expires after five minutes. Both endpoints must support `ac2`. Pair older devices again after upgrading. Keep the Mac online and remove lost devices from the pairing list.
 
 ## Local ACP
 

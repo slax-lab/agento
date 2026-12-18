@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import { createHash } from 'node:crypto';
 import { guidance, mentionNames } from './mentions.mjs';
 import { draftTargets } from './draft-routing.mjs';
@@ -49,7 +50,7 @@ export function nativeMentionTool(source, agent, state) {
       const current = state.current;
       const check = () => {
         exec.signal.throwIfAborted();
-        if (source.disposed || exec.agent?.session?.id !== sid || !current || state.current !== current)
+        if (!enabled(source.preferences?.state, 'dispatch') || source.disposed || exec.agent?.session?.id !== sid || !current || state.current !== current)
           throw Error('当前消息没有授权远程 Agent 协作');
       };
       check();
@@ -108,7 +109,7 @@ export function installMentions(ctx, source) {
     if (!state) return;
     const { principal, rpcId } = event.data.source;
     const names = namesIn(event.data.content);
-    state.current = !principal && names.length ? { names, rpcId, keys: [] } : undefined;
+    state.current = enabled(source.preferences?.state, 'dispatch') && !principal && names.length ? { names, rpcId, keys: [] } : undefined;
   }, { global: true });
   ctx.on('dispose', () => {
     for (const state of active.values()) {
@@ -118,9 +119,9 @@ export function installMentions(ctx, source) {
     active.clear();
   });
   return async (original, request, ...args) => {
-    if (request.sessionId?.startsWith('agent-connect-') || !namesIn(request.content).length) return original(request, ...args);
+    if (!enabled(source.preferences?.state, 'dispatch') || request.sessionId?.startsWith('agent-connect-') || !namesIn(request.content).length) return original(request, ...args);
     const sid = request.sessionId;
-    if (!await source.call('studio', { action: 'canLead' })) throw Error('Agent Connect MCP 暂不可用');
+    if (!await source.call('studio', { action: 'canLead' })) throw Error('Agento MCP 暂不可用');
     pending.set(sid, request.requestId);
     try {
       const agent = ctx.agents.get(sid);

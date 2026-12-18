@@ -1,3 +1,4 @@
+import { enabled, featureScope } from './enhancements.mjs';
 import { FolderDialog, registerMenus } from './folder-menu.jsx';
 import { flatGroup, folderPrefix } from './folders.mjs';
 import { acpAgentIDs } from '@agento/core/local-launch';
@@ -111,14 +112,16 @@ function ForkNotice({ store }) {
 }
 
 // DSH owns the list, focus, ordering, status and row actions.
-export function registerSidebar(ctx, extend, rpc, storeFactory) {
+export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
   const visible = storeFactory(new Set());
   const rowHooks = () => ({ hooks: { showRowMarks: visible } });
   const hover = 'sidebar.session.row.hover';
-  ctx.slots.inject(hover, () => ctx.slots.register({
-    name: hover, id: 'agent-connect.origin', order: 5,
-  }, SessionOrigin));
+  featureScope(ctx, state, 'origin', scope => {
+    scope.slots.inject(hover, () => scope.slots.register({
+      name: hover, id: 'agent-connect.origin', order: 5,
+    }, SessionOrigin));
+  });
   const trailing = 'sidebar.session.row.trailing';
   ctx.slots.inject(trailing, () => ctx.slots.register({
     name: trailing, id: 'agent-connect.offline', order: 20, inject: rowHooks,
@@ -154,9 +157,15 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     yield ctx.on('connection/reset', refreshArchives);
     if (view) yield view.subscribe(update);
     yield list.subscribe(update);
-    yield ctx.slots.register({
+
+  });
+  featureScope(ctx, state, 'icons', scope => {
+    scope.slots.inject(name, () => scope.slots.register({
       name, id: 'agent-connect.mark', order: 20, inject: rowHooks,
-    }, AgentMark);
+    }, AgentMark));
+    scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay', id: 'agent-connect.group-marks',
+    }, GroupMarks));
   });
   const removal = storeFactory(null);
   for (const target of ['session', 'workspace']) ctx.effect(() => ctx.contextMenus.register({
@@ -187,7 +196,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
       const provider = rowOrigin(ctx.sessions.list.getSnapshot(), request.sessionId)?.provider;
       return original(acpAgentIDs.includes(provider) ? { ...request, increaseTitle: false } : request);
     }, child => ctx.uiWorkspace.openSession(child), publish));
-  const state = storeFactory(null);
+
   let revision = 0;
   let pending = Promise.resolve();
   async function select(mode, activate = true, signal, edit) {
@@ -227,6 +236,8 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
   });
+  state.save = change;
+  state.refresh = refresh;
   registerMenus(ctx, extend, state, dialog, change);
   refresh();
 
@@ -235,7 +246,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   }, props => <>
     <ForkNotice store={notice} />
     <RemovalDialog store={removal} />
-    <GroupMarks {...props} />
+
     <FolderIndicators {...props} />
     <FolderDialog store={dialog} change={change} />
     <SidebarMenu state={state} select={selectFromMenu} create={() => dialog.set({ action: 'create' })} />
@@ -245,7 +256,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     target: 'workspace',
     order: 40,
     observe: () => [state],
-    resolve: () => [{
+    resolve: () => !enabled(state.getSnapshot(), 'grouping') ? [] : [{
       id: 'view',
       label: '会话分区',
       children: views.map(({ mode, label }) => ({

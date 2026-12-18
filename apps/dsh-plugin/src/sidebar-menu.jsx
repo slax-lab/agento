@@ -1,3 +1,4 @@
+import { enabled } from './enhancements.mjs';
 import React, { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -111,7 +112,7 @@ export function SidebarMenu({ state, select, create }) {
   const pins = view?.folders?.filter(f => f.pinned).map(f =>
     '[data-row-key="workspace:' + CSS.escape(folderPrefix + f.id) + '"]{--ac-folder-seat:"";--ac-folder-pin:var(--dsw-alias-label-caption)}').join('');
   const choices = menu && <>
-    {views.filter(v => v.mode !== 'projects').map(({ mode, label }) => (
+    {enabled(view, 'grouping') && views.filter(v => v.mode !== 'projects').map(({ mode, label }) => (
       <MenuItemButton
         key={mode}
         icon={mode === 'agents' ? <IconAgentPresetOutlineRegular /> : <IconGlobeOutlineRegular />}
@@ -122,10 +123,10 @@ export function SidebarMenu({ state, select, create }) {
         {label}
       </MenuItemButton>
     ))}
-    <MenuItemButton icon={<IconFolderCloseRegular />} onSelect={() => {
+    {enabled(view, 'folders') && <MenuItemButton icon={<IconFolderCloseRegular />} onSelect={() => {
       menu.popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       create();
-    }}>新建文件夹</MenuItemButton>
+    }}>新建文件夹</MenuItemButton>}
   </>;
   return <>
     {pins && <style>{pins}</style>}

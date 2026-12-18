@@ -1,3 +1,4 @@
+import { visibleView, requireFeature } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
 import { codexDeviceOwner } from '@agento/core/codex-device';
 import { localAgentIDs } from '@agento/core/local-launch';
@@ -43,19 +44,30 @@ export function registerPreferences(ctx, source) {
                   : await dispatchDraft(ctx, source, input);
             } else if (route === 'sidebarView') {
               await source.preferences.ready;
-              if (input.action !== undefined) {
+              if (input.action === 'feature') {
+                await source.preferences.feature(input.key, input.enabled);
+                if (['folders', 'grouping'].includes(input.key)) source.invalidateGroups();
+                if (['stats', 'timeline'].includes(input.key)) {
+                  for (const thread of source.threads.values())
+                    thread.mirror?.update(thread, { optionsChanged: true, paged: true });
+                }
+                if (input.key === 'dispatch') await source.runtime?.call('dispatchSetting', { enabled: input.enabled });
+                if (input.key === 'prediction') await source.runtime?.call('predictions', { enabled: input.enabled });
+              } else if (input.action !== undefined) {
                 const id = input.sessionId;
                 if (id !== undefined && !source.localIds.has(id) && !source.rows.has(id) && !source.archives.rows.has(id))
                   throw Error('会话已不可用');
                 await source.preferences.edit(input, randomUUID);
                 source.invalidateGroups();
               } else if (input.mode !== undefined) {
+                if (['agents', 'devices'].includes(input.mode)) await requireFeature(source, 'grouping');
                 await source.preferences.select(input.mode);
                 source.invalidateGroups();
               }
-              value = source.preferences.state;
+              value = visibleView(source.preferences.state);
             } else {
               await source.start();
+              if (route === 'quota') await requireFeature(source, 'balance');
               if (route === 'connections') {
                 const { action, provider, code, accountId } = input;
                 if (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 64))

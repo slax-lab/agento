@@ -29,7 +29,7 @@ export function RemoveDevice({ device, close, refresh }) {
       onClick={e => { e.stopPropagation(); if (!busy && e.target === ref.current) close(); }}>
       <div>
         <strong>移除 {remoteName(device.provider)} 设备「{device.name}」？</strong>
-        <p>这台设备的对话将从列表中移除。远端记录和配对会保留，可在「Agent 连接」中恢复，重新同步后显示对话。</p>
+        <p>这台设备的对话将从列表中移除。远端记录和配对会保留，可在「Agento 连接」中恢复，重新同步后显示对话。</p>
         {error && <p className="ac-alert" role="alert">{error}</p>}
         <footer>
           <button type="button" disabled={busy} onClick={close}>取消</button>

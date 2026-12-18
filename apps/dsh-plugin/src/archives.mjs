@@ -103,7 +103,7 @@ export class RemoteArchives {
         sessionId: id, cwd: row.cwd || '/', updatedAt: Date.parse(row.userMessageAt || row.updatedAt) || 0,
         blank: false, running: false, agentAvailable: false,
         projections: { kind: 'cached', asOfSeq: -1, values: {
-          title: row.title, agentConnectOrigin: originOf(row, device), agentConnectRevision: 0,
+          title: source.naming?.resolve(id, row.title) || row.title, agentConnectOrigin: originOf(row, device), agentConnectRevision: 0,
         } },
       };
       this.rows.set(id, { row, summary });

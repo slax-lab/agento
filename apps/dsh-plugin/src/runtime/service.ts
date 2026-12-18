@@ -61,7 +61,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
     const rpc = await processRPC('codex-local', undefined, ['-c', 'thread_unload_delay_secs=0']);
-    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: pluginVersion }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.platformOs = init?.platformOs; rpc.notify('initialized'); return rpc; }
+    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agento', version: pluginVersion }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.platformOs = init?.platformOs; rpc.notify('initialized'); return rpc; }
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
@@ -82,6 +82,10 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
+  (clients[provider] as CodexClient).onTitle = (device, thread, title) => {
+    const key = JSON.stringify([provider, device, thread]);
+    if (hub.findSession(key)) hub.setTitle(key, title);
+  };
   (clients[provider] as CodexClient).onReading = (device, frame) => {
     const key = JSON.stringify([provider, device, frame.session_id]);
     hub.observeReading(key, frame);
@@ -94,6 +98,7 @@ for (const provider of ['codex', 'codex-local'] as const) {
   };
 }
 let preferences: any = {};
+let dispatchEnabled = true;
 let cacheTimer: ReturnType<typeof setTimeout> | undefined, pendingSummary: HubSnapshot | undefined, summarySavedAt = 0, refreshTimer: ReturnType<typeof setInterval>;
 // Inside DSH the host opens conversations on demand. Warming would resume Codex
 // threads nobody opened, and Codex then reports them as just updated.
@@ -193,7 +198,7 @@ function notifyPhones(snapshot: HubSnapshot) {
       // Fixed destination. No message content, user names, session IDs or paths.
       void fetch('https://exp.host/--/api/v2/push/send', {
         method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ to, title: 'Agent Connect', body, sound: 'default', ttl: 300 }),
+        body: JSON.stringify({ to, title: 'Agento', body, sound: 'default', ttl: 300 }),
         signal: AbortSignal.timeout(12000),
       }).then(r => r.json()).catch(() => {});
     }
@@ -542,6 +547,7 @@ async function kimiSetup(deviceId: string, op: 'install' | 'remove' | 'test') {
 }
 
 export async function canLead(key?: string, deviceId?: string) {
+  if (!dispatchEnabled) return false;
   const row = key ? hub.findSession(key) : undefined;
   if (key) {
     const entry = pool.get(key);
@@ -565,8 +571,8 @@ export async function canLead(key?: string, deviceId?: string) {
 async function prepareLead(key: string, text: string, message: string) {
   remoteTools.end(key);
   kimiCalls.end(key);
-  if (!mentionNames(text).length) return;
-  if (!await canLead(key)) throw Error('此对话未连接 Agent Connect MCP，不能使用 @Agent。请改用支持调度的对话');
+  if (!dispatchEnabled || !mentionNames(text).length) return;
+  if (!await canLead(key)) throw Error('此对话未连接 Agento MCP，不能使用 @Agent。请改用支持调度的对话');
   const row = hub.session(key);
   if (row.provider === 'kimi') kimiCalls.begin(key, row.deviceId, message);
   remoteTools.begin(key, text);
@@ -789,10 +795,21 @@ async function command(method: string, p: any) {
       await platformCall('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } });
       return { device: d.name, connected: entry.status === '已连接', turns: entry.conversation.turns.length, running: entry.conversation.turns.some(t => t.status === 'running'), background: background.snapshot(), diagnostics: connectionDiagnostics };
     }
+    case 'dispatchSetting':
+      dispatchEnabled = p.enabled === true;
+      if (!dispatchEnabled) {
+        for (const row of hub.snapshot().sessions) {
+          remoteTools.end(row.id);
+          kimiCalls.end(row.id);
+        }
+      }
+      return null;
     case 'boot':
+      dispatchEnabled = p.dispatchEnabled !== false;
       summariesReady = false;
       if (!(activeCodex instanceof CodexAccounts)) {
         activeCodex = new CodexAccounts(codexIO, base);
+        activeCodex.onTitle = remote.codex.onTitle;
         activeCodex.onReading = remote.codex.onReading;
         activeCodex.onUsage = remote.codex.onUsage;
         activeCodex.onRemoteTool = remote.codex.onRemoteTool;
@@ -873,6 +890,7 @@ async function command(method: string, p: any) {
     case 'aiTool': return aiTool(p.name, p.arguments || {}, false, '');
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': {
+      if (!dispatchEnabled) throw Error('远程 Agent 调度已关闭');
       if (p.name !== remoteTool.name || !p.source || !p.arguments || typeof p.arguments !== 'object')
         throw Error('不支持的调度操作');
       // This scope is minted in-process after DSH approved this exact job.

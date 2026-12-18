@@ -1,3 +1,4 @@
+import { requireFeature } from './enhancements.mjs';
 import { acpAgentIDs } from '@agento/core/local-launch';
 import { catalogGroups, modelProvider } from './draft-models.mjs';
 import { workspaceAccess } from './workspace-access.mjs';
@@ -23,6 +24,7 @@ export function bindDesktop(ctx, source) {
             if (!row) throw Error('该会话已移除或设备未配对');
             // Stored message attachments are local to this session. No provider lease or reconnect.
             if (operation === 'saveAttachment') {
+              await requireFeature(source, 'download');
               const data = await source.uploads.exportFile(source.threads.get(id)?.history,
                 url.searchParams.get('messageId'), url.searchParams.get('attachmentId'), request.signal);
               return new Response(data, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });

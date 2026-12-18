@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { enabled, featureScope } from './enhancements.mjs';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { saveFile } from './file-save.mjs';
 import frameStyles from './visual-frame.css';
 import { closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, visualDocument } from './visual-document.mjs';
@@ -25,7 +26,8 @@ function previewError(error) {
   return message || '读取文件失败';
 }
 
-function Preview({ sid, path, cache, sidebar, ctx, wide }) {
+function Preview({ options, sid, path, cache, sidebar, ctx, wide }) {
+  const download = useSyncExternalStore(options.subscribe, () => enabled(options.getSnapshot(), 'download'));
   const panel = useRef(null), frame = useRef(null);
   const backdropPress = useRef(false);
   const [visible, show] = useState(() => !window.IntersectionObserver);
@@ -86,7 +88,7 @@ function Preview({ sid, path, cache, sidebar, ctx, wide }) {
         <div className="ac-visual-bar">
           <span title={path}>{name}</span>
           {state.offline && <small>离线缓存</small>}
-          {state.url && <SaveButton ctx={ctx} sid={sid} absolutePath={path} html={state.html} />}
+          {download && state.url && <SaveButton ctx={ctx} sid={sid} absolutePath={path} html={state.html} />}
           <IconButton label="重新加载预览" path="M20 6v5h-5M20 11a8 8 0 1 0-1.8 6" onClick={reload} />
           {sidebar?.openResource && <IconButton label="在侧栏打开文件" path="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm9 0v16"
             onClick={() => { dismiss(); sidebar.openResource(previewAddress(sid, path)); }} />}
@@ -104,10 +106,10 @@ function Preview({ sid, path, cache, sidebar, ctx, wide }) {
   );
 }
 
-function VisualFence({ code, meta, streaming, children, sid, cache, sidebar, ctx }) {
+function VisualFence({ options, code, meta, streaming, children, sid, cache, sidebar, ctx }) {
   if (!sid?.startsWith('agent-connect-') || !/^\/(?!\/)[^\0\r\n\\]+\.html?$/i.test(code)) return children;
   if (streaming) return <div className="ac-visual-status">正在生成预览…</div>;
-  return <Preview ctx={ctx} key={sid + ':' + code} sid={sid} path={code} cache={cache} sidebar={sidebar} wide={meta === 'wide'} />;
+  return <Preview options={options} ctx={ctx} key={sid + ':' + code} sid={sid} path={code} cache={cache} sidebar={sidebar} wide={meta === 'wide'} />;
 }
 
 async function saveOriginal(ctx, actions, file) {
@@ -143,7 +145,11 @@ function SaveButton({ ctx, sid, absolutePath, attachment, html, text }) {
   </button>;
 }
 
-export function registerVisuals(ctx) {
+export function registerVisuals(ctx, options) {
+  featureScope(ctx, options, 'download', registerDownloads);
+  featureScope(ctx, options, 'preview', scope => registerPreview(scope, options));
+}
+function registerDownloads(ctx) {
   ctx.inject(['fileActions'], c => {
     c.effect(() => c.contextMenus.register({
       id: 'agent-connect.file', target: 'file', order: 201,
@@ -178,6 +184,8 @@ export function registerVisuals(ctx) {
       )}</div>;
     }));
   });
+}
+function registerPreview(ctx, options) {
   const cache = new PreviewCache(ctx.remote.workspaceFiles), sidebar = ctx.sidebarRight;
   ctx.effect(() => () => cache.close());
   ctx.slots.inject('conversation.chat.markdown.fence', () =>
@@ -185,6 +193,6 @@ export function registerVisuals(ctx) {
       name: 'conversation.chat.markdown.fence',
       key: 'agent-connect-visualize',
       id: 'dsh-agent-connect/visualize',
-      inject: sid => ({ sid, cache, sidebar, ctx }),
+      inject: sid => ({ options, sid, cache, sidebar, ctx }),
     }, VisualFence));
 }
