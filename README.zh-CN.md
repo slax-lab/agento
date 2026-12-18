@@ -6,6 +6,8 @@
 
 [下载最新版插件](https://github.com/slax-lab/agento/releases/latest) · [安卓下载](https://www.pgyer.com/agentconnect) · [iPhone 与手机配对](apps/mobile/README.zh-CN.md)
 
+[Kanban 任务看板](apps/dsh-connect-agent/README.zh-CN.md) 是独立的 DSH 插件，支持本地任务、飞书同步与 Agent 指派。
+
 ## 在 DSH 里安装
 
 支持 macOS 14 及以上版本，Apple 芯片和 Intel 共用同一个成品包。装好 DSH 就能用，无需打开终端、编译或签名。

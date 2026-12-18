@@ -24,7 +24,7 @@
     "start": "npm run start --workspace @agento/mobile --",
     "ios": "npm run ios --workspace @agento/mobile --",
     "android": "npm run android --workspace @agento/mobile --",
-    "lint": "eslint apps/mobile apps/dsh-plugin packages scripts tests",
+    "lint": "eslint apps/mobile apps/dsh-plugin apps/dsh-connect-agent packages scripts tests",
     "typecheck": "tsc --noEmit && npm run typecheck --workspace @agento/mobile",
     "test": "tsx --test apps/*/tests/*.test.ts packages/*/tests/*.test.ts tests/integration/*.test.ts",
     "smoke:live": "tsx scripts/live-smoke.ts",
@@ -34,7 +34,8 @@
     "relay:smoke": "npm run relay:build && tsx scripts/relay-smoke.ts",
     "relay:preview": "node scripts/relay-preview.mjs",
     "package:dsh": "npm run build --workspace @agento/dsh-plugin",
-    "release:dsh": "npm run release --workspace @agento/dsh-plugin --"
+    "release:dsh": "npm run release --workspace @agento/dsh-plugin --",
+    "package:kanban": "npm run build --workspace @agento/dsh-connect-agent"
   },
   "devDependencies": {
     "@agento/core": "*",

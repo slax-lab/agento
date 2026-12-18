@@ -1,0 +1,29 @@
+{
+  "name": "dsh-connect-agent",
+  "version": "0.1.0",
+  "description": "A local Kanban board for DeepSeek Harness with Feishu inbox, task workflows and optional Agento dispatch.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slax-lab/agento.git",
+    "directory": "apps/dsh-connect-agent"
+  },
+  "engines": { "dsh": "^0.3.0-rc.3" },
+  "main": "./host.mjs",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./host.mjs",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}

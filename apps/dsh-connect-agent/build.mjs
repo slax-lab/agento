@@ -1,0 +1,44 @@
+import { build } from 'esbuild';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+const dir = 'build/package';
+await rm(dir, { recursive: true, force: true });
+await mkdir(dir, { recursive: true });
+await mkdir('release', { recursive: true });
+const meta = JSON.parse(await readFile('manifest.json'));
+for (const f of ['README.md', 'README.zh-CN.md', 'locale', 'icon.svg', 'cordis.patch.yml'])
+  await cp(f, dir + '/' + f, { recursive: true });
+await cp('../../LICENSE', dir + '/LICENSE');
+await cp('manifest.json', dir + '/package.json');
+await build({
+  entryPoints: ['src/host.mjs'],
+  outfile: dir + '/host.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+});
+const app = await build({
+  entryPoints: ['src/client.jsx'],
+  write: false,
+  platform: 'browser',
+  bundle: true,
+  format: 'cjs',
+  target: 'es2022',
+  loader: { '.css': 'text' },
+  external: ['react'],
+});
+await writeFile(
+  dir + '/client.js',
+  'window.__ModuleLoader__.load({id:' +
+    JSON.stringify(meta.name) +
+    ',factory(require){const module={exports:{}};const exports=module.exports;\n' +
+    app.outputFiles[0].text +
+    '\nreturn module.exports;}});\n',
+);
+execFileSync(
+  'npm',
+  ['pack', '--workspaces=false', '--ignore-scripts', '--pack-destination', resolve('release')],
+  { cwd: dir, stdio: 'inherit' },
+);

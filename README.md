@@ -6,6 +6,8 @@ Use Codex, Kimi Code and other coding agents in DeepSeek Harness (DSH) on your M
 
 [Download the latest plugin](https://github.com/slax-lab/agento/releases/latest) · [Android](https://www.pgyer.com/agentconnect) · [iPhone and pairing](apps/mobile/README.md)
 
+[Kanban for DSH](apps/dsh-connect-agent/README.md) is a separate plugin for local tasks, Feishu and agent assignment.
+
 ## Install in DSH
 
 On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel. You only need DSH. No terminal, compiler or developer account is required.

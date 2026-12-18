@@ -1,0 +1,3 @@
+- insert:
+    - id: connect-kanban
+      name: dsh-connect-agent

@@ -6,6 +6,8 @@
     "apps/dsh-plugin/src",
     "apps/dsh-plugin/tests",
     "scripts",
-    "tests/integration"
+    "tests/integration",
+    "apps/dsh-connect-agent/src",
+    "apps/dsh-connect-agent/tests"
   ]
 }
