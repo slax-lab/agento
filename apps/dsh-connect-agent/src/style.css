@@ -928,7 +928,7 @@
   z-index: 3;
   background: var(--bg);
 }
-.kb dialog.kb-share {
+.kb dialog:has(.kb-share) {
   width: min(680px, 100vw - 36px);
 }
 .kb .kb-pair {
@@ -1026,6 +1026,10 @@
 }
 .kb .kb-bot [role='alert'] {
   color: #cf6239;
+}
+.kb .kb-provider.sharing > span {
+  color: #9571dd;
+  background: #9571dd18;
 }
 .kb .kb-provider.inbox > span {
   background: color-mix(in srgb, #1aa985 10%, var(--bg));
@@ -1289,4 +1293,20 @@
 .kb .kb-share .kb-perms input[type='checkbox'] {
   flex: none;
   padding: 0;
+}
+
+.kb .kb-prompt > span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.kb .kb-prompt textarea {
+  min-height: 82px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  line-height: 1.5;
+}
+.kb .kb-prompt textarea:focus {
+  border-color: var(--blue);
 }

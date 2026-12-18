@@ -399,7 +399,18 @@ async function dispatch(method: string, params: any) {
       if (codex) return api.workspaceSkills(device.remoteId, cwd);
       return (await client.capabilities!(device.remoteId, reference(), cwd)).skills;
     };
-    const [models, permissions, list] = await Promise.all([deviceModels(deviceId), permissionsFor(deviceId, cwd), skills()]);
+    // Skill discovery is optional. Explicit selections are checked again before dispatch.
+    const verify = async () => {
+      if (!params.resume) return;
+      const row = hub.session(params.resume.key);
+      if (row.deviceId !== deviceId || row.cwd !== params.resume.cwd || row.cwd === cwd || !row.cwd)
+        throw Error('共享会话工作区已变化');
+      await (codex ? api : client as KimiClient).checkWorktree(device.remoteId, row.remoteId, row.cwd);
+    };
+    const [models, permissions, list] = await Promise.all([
+      deviceModels(deviceId), permissionsFor(deviceId, cwd),
+      params.includeSkills === false ? [] : skills().catch(() => []), verify(),
+    ]);
     const worktree = codex || await (client as KimiClient).canCreateWorktree(device.remoteId);
     return { models, permissions, worktree, skills: list.map(({ name, path }: {name:string;path?:string}) => ({name,path})) };
   }

@@ -30,6 +30,7 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
     members: [],
     defaults: data.sharing?.account ? [] : ['chat'],
     semantic: !data.sharing?.account,
+    groupMentions: !data.sharing?.account,
     ...data.sharing,
   }));
   const [devices, list] = useState([]),
@@ -39,6 +40,12 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
   const ready = data.settings.enabled && data.settings.dm;
   const patch = (x) => set((old) => ({ ...old, ...x }));
   const device = devices.find((d) => d.id === v.deviceId);
+  const missingSkill = !!(
+    caps &&
+    v.skill &&
+    (caps.skills.filter((s) => s.name === v.skill).length !== 1 ||
+      !caps.skills.some((s) => s.name === v.skill && (s.path || '') === (v.path || '')))
+  );
   const kimi = device?.provider === 'kimi';
   const pick = (cwd) => {
     patch({ cwd, model: '', skill: '', path: '' });
@@ -105,22 +112,32 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
             </span>
             <div>
               <b>配置飞书机器人</b>
-              <small>启用「机器人私信」后再设置功能权限</small>
+              <small>可接收私信和群内 @ 机器人的消息</small>
             </div>
             <ChevronRight size={16} />
           </button>
         </>
       ) : (
         <>
+          <div className="kb-line">
+            <b>{data.settings.botName || data.settings.profile || 'CLI 默认配置'}</b>
+            <button onClick={settings}>管理机器人</button>
+          </div>
           <div className="kb-options">
             <Toggle
-              label="飞书机器人私聊"
-              hint={
-                '仅限机器人收到的私信 · ' + (data.settings.botName || data.settings.profile || 'CLI 默认配置')
-              }
+              label="启用共享 Agent"
+              hint="私聊直接回复文字，按下方权限处理请求。"
               value={v.enabled}
               onChange={(enabled) => patch({ enabled })}
             />
+            {v.enabled && (
+              <Toggle
+                label="群内 @ 机器人"
+                value={v.groupMentions}
+                onChange={(groupMentions) => patch({ groupMentions })}
+                hint="仅在被 @ 时用卡片回复，群内可见。私聊与各群的对话和工作区相互独立。需授权机器人接收群内 @、读取原消息和发消息。"
+              />
+            )}
           </div>
           {v.enabled && (
             <>
@@ -202,7 +219,7 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
                   </select>
                 </label>
                 <label>
-                  Skill
+                  Skill（可选）
                   <select
                     disabled={!caps}
                     value={v.skill || ''}
@@ -214,12 +231,13 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
                     }
                   >
                     <option value="">
-                      {device && v.cwd && !caps && !error
-                        ? '正在读取…'
-                        : caps && !caps.skills.length
-                          ? '此工作区没有可用 Skill'
-                          : '选择机器上的 Skill'}
+                      {device && v.cwd && !caps && !error ? '正在读取…' : '不使用 Skill'}
                     </option>
+                    {missingSkill && (
+                      <option disabled value={v.skill}>
+                        {v.skill} · 请重新选择
+                      </option>
+                    )}
                     {caps?.skills.map((s, i) => (
                       <option
                         key={i}
@@ -235,12 +253,29 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
               </div>
               {error && <small role="alert">{error}</small>}
               {!error && !devices.length && <small>请在 Agento 中启用 Codex 或 Kimi Code 并连接设备。</small>}
-              <small>
-                {caps && !caps.worktree
-                  ? '此设备不支持新建 worktree，无法共享执行。'
-                  : '每次执行只使用新 worktree，预览和验证由 Skill 决定。'}
-                {kimi && ' Kimi 使用手动审批，修改需你确认。'}
-              </small>
+              {caps && !caps.worktree ? (
+                <small role="alert">该设备不支持独立 worktree，无法开启共享。请选择其他设备。</small>
+              ) : (
+                <small>
+                  每人首次提问时创建独立 worktree，后续沿用。发送「新对话」或执行任务会另建工作区。
+                  {kimi && ' Kimi 使用手动审批。'}
+                </small>
+              )}
+              <label className="kb-prompt">
+                <span>
+                  提示词（可选）<small>{(v.prompt || '').length} / 6000</small>
+                </span>
+                <textarea
+                  rows={3}
+                  maxLength={6000}
+                  value={v.prompt || ''}
+                  onChange={(e) => patch({ prompt: e.target.value })}
+                  placeholder="例如，先用业务语言解释问题，缺少验收标准时先询问。"
+                />
+                <small>
+                  每轮问答和任务执行都会带上，可与 Skill 一起使用。提示词会出现在对话中，请勿填写密钥。
+                </small>
+              </label>
               <div className="kb-options">
                 <Toggle
                   label="语义识别"
@@ -254,7 +289,7 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
                   <b>全局权限</b>
                   <small>
                     {v.defaults.length
-                      ? '适用于所有能私聊此机器人的人，个人例外除外。'
+                      ? '适用于所有可联系此机器人的人，个人例外除外。'
                       : '仅允许下方单独授权的成员使用。'}
                   </small>
                   <Rights
@@ -331,7 +366,8 @@ export function Sharing({ data, rpc, run, close, Toggle, settings }) {
               (!ready ||
                 !caps ||
                 !v.model ||
-                !v.skill ||
+                !caps.worktree ||
+                missingSkill ||
                 (!v.defaults.length && !v.members.some((m) => m.allow.length))))
           }
           onClick={save}

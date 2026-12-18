@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { receive } from '../src/feishu.mjs';
+import { groupRouter } from '../src/mentions.mjs';
+import { receive, send as sendReply } from '../src/feishu.mjs';
 import { Board } from '../src/store.mjs';
 import { configure, shareInbox, assignShared, recoverShared, classifyDM } from '../src/sharing.mjs';
 
@@ -24,10 +25,14 @@ async function setup(t: TestContext, changes = {}, classify: any = undefined) {
   const replies: string[] = [],
     requests: any[] = [];
   const agent = {
+    isolatedChat: true,
     validate: async () => ({ device: { label: 'agent' } }),
     ask: async (req: any) => {
       requests.push(req);
-      req.created({ sessionId: req.previous || 'sid' + requests.length, cwd: '/checkout' });
+      req.created({
+        sessionId: req.previous || 'sid' + requests.length,
+        cwd: req.previousCwd || '/checkout-' + requests.length,
+      });
       return 'reply ' + requests.length;
     },
   };
@@ -138,7 +143,7 @@ test('interrupted execution never restarts or marks complete', async (t) => {
   b.edit({ ...b.card(1), allowDelegation: true });
   await send('指派 K-1');
   agent.ask = async (req) => {
-    req.created({ sessionId: 'new' });
+    req.created({ sessionId: 'new', cwd: '/checkout-new' });
     recoverShared(b);
     return 'late';
   };
@@ -297,4 +302,198 @@ test('intent model has no tools and rejects injected actions, malformed and inco
   finish = 'length';
   answer = '{"intent":"task"}';
   await assert.rejects(classify());
+});
+
+test('shared chat isolates members and retains each checkout across task intake and listener restarts', async (t) => {
+  const { send, b, agent, requests, shared } = await setup(t, {
+    skill: '',
+    path: '/stale',
+    prompt: '  简单回答\n分点说明  ',
+  });
+  assert.equal(shared.skill, '');
+  assert.equal(shared.path, '');
+  assert.equal(shared.prompt, '简单回答\n分点说明');
+  assert.ok(!shared.binding.includes(shared.prompt));
+  await Promise.all([send('Alice'), send('Bob', 'ou_b')]);
+  const a = requests.findIndex((x) => x.text === 'Alice') + 1;
+  const z = requests.findIndex((x) => x.text === 'Bob') + 1;
+  assert.notEqual(a, z);
+  await send('创建任务 处理');
+  assignShared(b, b.card(1));
+  assert.equal(b.card(1).assignment, 'agent');
+  const restart = shareInbox(b, fs, {
+    agent: () => agent,
+    signal: new AbortController().signal,
+    check: async () => {},
+    invoke: async () => {},
+    status: {},
+  });
+  for (const [sender, num] of [
+    ['ou_a', a],
+    ['ou_b', z],
+  ] as const) {
+    await restart({
+      chat_type: 'p2p',
+      chat_id: 'oc_' + sender,
+      sender_id: sender,
+      message_id: 'om_restart' + sender,
+      content: 'continue',
+    });
+    assert.equal(requests.at(-1).previous, 'sid' + num);
+    assert.equal(requests.at(-1).previousCwd, '/checkout-' + num);
+  }
+  await send('新对话');
+  await send('换个话题');
+  assert.equal(requests.at(-1).previous, undefined);
+  assert.equal(requests.at(-1).previousCwd, undefined);
+  assert.equal(b.q('SELECT session FROM shared_checkouts').length, 3);
+  await assert.rejects(configure(b, { ...shared, prompt: 'x'.repeat(6001) }, agent), /6000/);
+  await assert.rejects(configure(b, shared, { ...agent, isolatedChat: false }), /0.4.99/);
+});
+test('legacy chat does not resume in source and duplicate checkout fails before model input', async (t) => {
+  const { send, b, agent, requests, shared, replies } = await setup(t);
+  b.set('shared/' + JSON.stringify([shared.revision, 'ou_a', 'oc_ou_a']), { sessionId: 'legacy' });
+  await send('hello');
+  assert.equal(requests[0].previous, undefined);
+  let sent = false;
+  agent.ask = async (req: any) => {
+    req.created({ sessionId: 'duplicate', cwd: '/checkout-1' });
+    sent = true;
+    return 'not reached';
+  };
+  await send('hello', 'ou_b');
+  assert.equal(sent, false);
+  assert.equal(b.q('SELECT * FROM shared_checkouts').length, 1);
+  assert.match(replies.at(-1)!, /未成功/);
+  agent.isolatedChat = false;
+  await send('more');
+  assert.equal(sent, false);
+  assert.match(replies.at(-1)!, /更新/);
+});
+
+test('verified group mentions use cards, preserve the original chat and isolate each sender and DM', async (t) => {
+  const { b, agent, requests, send, life, shared, replies } = await setup(t, { groupMentions: true });
+  const sent: string[][] = [],
+    collected: string[] = [],
+    jobs: any[] = [];
+  const status: any = {};
+  const accept = shareInbox(b, fs, {
+    agent: () => agent,
+    check: async () => {},
+    status,
+    invoke: async (args: string[]) => sent.push(args),
+    signal: life.signal,
+  });
+  const items = new Map();
+  const route = groupRouter({
+    resolveBot: async () => 'ou_bot',
+    signal: life.signal,
+    status,
+    invoke: async (args: string[]) => {
+      assert.equal(args[1], 'GET');
+      return { items: [items.get(args[2].split('/').pop())] };
+    },
+    accept: (m: any) => jobs.push(accept(m)),
+    collect: (m: any) => collected.push(m.message_id),
+  });
+  let seq = 0;
+  async function post(question: string, chat = 'oc_team', sender = 'ou_a', target = 'ou_bot', edits = {}) {
+    const message_id = 'om_group' + ++seq;
+    const item = {
+      message_id,
+      chat_id: chat,
+      sender: { id: sender, sender_type: 'user' },
+      msg_type: 'text',
+      mentions: target ? [{ id: target, name: '机器人', key: '@_user_1' }] : [],
+      body: { content: JSON.stringify({ text: '@_user_1 ' + question }) },
+      ...edits,
+    };
+    const event = {
+      message_id,
+      chat_id: chat,
+      chat_type: 'group',
+      sender_id: sender,
+      message_type: 'text',
+      content: '@机器人 ' + question,
+    };
+    items.set(message_id, item);
+    await route(event);
+    await Promise.all(jobs);
+    return event;
+  }
+  await post('手打名字', 'oc_team', 'ou_a', '');
+  await post('同名', 'oc_team', 'ou_a', 'ou_other');
+  await post('假冒', 'oc_team', 'ou_a', 'ou_bot', { sender: { id: 'ou_a', sender_type: 'app' } });
+  await post('禁用', 'oc_team', 'ou_blocked');
+  assert.equal(collected.length, 2);
+  assert.equal(sent.length, 0);
+  assert.equal(requests.length, 0);
+  await send('私聊');
+  assert.equal(replies[0], 'Agento · reply 1');
+  const first = await post('你好');
+  await route(first);
+  await Promise.all(jobs);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes('interactive'));
+  assert.ok(sent[0].includes(first.message_id));
+  const card = JSON.parse(sent[0].at(-1)!);
+  assert.equal(card.body.elements[0].text.content, 'reply 2');
+  assert.equal(requests[1].previous, undefined);
+  assert.equal(requests[1].text, '你好');
+  await post('继续');
+  assert.equal(requests[2].previous, 'sid2');
+  await post('另一群', 'oc_2');
+  await post('另一人', 'oc_team', 'ou_b');
+  assert.equal(requests[3].previous, undefined);
+  assert.equal(requests[4].previous, undefined);
+  await send('私聊继续');
+  assert.equal(requests[5].previous, 'sid1');
+  const task = await post('创建任务 需求');
+  const cfg = { ...fs, replyDone: true, groups: [{ id: 'oc_team', name: '群', words: '需求' }] };
+  receive(b, cfg, task);
+  assert.equal(b.list().length, 1);
+  assert.equal(b.card(1).source.dm, false);
+  assert.equal(b.card(1).source.message, task.message_id);
+  assert.equal(b.card(1).chatId, 'sid2');
+  b.set('feishu', { ...cfg, groups: [] });
+  b.edit({ ...b.card(1), replySource: true, stage: 'done' });
+  const item = b.q("SELECT * FROM sends WHERE status='waiting'")[0];
+  const invoke = async (args: string[]) => sent.push(args);
+  await sendReply(b, { ...cfg, groups: [] }, item, invoke, 'user');
+  assert.ok(sent.at(-1)?.includes('interactive'));
+  assert.ok(sent.at(-1)?.includes(task.message_id));
+  b.set('sharing', { ...shared, groupMentions: false });
+  await assert.rejects(sendReply(b, cfg, item, invoke, 'user'), /共享授权/);
+  assert.equal(status.sharing, '已回复');
+});
+test('group routing skips ordinary traffic and never trusts an unverified @name on lookup failure', async () => {
+  const status: any = {};
+  let reads = 0,
+    collected = 0;
+  const route = groupRouter({
+    resolveBot: async () => 'ou_bot',
+    signal: new AbortController().signal,
+    status,
+    invoke: async () => {
+      reads++;
+      throw Error('permission');
+    },
+    accept: () => assert.fail(),
+    collect: () => collected++,
+  });
+  const e = {
+    message_id: 'om_1',
+    sender_id: 'ou_a',
+    chat_id: 'oc_a',
+    chat_type: 'group',
+    message_type: 'text',
+    content: '需求',
+  };
+  await route(e);
+  assert.equal(reads, 0);
+  assert.equal(collected, 1);
+  await route({ ...e, content: '@机器人 需求' });
+  assert.equal(reads, 1);
+  assert.equal(collected, 1);
+  assert.match(status.sharing, /验证失败/);
 });

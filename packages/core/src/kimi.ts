@@ -473,6 +473,13 @@ export class KimiClient {
     const schema = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()] : body;
     return !!schema?.properties?.worktree && !!api.paths?.['/api/v1/sessions/{session_id}/fs:git_status']?.post;
   }
+  async checkWorktree(device: string, session: string, cwd: string) {
+    const current = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session)));
+    const tree = current?.worktree;
+    if (current?.id !== session || (current.cwd || current.metadata?.cwd) !== cwd ||
+        tree?.path !== cwd || tree.missing || tree.setup?.status !== 'ready')
+      throw Error('原共享 worktree 已变化，请开启新对话');
+  }
   async createWorktreeSession(device: string, cwd: string, reference: string, model: string) {
     if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
       throw Error('当前 Kimi 不支持独立 worktree 或手动审批');

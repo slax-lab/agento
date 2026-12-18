@@ -1,4 +1,4 @@
-import { memberFor } from './permissions.mjs';
+import { canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { stages, labels } from './stages.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -24,6 +24,7 @@ export class Board {
  CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY,card INTEGER,at INTEGER,text TEXT);
  CREATE INDEX IF NOT EXISTS logCard ON log(card,seq);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
+ CREATE TABLE IF NOT EXISTS shared_checkouts(device TEXT NOT NULL,cwd TEXT NOT NULL,session TEXT UNIQUE NOT NULL,PRIMARY KEY(device,cwd));
  CREATE TABLE IF NOT EXISTS shared_events(id TEXT PRIMARY KEY,at INTEGER);
  CREATE TABLE IF NOT EXISTS sends(id INTEGER PRIMARY KEY,card INTEGER,kind TEXT,stage TEXT,nonce TEXT UNIQUE,status TEXT,error TEXT);
  CREATE INDEX IF NOT EXISTS pending ON sends(status,id);
@@ -145,12 +146,11 @@ export class Board {
     if (!opt.enabled || s.account !== opt.account || s.profile !== opt.profile) return;
     if (s.shared) {
       const share = this.setting('sharing');
-      if (stage !== 'done' || !share.enabled || share.binding !== s.binding || !memberFor(share, s.sender))
-        return;
+      if (stage !== 'done' || !sharedSource(share, s)) return;
     }
     if (s.kind === 'personal') {
       if (stage !== 'done' || !opt.replyDone || !(s.dm ? opt.privateChats : opt.mentions)) return;
-    } else if (!(stage === 'done' ? (opt.replyDone ?? opt.feedback) : opt.feedback)) return;
+    } else if (!canReplyToBot(opt, s, stage)) return;
     this.enqueue(c.id, s.kind, stage);
   }
   creationPlan(c, watch, expected) {

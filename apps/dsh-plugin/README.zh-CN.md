@@ -50,6 +50,10 @@ dsh-agent-connect
 
 Codex 的标题跟随原生会话。通过 Kimi 托管账号登录后，可选择为从 DSH 新建的远程 Kimi Code 会话开启原生标题生成。实时对话完成后，若 Codex 或远程 Kimi Code 返回输入建议，空输入框上方会显示建议，点击填入后可以编辑。Agento 不会另调模型生成标题或建议。
 
+## 看板共享对话
+
+配合 dsh-connect-agent 0.1.6 或更高版本，可选用 Skill、手写提示词、两者并用或都留空。每位飞书成员首次提问时创建独立 Git worktree，后续提问沿用，直到重置或重新配置。执行任务时另建 worktree。独立工作目录无法隔离所有读取与凭据，请使用可信的项目和账号。
+
 ## 远程 Hermes
 
 在「Agento 连接 → 远程 → Hermes」选择「Webapp 账号密码」。填写 Webapp 根地址（保留反向代理路径前缀）、用户名和密码。远程地址需要 HTTPS，反向代理需转发 WebSocket。插件只在登录时使用密码，加密保存登录会话。登录失效后请重新登录。仅支持启用密码登录的 Webapp，暂不支持 OAuth 和 OIDC。

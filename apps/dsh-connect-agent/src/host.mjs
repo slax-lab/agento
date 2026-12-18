@@ -1,12 +1,12 @@
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
-import { configure, assignShared, bindShared, classifyDM } from './sharing.mjs';
+import { configure, assignShared, bindShared, classifyDM, isolatedAgent } from './sharing.mjs';
 import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Board } from './store.mjs';
-import { Feishu, identity, groups, settings } from './feishu.mjs';
+import { Feishu, identity, groups, settings, botSettings } from './feishu.mjs';
 import { destinations, editWithTarget, analyze } from './recommend.mjs';
 import { launch, bind, fail, catalog, track } from './runner.mjs';
 export const inject = [
@@ -96,8 +96,7 @@ export function apply(ctx) {
       case 'failed':
         return fail(b, v.id, v.key);
       case 'sharedDevices':
-        if (!agent()) throw Error('请启用支持共享的 Agento 插件');
-        return (await agent().devices()).map((d) =>
+        return (await isolatedAgent(agent()).devices()).map((d) =>
           d.local
             ? {
                 ...d,
@@ -106,8 +105,7 @@ export function apply(ctx) {
             : d,
         );
       case 'sharedOptions':
-        if (!agent()) throw Error('请启用支持共享的 Agento 插件');
-        return agent().options(v);
+        return isolatedAgent(agent()).options(v);
       case 'assignShared':
         return assignShared(b, v);
       case 'sharing': {
@@ -172,28 +170,39 @@ export function apply(ctx) {
         return;
       }
       case 'settings': {
-        const cfg = settings({ ...v, tasks: false, writeTasks: false });
-        if (cfg.enabled) {
+        const prior = b.setting('feishu');
+        const cfg = botSettings(prior, v);
+        if (cfg.enabled && !v.enabled && prior.account) {
+          // Disabling one source must still work when the CLI is offline.
+          Object.assign(cfg, {
+            account: prior.account,
+            appAccount: prior.appAccount,
+            botName: prior.botName,
+          });
+        } else if (cfg.enabled) {
           const { account, appAccount, name } = await identity(
             cfg.profile,
             life.signal,
             cfg.dm || !!cfg.groups.length,
           );
           cfg.botName = name;
-          const prior = b.setting('feishu');
+          if (
+            prior.enabled &&
+            prior.profile === cfg.profile &&
+            prior.appAccount &&
+            prior.appAccount !== appAccount
+          )
+            throw Error('机器人身份已变化，请先停用原数据源并重新绑定');
           cfg.appAccount = appAccount;
           cfg.account =
             prior.profile === cfg.profile && (prior.appAccount === appAccount || prior.account === account)
               ? prior.account
               : appAccount;
         }
-        const inbox =
-          cfg.enabled && v.inbox
-            ? await prepareInbox({ ...v.inbox, profile: cfg.profile }, life.signal)
-            : null;
         life.signal.throwIfAborted();
+        if (JSON.stringify(prior) !== JSON.stringify(b.setting('feishu')))
+          throw Error('数据源已更新，请重新打开设置');
         b.tx(() => {
-          if (inbox) saveInbox(b, inbox);
           const shared = b.setting('sharing');
           if (
             shared.account &&
@@ -207,12 +216,12 @@ export function apply(ctx) {
               revision: crypto.randomUUID(),
             });
           b.set('feishu', cfg);
-          b.run(
-            "UPDATE sends SET status='check', error='配置已修改，请核对回写' WHERE kind='message' AND status IN ('waiting','sending')",
-          );
+          if (!cfg.enabled || cfg.dm !== prior.dm || cfg.account !== prior.account)
+            b.run(
+              "UPDATE sends SET status='check', error='配置已修改，请核对回写' WHERE kind='message' AND status IN ('waiting','sending')",
+            );
         });
-        fs.restart();
-        if (inbox) personal.restart();
+        fs.updateBot(cfg);
         return;
       }
       default:

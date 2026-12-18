@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sessionId } from '../src/history.mjs';
 import { sharedAgent } from '../src/shared-agent.mjs';
+import { CodexClient } from '@agento/core/codex';
 import { KimiClient } from '@agento/core/kimi';
 import { newCheckout } from '../../../packages/core/src/codex-worktree';
 const config = {
@@ -23,6 +25,7 @@ function setup() {
     rows: new Map(),
     updateIndex: (snap: any) => {
       source.index = snap;
+      for (const row of snap.sessions) source.rows.set(sessionId(row.id), { row });
     },
     acquire: (id: string) => ({
       thread: { live: true, history: { conversation } },
@@ -33,11 +36,13 @@ function setup() {
         return {
           provider: device.provider,
           deviceId: 'd',
-          cwd,
+          cwd: op === 'sharingOptions' ? p.cwd : cwd,
           worktree: true,
           models: [{ id: 'm' }],
           permissions: [{ id: 'read-only' }, { id: 'workspace-write' }, { id: 'manual' }],
-          skills: [{ name: 'ui', path: config.path.replace(config.cwd, cwd) }],
+          skills: [
+            { name: 'ui', path: config.path.replace(config.cwd, op === 'sharingOptions' ? p.cwd : cwd) },
+          ],
         };
       if (op === 'newWorktree') return { cwd: '/tmp/new' };
       if (op === 'create') {
@@ -141,4 +146,109 @@ test('Codex creates a detached worktree without a guest-selected ref or shell', 
   const path = await newCheckout({ rpc } as any, '/tmp/repo', 'a'.repeat(36));
   assert.match(path, /checkout$/);
   await assert.rejects(newCheckout({ rpc } as any, '/tmp/../repo', 'a'.repeat(36)));
+});
+
+test('prompt-only chat uses a read-only checkout and reuses only the exact previous session and directory', async () => {
+  const { ask, source, sent, created } = setup();
+  const invoke = source.call;
+  let trees = 0;
+  source.call = async (method, p) => {
+    if (method === 'newWorktree') trees++;
+    if (method === 'sharingOptions') assert.equal(p.includeSkills, false);
+    const result = await invoke(method, p);
+    if (['sharingOptions', 'studio'].includes(method)) delete result.skills;
+    return result;
+  };
+  const cfg = { ...config, skill: '', prompt: '简明回答\n不要修改' };
+  const chat = { config: cfg, previous: sessionId('new'), previousCwd: '/tmp/new' };
+  await ask({ config: cfg });
+  await ask(chat);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].cwd, '/tmp/new');
+  assert.equal(trees, 1);
+  for (const s of sent) {
+    assert.deepEqual(s.options, { model: 'm', permission: 'read-only' });
+    assert.ok(s.text.includes(cfg.prompt));
+    assert.ok(s.text.indexOf(cfg.prompt) < s.text.indexOf('@Agent hello'));
+  }
+  for (const previousCwd of [undefined, config.cwd, '/other', '/tmp/repo/.'])
+    await assert.rejects(ask({ ...chat, previousCwd }));
+  assert.equal(sent.length, 2);
+});
+test('Kimi binds the checkout session returned by the host, without creating a second one', async () => {
+  const { ask, source, sent, created, device } = setup();
+  device.provider = 'kimi';
+  const invoke = source.call;
+  source.call = async (method, p) => {
+    if (method === 'newWorktree')
+      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
+    const x = await invoke(method, p);
+    if (method === 'studio') x.cwd = '/tmp/kimi';
+    return x;
+  };
+  await ask({ config: { ...config, skill: undefined, path: undefined } });
+  assert.equal(created.length, 0);
+  assert.equal(sent[0].key, 'ki');
+  assert.deepEqual(sent[0].options, { model: 'm', permission: 'manual' });
+  assert.doesNotMatch(sent[0].text, /Skill|undefined/);
+});
+test('missing isolation, source checkout or unconfirmed Kimi session never triggers a chat', async () => {
+  for (const scenario of ['unsupported', 'root', 'missing', 'mismatch']) {
+    const { ask, source, sent, created, device } = setup();
+    device.provider = 'kimi';
+    const invoke = source.call;
+    source.call = async (method, p) => {
+      if (method === 'sharingOptions')
+        return { ...(await invoke(method, p)), worktree: scenario !== 'unsupported' };
+      if (method === 'newWorktree') {
+        assert.notEqual(scenario, 'unsupported');
+        return {
+          cwd: scenario === 'root' ? config.cwd : '/tmp/k',
+          row:
+            scenario === 'missing'
+              ? undefined
+              : { cwd: config.cwd, deviceId: 'd', id: 'old', provider: 'kimi' },
+        };
+      }
+      return invoke(method, p);
+    };
+    await assert.rejects(ask());
+    assert.equal(sent.length, 0);
+    assert.equal(created.length, 0);
+  }
+});
+test('a configured Skill and owner prompt are both used on execution', async () => {
+  const { ask, sent } = setup();
+  await ask({ execute: true, config: { ...config, prompt: '验收后汇报' } });
+  assert.equal(sent[0].options.skillName, 'ui');
+  assert.match(sent[0].text, /验收后汇报/);
+});
+test('resume confirms a live provider checkout without opening the thread for writing', async () => {
+  const codex = Object.create(CodexClient.prototype);
+  const cwd = '/tmp/isolated';
+  let linked = true;
+  codex.stream = async () => ({
+    rpc: async (method: string, args: any) => {
+      if (method === 'thread/read') {
+        assert.equal(args.includeTurns, false);
+        return { thread: { id: 's', cwd: { path: cwd } } };
+      }
+      assert.equal(method, 'fs/getMetadata');
+      return args.path === cwd ? { isDirectory: true } : { isFile: linked };
+    },
+  });
+  await codex.checkWorktree('d', 's', cwd);
+  await assert.rejects(codex.checkWorktree('d', 's', '/other'));
+  linked = false;
+  await assert.rejects(codex.checkWorktree('d', 's', cwd));
+  const kimi = Object.create(KimiClient.prototype);
+  let missing = false;
+  kimi.request = async () => ({
+    id: 's',
+    metadata: { cwd },
+    worktree: { path: cwd, missing, setup: { status: 'ready' } },
+  });
+  await kimi.checkWorktree('d', 's', cwd);
+  missing = true;
+  await assert.rejects(kimi.checkWorktree('d', 's', cwd));
 });

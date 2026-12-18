@@ -711,6 +711,17 @@ export class CodexClient {
     const result = await stream.rpc('fs/readDirectory', { path });
     return projectFolders(path, result.entries.filter((e: any) => e.isDirectory && !e.isSymlink).map((e: any) => e.fileName));
   }
+  async checkWorktree(device: string, session: string, cwd: string) {
+    const stream = await this.stream(device);
+    const [{ thread }, dir, file] = await Promise.all([
+      stream.rpc('thread/read', { threadId: session, includeTurns: false }),
+      stream.rpc('fs/getMetadata', { path: cwd }),
+      stream.rpc('fs/getMetadata', { path: cwd + '/.git' }),
+    ]);
+    const path = typeof thread?.cwd === 'string' ? thread.cwd : thread?.cwd?.path;
+    if (thread?.id !== session || path !== cwd || !dir.isDirectory || dir.isSymlink || !file.isFile || file.isSymlink)
+      throw Error('原共享 worktree 已变化，请开启新对话');
+  }
   async newWorktree(device: string, cwd: string) {
     return newCheckout(await this.stream(device), cwd, this.io.uuid());
   }

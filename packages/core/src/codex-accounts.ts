@@ -209,6 +209,7 @@ export class CodexAccounts {
   compact = this.route(c => c.compact);
   lastCompletedTurn = this.route(c => c.lastCompletedTurn);
   sessionAction = this.route(c => c.sessionAction);
+  checkWorktree = this.route(c => c.checkWorktree);
   newWorktree = this.route(c => c.newWorktree);
   workspaceSkills = this.route(c => c.workspaceSkills);
   createSession = this.route(c => c.createSession);

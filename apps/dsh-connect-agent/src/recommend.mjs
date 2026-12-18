@@ -12,6 +12,11 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
     "SELECT json_extract(body,'$.sessionId') AS sid FROM settings WHERE key LIKE 'shared/%'",
   ))
     excluded.add(sid);
+  const sharedDirs = new Set();
+  for (const { session, cwd } of b.q('SELECT session,cwd FROM shared_checkouts')) {
+    excluded.add(session);
+    sharedDirs.add(cwd);
+  }
   for (const c of b.list()) {
     excluded.add(c.chatId);
     if (c.run?.shared || c.run?.live) excluded.add(c.run.sessionId);
@@ -20,6 +25,7 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
     sessions = [];
   const projectKey = (id, cwd) => JSON.stringify([id, cwd]);
   for (const w of ctx.workspaceRegistry.list()) {
+    if (sharedDirs.has(w.path)) continue;
     projects.set(projectKey('', w.path), {
       workspaceId: w.id,
       deviceId: '',
@@ -32,7 +38,14 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
     const { sessionId, cwd, updatedAt: at } = s;
     const p = s.projections?.values || {},
       origin = p.agentConnectOrigin;
-    if (!cwd || s.blank || s.origin === 'side' || s.origin === 'subagent' || excluded.has(sessionId))
+    if (
+      !cwd ||
+      sharedDirs.has(cwd) ||
+      s.blank ||
+      s.origin === 'side' ||
+      s.origin === 'subagent' ||
+      excluded.has(sessionId)
+    )
       continue;
     if (sessionId.startsWith('agent-connect-') !== !!origin) continue;
     if (origin && (!origin.id || !s.agentAvailable || origin.reconnecting || origin.online === false))

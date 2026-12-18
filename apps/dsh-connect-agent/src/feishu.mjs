@@ -1,4 +1,5 @@
-import { memberFor } from './permissions.mjs';
+import { groupRouter, groupCard } from './mentions.mjs';
+import { botReplies, monitoring, canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask } from './links.mjs';
 import { hasAccess, startInboxPolling, syncMessages } from './inbox.mjs';
 import { shareInbox, recoverShared } from './sharing.mjs';
@@ -40,6 +41,36 @@ export function settings(input) {
     writeTasks: !!(input.writeTasks && input.tasks),
     feedback: !!input.feedback,
     replyDone: !!(input.replyDone ?? input.feedback),
+  };
+}
+// Apply just the edited source. A shared CLI listener must keep the other
+// source's subscription, rules and reply grants, even for a stale client.
+export function botSettings(prior, input) {
+  const dm = input.source === 'dm';
+  if (!dm && input.source !== 'groups') throw Error('请重新打开数据源设置');
+  const other = dm ? monitoring(prior) : !!(prior.enabled && prior.dm);
+  const profile = settings({ profile: input.profile }).profile;
+  const changed = profile !== (prior.profile || '');
+  if (other && changed) throw Error('请先停用同一机器人上的其他数据源，再切换机器人');
+  const base = changed ? {} : prior;
+  const enabled = !!input.enabled;
+  const groupEnabled = dm ? other : enabled;
+  const groups = dm || !enabled ? base.groups : input.groups;
+  if (groupEnabled && !groups?.length) throw Error('请选择群并填写关键词');
+  const groupReplies = dm ? botReplies(base, false) : input;
+  const privateReplies = dm ? input : botReplies(base, true);
+  return {
+    ...settings({
+      profile,
+      enabled: enabled || other,
+      dm: dm ? enabled : other,
+      groups,
+      feedback: groupReplies.feedback,
+      replyDone: groupReplies.replyDone,
+    }),
+    groupEnabled,
+    dmFeedback: !!privateReplies.feedback,
+    dmReplyDone: !!privateReplies.replyDone,
   };
 }
 const options = (p) => (p ? ['--profile', p] : []);
@@ -86,6 +117,7 @@ export async function identity(profile, signal, verify = false) {
     scope: info?.scope,
     userName: info?.userName,
     appId: auth.appId,
+    botId: auth.identities?.bot?.openId,
     name: auth.identities?.bot?.appName || auth.appId,
   };
 }
@@ -128,9 +160,8 @@ export function receive(board, cfg, m) {
   )
     return;
   const dm = m.chat_type === 'p2p';
-  if (dm && board.q('SELECT id FROM shared_events WHERE id=?', cfg.account + '/im/' + m.message_id).length)
-    return;
-  const group = m.chat_type === 'group' && matches(cfg, m.chat_id, m.content);
+  if (board.q('SELECT id FROM shared_events WHERE id=?', cfg.account + '/im/' + m.message_id).length) return;
+  const group = m.chat_type === 'group' && monitoring(cfg) && matches(cfg, m.chat_id, m.content);
   if (!(dm && cfg.dm) && !group) return;
   const src = {
     kind: 'message',
@@ -368,8 +399,7 @@ export async function send(b, cfg, item, invoke, user) {
   if (item.kind !== 'task' && !c.replySource) throw Error('该卡片未开启对话回执');
   if (s.shared) {
     const share = b.setting('sharing');
-    if (!share.enabled || share.binding !== s.binding || !memberFor(share, s.sender))
-      throw Error('共享授权已变化');
+    if (!sharedSource(share, s)) throw Error('共享授权已变化');
   }
   if (item.kind === 'task') {
     if (c.syncTask === false || s.kind !== 'task' || !cfg.tasks || !cfg.writeTasks)
@@ -404,13 +434,9 @@ export async function send(b, cfg, item, invoke, user) {
   if (personal) {
     if (!user || !cfg.replyDone || item.stage !== 'done' || !(s.dm ? cfg.privateChats : cfg.mentions))
       throw Error('未授权个人完成回复');
-  } else if (
-    s.kind !== 'message' ||
-    !(item.stage === 'done' ? (cfg.replyDone ?? cfg.feedback) : cfg.feedback) ||
-    !(s.dm ? cfg.dm : cfg.groups.some((g) => g.id === s.chat))
-  )
-    throw Error('未启用该会话的回执');
+  } else if (s.kind !== 'message' || !canReplyToBot(cfg, s, item.stage)) throw Error('未启用该会话的回执');
   const status = item.stage === 'waiting' ? '需要补充信息' : labels[stages.indexOf(item.stage)];
+  const body = item.stage === 'done' ? '这项任务已完成。' : 'K-' + c.id + ' · ' + status;
   await invoke([
     'im',
     '+messages-reply',
@@ -420,9 +446,9 @@ export async function send(b, cfg, item, invoke, user) {
     s.message,
     '--idempotency-key',
     item.nonce,
-    '--text',
-    item.stage === 'done' ? '这项任务已完成。' : 'K-' + c.id + ' · ' + status,
-    ...(s.dm ? [] : ['--reply-in-thread']),
+    ...(s.shared && !s.dm
+      ? groupCard(body, 'Agento · K-' + c.id)
+      : ['--text', body, ...(s.dm ? [] : ['--reply-in-thread'])]),
   ]);
 }
 export class Feishu {
@@ -438,11 +464,28 @@ export class Feishu {
     clearTimeout(this.retry);
     clearInterval(this.pump);
   }
+  updateBot(cfg) {
+    const live = this.liveBot;
+    if (
+      !live ||
+      !cfg.enabled ||
+      live.profile !== cfg.profile ||
+      live.account !== cfg.account ||
+      live.dm !== cfg.dm
+    ) {
+      this.restart();
+      return;
+    }
+    // The event listener and outbox both read this object. Editing group
+    // filters in place keeps active shared chats and their replies alive.
+    Object.assign(live, cfg);
+  }
   restart() {
     this.stop();
     if (!this.personal) recoverShared(this.b);
     this.sync = null;
     const cfg = this.b.setting(this.personal ? 'inbox' : 'feishu');
+    this.liveBot = !this.personal && cfg.enabled ? cfg : null;
     this.status = {};
     if (!cfg.enabled) return;
     this.life = new AbortController();
@@ -502,6 +545,27 @@ export class Feishu {
         check,
         status,
       });
+      const share = this.b.setting('sharing');
+      const collect = (m) => receive(this.b, cfg, m);
+      const routeGroup =
+        share.enabled &&
+        share.groupMentions &&
+        cfg.dm &&
+        cfg.account === share.account &&
+        cfg.profile === share.profile
+          ? groupRouter({
+              signal,
+              status,
+              invoke,
+              accept,
+              collect,
+              resolveBot: async () => {
+                const id = await identity(cfg.profile, signal, true);
+                if (id.appAccount !== cfg.appAccount) throw Error('机器人身份已变化');
+                return id.botId;
+              },
+            })
+          : collect;
       let failures = 0;
       const listen = async () => {
         status.message = '连接中';
@@ -523,7 +587,8 @@ export class Feishu {
             if (signal.aborted) return;
             try {
               const m = JSON.parse(line);
-              if (!accept(m)) receive(this.b, cfg, m);
+              if (m.chat_type === 'group') routeGroup(m);
+              else if (!accept(m)) collect(m);
               status.message = '监听中';
               failures = 0;
             } catch {

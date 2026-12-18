@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Board } from '../src/store.mjs';
-import { settings, receive, syncTasks, send } from '../src/feishu.mjs';
+import { botSettings, settings, receive, syncTasks, send } from '../src/feishu.mjs';
 import { launch, bind, track, progress } from '../src/runner.mjs';
 
 function setup(t: { after(fn: () => void): void }) {
@@ -266,4 +266,66 @@ test('a poll begun before a local completion cannot reopen it with stale state',
   );
   assert.equal(b.card(1).stage, 'done');
   assert.equal(b.card(1).source.done, true);
+});
+
+test('legacy bot settings split into independent DM and group subscriptions and reply grants', async (t) => {
+  const { b, cfg } = setup(t);
+  const group = {
+    source: 'groups',
+    profile: cfg.profile,
+    enabled: false,
+    feedback: false,
+    replyDone: false,
+    groups: [],
+  };
+  const paused = { ...botSettings(cfg, group), account: cfg.account };
+  assert.equal(paused.dm, true);
+  assert.equal(paused.enabled, true);
+  assert.deepEqual(paused.groups, cfg.groups);
+  assert.equal(paused.dmFeedback, true);
+  b.set('feishu', paused);
+  receive(b, paused, message);
+  assert.equal(b.list().length, 0);
+  receive(b, paused, { ...message, chat_type: 'p2p', message_id: 'om_dm' });
+  b.edit({ ...b.card(1), replySource: true, stage: 'done' });
+  const item = b.q("SELECT * FROM sends WHERE status='waiting'")[0];
+  let calls = 0;
+  await send(
+    b,
+    paused,
+    item,
+    async () => {
+      calls++;
+    },
+    'user',
+  );
+  assert.equal(calls, 1);
+  assert.throws(() => botSettings(paused, { ...group, enabled: true }), /请选择群/);
+  assert.throws(() => botSettings(paused, { ...group, profile: 'other' }), /其他数据源/);
+  const both = botSettings(paused, { ...group, enabled: true, groups: cfg.groups });
+  assert.equal(both.dm, true);
+  assert.equal(both.replyDone, false);
+  assert.equal(both.dmReplyDone, true);
+  const groupsOnly = {
+    ...botSettings(both, { source: 'dm', enabled: false, profile: cfg.profile, groups: [] }),
+    account: cfg.account,
+  };
+  await assert.rejects(
+    send(
+      b,
+      groupsOnly,
+      item,
+      async () => {
+        calls++;
+      },
+      'user',
+    ),
+  );
+  assert.equal(calls, 1);
+  b.set('feishu', groupsOnly);
+  receive(b, groupsOnly, message);
+  assert.equal(b.list().length, 2);
+  b.edit({ ...b.card(2), replySource: true, stage: 'done' });
+  assert.equal(b.q('SELECT * FROM sends WHERE card=2').length, 0);
+  assert.equal(botSettings(groupsOnly, group).enabled, false);
 });

@@ -50,6 +50,10 @@ Use **Settings → Agento 增强** to choose which conversation controls, file a
 
 Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
 
+## Shared conversations in Kanban
+
+With dsh-connect-agent 0.1.6 or later, you can use a Skill, an owner prompt, both, or neither. Each Feishu sender starts in a separate Git worktree. Further questions reuse that checkout until reset or reconfiguration. Task execution always gets a fresh checkout. Use trusted projects and accounts. Separate checkouts do not isolate credentials or restrict every read.
+
 ## Remote Hermes
 
 In Agento Connections, open the remote Hermes entry. Choose Webapp and enter the Webapp base URL (including any reverse proxy prefix), username and password. Use HTTPS for remote hosts and forward WebSockets through your proxy. Agento stores the encrypted session and discards the password after login. Sign in again if the session expires. Webapp password login must be enabled. OAuth and OIDC are not supported.

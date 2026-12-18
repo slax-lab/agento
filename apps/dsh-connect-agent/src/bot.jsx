@@ -22,17 +22,7 @@ function Authorization({ url, login }) {
   );
 }
 
-export function BotSetup({
-  rpc,
-  profile,
-  select,
-  pending,
-  personal,
-  inbox,
-  onAuthorized,
-  onSkip,
-  controller,
-}) {
+export function BotSetup({ rpc, profile, select, pending, personal, inbox, controller }) {
   const [rows, list] = useState([]),
     [job, set] = useState(),
     [mode, show] = useState(''),
@@ -99,7 +89,6 @@ export function BotSetup({
       if (req !== active.current) return;
     }
     verified({ ...info, authorized: true, userName: state.name });
-    onAuthorized?.(name);
     return true;
   };
   const start = async (kind) => {
@@ -198,14 +187,7 @@ export function BotSetup({
               {job.verifying ? (job.login ? '正在验证个人账号…' : '正在验证应用…') : '正在获取飞书授权链接…'}
             </small>
           )}
-          <button
-            onClick={() => {
-              if (job.login) onSkip?.();
-              stop();
-            }}
-          >
-            {job.login && !personal ? '仅使用机器人' : '取消'}
-          </button>
+          <button onClick={() => stop()}>取消</button>
         </div>
       ) : mode === 'existing' ? (
         <>
