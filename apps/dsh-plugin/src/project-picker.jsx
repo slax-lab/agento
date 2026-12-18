@@ -62,12 +62,12 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
     if (e.key === 'ArrowDown') (current.nextElementSibling || current).focus();
     else if (e.key === 'ArrowUp') (current.previousElementSibling || current).focus();
     else if (e.key === 'ArrowRight') current.click();
-    else if (e.key === 'ArrowLeft' && up) go(parent(path));
+    else if (e.key === 'ArrowLeft' && up) go(page?.parent || parent(path));
     else return;
     e.preventDefault();
   }
   return createPortal(
-    <dialog ref={dialog} className="ac-folders" aria-label="选择远程项目目录" onCancel={cancel}
+    <dialog ref={dialog} className="ac-folders" aria-label={device.local ? '选择项目目录' : '选择远程项目目录'} onCancel={e => { e.preventDefault(); e.stopPropagation(); cancel(); }}
       onKeyDown={e => e.stopPropagation()} onClick={e => { if (e.target === dialog.current) cancel(); }}>
       <div>
         <header>
@@ -76,8 +76,8 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
         </header>
         <form onSubmit={e => { e.preventDefault(); if (input.trim()) go(input.trim()); }}>
           <button type="button" onClick={() => go(undefined)}>主目录</button>
-          <button type="button" disabled={!up} onClick={() => go(parent(path))}>上一级</button>
-          <input aria-label="远程目录路径" placeholder="输入远程路径" disabled={pending} value={input} onChange={e => setInput(e.target.value)} />
+          <button type="button" disabled={!up} onClick={() => go(page?.parent || parent(path))}>上一级</button>
+          <input aria-label={device.local ? '目录路径' : '远程目录路径'} placeholder={device.local ? '输入目录路径' : '输入远程路径'} disabled={pending} value={input} onChange={e => setInput(e.target.value)} />
           <button disabled={pending || !input.trim()}>前往</button>
         </form>
         <input type="search" placeholder="筛选文件夹" aria-label="筛选文件夹" value={filter}
@@ -85,10 +85,10 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
             if (e.key === 'ArrowDown') list.current?.querySelector('button')?.focus();
           }} />
         <div className="ac-folder-list" aria-busy={pending} ref={list} onKeyDown={move}>
-          {pending ? <p role="status">正在读取远程目录…</p> : error ? (
+          {pending ? <p role="status">{device.local ? '正在读取目录…' : '正在读取远程目录…'}</p> : error ? (
             <p role="alert">{error} <button onClick={() => go(target.path)}>重试</button></p>
           ) : folders.length ? folders.map(name => (
-            <button key={name} title={name} onClick={() => go(child(path, name))}>
+            <button key={name} title={name} onClick={() => go(page?.paths?.get(name) || child(path, name))}>
               <IconFolderCloseRegular size={17} /><span>{name}</span><span aria-hidden="true">›</span>
             </button>
           )) : <p>{filter ? '没有匹配的文件夹' : '没有可见的子文件夹'}</p>}

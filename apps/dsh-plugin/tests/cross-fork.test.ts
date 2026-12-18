@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hostname } from 'node:os';
 import { crossFork, dialogue, forkTargets, seedDialogue } from '../src/cross-fork.mjs';
 import { branchText, forkPrompt } from '../src/branch-text.mjs';
 import { trackFork } from '../src/fork-progress.mjs';
@@ -156,4 +157,132 @@ test('cancel never forks, default calls the provider, cross selection only opens
   await Promise.all([fork(req), fork(req)]);
   assert.equal(await fork({ ...req, atSeq: 0 }), 'cross');
   assert.deepEqual(calls, ['original', 'native', 'cross']);
+});
+
+const agent = (id: string, provider: string, name: string, remoteId = id) => ({
+  id,
+  provider,
+  name,
+  remoteId,
+  access: 'ready',
+  status: 'online',
+});
+function pathFixture() {
+  const history = project([turn(1)]);
+  const from = { ...row, cwd: '/work/not in recents' };
+  const sent: string[] = [];
+  const target = { ...agent('new', 'codex', '账号 2 · 办公电脑'), hostName: 'STUDIO.local.' };
+  const src: any = {
+    rows: new Map([['source', { row: from }]]),
+    localIds: new Set(),
+    index: {
+      sessions: [from, { ...from, deviceId: 'new', cwd: '/other' }],
+      devices: [agent('old', 'kimi', 'Studio.local'), target],
+    },
+    ctx: { workspaceRegistry: { list: () => [] } },
+    acquire: () => ({ thread: { history, live: true }, done: () => {} }),
+    call: async (method: string, p: any) => {
+      assert.equal(method, 'forkTo');
+      sent.push(p.cwd);
+      return { id: 'child', remoteId: 'fork', deviceId: p.deviceId };
+    },
+    updateIndex: (index: any) => src.rows.set(sessionId('child'), { row: index.sessions[0] }),
+  };
+  const preview = { action: 'forkPreview', sessionId: 'source', deviceId: 'new' };
+  return { src, from, target, sent, preview };
+}
+
+test('remote Kimi and Codex on one machine default to the source path and respect an explicit folder change', async () => {
+  const { src, from, sent, preview } = pathFixture();
+  const { revision, defaultCwd } = await crossFork(src, preview);
+  assert.equal(defaultCwd, from.cwd);
+  const write = { ...preview, action: 'forkTo', confirm: 'source', revision };
+  await crossFork(src, write);
+  await crossFork(src, { ...write, cwd: '/chosen' });
+  assert.deepEqual(sent, [from.cwd, '/chosen']);
+  from.cwd = '/changed';
+  await assert.rejects(crossFork(src, write), /变化/);
+  assert.equal(sent.length, 2);
+});
+
+test('a different or ambiguous host requires explicit project selection even if recent paths match', async () => {
+  const { src, from, target, sent, preview } = pathFixture();
+  src.index.sessions[1].cwd = from.cwd;
+  const same = await crossFork(src, preview);
+  src.index.devices.push(agent('extra', 'kimi', 'studio.local'));
+  assert.equal((await crossFork(src, preview)).defaultCwd, undefined);
+  src.index.devices.pop();
+  target.hostName = 'other.local';
+  await assert.rejects(
+    crossFork(src, { ...preview, action: 'forkTo', confirm: 'source', revision: same.revision }),
+    /变化/,
+  );
+  const { defaultCwd, revision } = await crossFork(src, preview);
+  assert.equal(defaultCwd, undefined);
+  const write = { ...preview, revision, action: 'forkTo', confirm: 'source' };
+  await assert.rejects(crossFork(src, write), /不可用/);
+  await crossFork(src, { ...write, cwd: '/selected' });
+  assert.deepEqual(sent, ['/selected']);
+  src.index.devices = [agent('old', 'kimi', 'Mac'), agent('new', 'codex', 'Mac')];
+  assert.equal((await crossFork(src, preview)).defaultCwd, undefined);
+});
+
+test('local agents inherit the DSH session cwd and never a synthetic or missing path', async () => {
+  const { src, from, preview } = pathFixture();
+  src.index.devices = [
+    agent('old', 'kimi-local', 'Kimi', 'localhost'),
+    agent('new', 'codex-local', 'Codex', 'localhost'),
+  ];
+  assert.equal((await crossFork(src, preview)).defaultCwd, from.cwd);
+  from.cwd = '/';
+  assert.equal((await crossFork(src, preview)).defaultCwd, undefined);
+  src.rows.clear();
+  src.localIds.add('source');
+  const events = seedDialogue(messages);
+  let disposed = false;
+  src.ctx.get = () => ({
+    observeSession: async () => ({
+      header: { id: 'source', cwd: '/work/native' },
+      cursor: events.length - 1,
+      data: { readEvents: async () => events },
+      [Symbol.dispose]: () => {
+        disposed = true;
+      },
+    }),
+  });
+  assert.equal((await crossFork(src, preview)).defaultCwd, '/work/native');
+  assert.equal(disposed, true);
+});
+
+test('a local fork registers an unseen directory in DSH only on confirmation and attaches to its canonical workspace', async () => {
+  const { src, from, preview } = pathFixture();
+  src.index.devices = [agent('old', 'kimi-local', 'Kimi', 'localhost')];
+  const registered: string[] = [],
+    attached: string[] = [];
+  src.ctx.workspaceRegistry.create = async (path: string) => {
+    registered.push(path);
+    return { path: '/canonical', attachSession: async (id: string) => attached.push(id) };
+  };
+  src.ctx.get = () => ({
+    create: async (header: any) => {
+      assert.equal(header.cwd, '/canonical');
+      return header;
+    },
+  });
+  src.ctx.agents = { createFromData: async () => ({ dispose: async () => {} }) };
+  const input = { ...preview, deviceId: 'dsh' };
+  const { revision } = await crossFork(src, input);
+  assert.deepEqual(registered, []);
+  const child = await crossFork(src, { ...input, action: 'forkTo', confirm: 'source', revision });
+  assert.deepEqual(registered, [from.cwd]);
+  assert.deepEqual(attached, [child.id]);
+});
+
+test('a remote connection to this host only preselects a known DSH project', async () => {
+  const { src, from, preview } = pathFixture();
+  src.index.devices[0].hostName = hostname();
+  const input = { ...preview, deviceId: 'dsh' };
+  assert.equal((await crossFork(src, input)).defaultCwd, undefined);
+  src.ctx.workspaceRegistry.list = () => [{ path: from.cwd }];
+  assert.equal((await crossFork(src, input)).defaultCwd, from.cwd);
 });

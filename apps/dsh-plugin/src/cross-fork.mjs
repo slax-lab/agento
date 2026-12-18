@@ -1,5 +1,7 @@
 import { forkPrompt } from './branch-text.mjs';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { localAgentIDs } from '@agento/core/local-launch';
 import { splitMedia } from '@agento/core/media';
 import { visibleUserText, sessionId } from './history.mjs';
 import { draftTargets } from './draft-routing.mjs';
@@ -13,6 +15,57 @@ const local = 'dsh';
 const limit = 180000;
 const paths = (source) => source.ctx.workspaceRegistry.list().filter((w) => w.path?.startsWith('/'));
 
+// Agent ids are scoped to a provider/account. Only local adapters and
+// unambiguous machine names identify a shared filesystem. Cloud repository
+// names and arbitrary aliases are not filesystem identities.
+const hostKey = (name) =>
+  name
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/\.local$/, '');
+const localAdapter = (d) => d?.remoteId === 'localhost' && localAgentIDs.includes(d.provider);
+
+function remoteHost(device) {
+  if (!device || !['codex', 'kimi'].includes(device.provider)) return;
+  const name = device.hostName || device.name?.replace(/^账号 \d+ · /, '');
+  if (!name || (!device.hostName && !/^[^./]+\.local\.?$/i.test(name))) return;
+  return hostKey(name);
+}
+
+function sharedPath(source, id, targetId, cwd) {
+  if (
+    typeof cwd !== 'string' ||
+    !cwd.startsWith('/') ||
+    cwd === '/' ||
+    cwd.includes('\0') ||
+    cwd.length > 4096
+  )
+    return;
+  const devices = source.index.devices;
+  const origin = source.rows.get(id)?.row;
+  const from = devices.find((d) => d.id === origin?.deviceId);
+  const to = devices.find((d) => d.id === targetId);
+  const fromLocal = origin ? localAdapter(from) : source.localIds.has(id);
+  const toLocal = targetId === local || localAdapter(to);
+  if (fromLocal && toLocal) return cwd;
+  const here = hostKey(hostname());
+  const host = fromLocal ? here : remoteHost(from);
+  if (!host || host !== (toLocal ? here : remoteHost(to))) return;
+  const providers = devices
+    .filter((d) => d.status === 'online' && remoteHost(d) === host)
+    .map((d) => d.provider);
+  if (new Set(providers).size !== providers.length) return;
+  // A matching remote name alone cannot preselect an unknown local path.
+  if (!fromLocal && toLocal) {
+    const known =
+      targetId === local
+        ? paths(source).some((w) => w.path === cwd)
+        : source.index.sessions.some((s) => s.deviceId === targetId && s.cwd === cwd);
+    if (!known) return;
+  }
+  return cwd;
+}
+
 export function forkTargets(source, id) {
   const row = source.rows.get(id)?.row;
   if (!row && !source.localIds.has(id)) throw Error('找不到原对话');
@@ -25,7 +78,7 @@ export function forkTargets(source, id) {
   if (
     row &&
     enabled(source.preferences?.state, 'handoff') &&
-    projects.length &&
+    (projects.length || source.ctx.workspaceRegistry.create) &&
     source.ctx.get('sessionData')
   )
     devices.unshift({
@@ -38,7 +91,6 @@ export function forkTargets(source, id) {
   return {
     provider: row?.provider,
     current: current?.label || (row ? row.provider : 'DSH · 本机'),
-    cwd: row?.cwd || projects.find((w) => w.sessionIds.includes(id))?.path,
     devices,
   };
 }
@@ -104,7 +156,10 @@ async function read(source, { sessionId: id, atSeq, turn }) {
         ['side', 'subagent'].includes(snapshot.header.origin)
       )
         throw Error(changed);
-      return dialogue(await snapshot.data.readEvents(0, (atSeq ?? snapshot.cursor) + 1), atSeq);
+      return {
+        cwd: snapshot.header.cwd || paths(source).find((w) => w.sessionIds.includes(id))?.path,
+        messages: dialogue(await snapshot.data.readEvents(0, (atSeq ?? snapshot.cursor) + 1), atSeq),
+      };
     } finally {
       snapshot[Symbol.dispose]();
     }
@@ -144,7 +199,7 @@ async function read(source, { sessionId: id, atSeq, turn }) {
     const end = cutoff && h.keys.findIndex((k, i) => k.turnId === cutoff && h.records[i].type === 'turn/end');
     if (cutoff && !(end >= 0)) throw Error(changed);
     const records = cutoff ? h.records.slice(0, end + 1) : h.records;
-    return dialogue(records);
+    return { cwd: source.rows.get(id)?.row.cwd, messages: dialogue(records) };
   } finally {
     done();
   }
@@ -213,14 +268,20 @@ export function seedDialogue(messages, title) {
 }
 
 async function importDSH(source, cwd, messages, title) {
-  const workspace = paths(source).find((w) => w.path === cwd);
+  // DSH canonicalizes the local directory and reuses any existing registration.
+  // Only the confirmed target directory reaches the workspace registry.
+  const workspace =
+    paths(source).find((w) => w.path === cwd) || (await source.ctx.workspaceRegistry.create?.(cwd));
   if (!workspace) throw Error(unavailable);
   const id = randomUUID(),
     seed = seedDialogue(messages, title),
     signal = AbortSignal.timeout(30000);
   const data = await source.ctx
     .get('sessionData')
-    .create({ version: 4, id, createdAt: seed[0].time, cwd, isSeeded: false }, { seed, signal });
+    .create(
+      { version: 4, id, createdAt: seed[0].time, cwd: workspace.path, isSeeded: false },
+      { seed, signal },
+    );
   const handle = await source.ctx.agents.createFromData(data, { mode: 'create', signal });
   await handle.dispose();
   await workspace.attachSession(id);
@@ -229,18 +290,27 @@ async function importDSH(source, cwd, messages, title) {
 
 export async function crossFork(source, input) {
   await requireFeature(source, 'handoff');
-  const { sessionId: id, deviceId, cwd, action } = input;
+  const { sessionId: id, deviceId, action } = input;
   if (typeof id !== 'string' || typeof deviceId !== 'string') throw Error(unavailable);
-  const messages = await read(source, input);
-  const revision = sessionId(JSON.stringify([id, deviceId, input.atSeq, input.turn, messages]));
+  const { messages, cwd: original } = await read(source, input);
+  const defaultCwd = sharedPath(source, id, deviceId, original);
+  const revision = sessionId(JSON.stringify([id, deviceId, defaultCwd, input.atSeq, input.turn, messages]));
   if (action === 'forkPreview') {
     if (deviceId !== local) forkPrompt(messages);
-    return { revision, count: messages.length, last: messages.at(-1).text.slice(0, 150) };
+    return { revision, defaultCwd, count: messages.length, last: messages.at(-1).text.slice(0, 150) };
   }
   if (action !== 'forkTo' || input.confirm !== id || revision !== input.revision) throw Error(changed);
   await requireFeature(source, 'handoff');
   const target = forkTargets(source, id).devices.find((d) => d.id === deviceId);
-  if (!target || typeof cwd !== 'string' || !cwd.startsWith('/') || cwd.includes('\0') || cwd.length > 4096)
+  const cwd = input.cwd ?? defaultCwd;
+  if (
+    !target ||
+    typeof cwd !== 'string' ||
+    cwd === '/' ||
+    !cwd.startsWith('/') ||
+    cwd.includes('\0') ||
+    cwd.length > 4096
+  )
     throw Error(unavailable);
   if (deviceId === local) {
     const name = source.rows.get(id)?.row.title || messages[0].text;

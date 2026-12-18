@@ -35,7 +35,7 @@ export type HubAdapter = {
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
-export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
+export type HubDevice = { id: string; hostName?: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
 type RemovedDevice = Pick<HubDevice, 'id' | 'name' | 'provider' | 'remoteId'>;
 function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
@@ -229,6 +229,7 @@ export class AgentHub {
             found.add(id);
             const access = account.id !== 'codex' || d.pairing === 'paired' ? 'ready' : d.pairing === 'unknown' ? 'unknown' : 'pairing-required';
             const prior = this.devices.get(id);
+            const hostName = typeof d.host_name === 'string' ? d.host_name.trim() || undefined : undefined;
             const offlineCache = (access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache))
               || (account.id === 'deepseek' && d.status === 'offline' && prior?.access === 'ready');
             const reconnected = prior?.status !== 'online' && d.status === 'online' && access === 'ready';
@@ -240,9 +241,10 @@ export class AgentHub {
             if (prior?.access === 'ready' && access === 'ready' && prior.status === 'online' &&
                 d.status === 'online' && this.loadingDevices.has(id)) {
               prior.name = d.alias || '我的 Mac';
+              prior.hostName = hostName;
               continue;
             }
-            this.devices.set(id, { ...prior, id, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
+            this.devices.set(id, { ...prior, id, hostName, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
               reconnecting: d.status === 'online' ? prior?.reconnecting : undefined,
               status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });

@@ -916,3 +916,9 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
 .ac-fork-dialog [role=alert] { color:var(--dsw-alias-label-error, #dc5858); font-size:13px }
 .ac-fork-dialog button:disabled { opacity:.5; cursor:default }
 .ac-branch-context section { max-height:min(42vh, 380px); overflow:auto; overscroll-behavior:contain }
+.ac-fork-dialog label .ac-fork-path {
+  display:flex; align-items:center; gap:8px; flex:0 1 74%; min-width:0; padding:6px 9px;
+  border:1px solid var(--dsw-alias-border-l2); text-align:left;
+}
+.ac-fork-path bdi { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.ac-fork-path svg, .ac-fork-path i { flex:none; color:var(--dsw-alias-label-secondary); font-style:normal }

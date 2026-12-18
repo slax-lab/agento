@@ -249,7 +249,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     name: 'shell.overlay', id: 'agent-connect.sidebar',
   }, props => <>
     <ForkNotice store={notice} />
-    <ForkDialog store={chooser.store} />
+    <ForkDialog store={chooser.store} workspace={ctx.uiWorkspace} />
     <RemovalDialog store={removal} />
 
     <FolderIndicators {...props} />

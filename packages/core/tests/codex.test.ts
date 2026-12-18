@@ -128,8 +128,10 @@ test('Codex completion summary preserves user and tool items while finalizing th
 test('Device discovery paginates and maps real environment IDs without starting a CLI', async () => {
   const token = 'header.' + base64(JSON.stringify({ exp: Date.now() / 1000 + 3600, 'https://api.openai.com/auth': { chatgpt_account_id: 'account' } })) + '.signature';
   const requests: string[] = [];
-  const io = { load: async () => ({ accessToken: token, refreshToken: 'refresh', expiresAt: Date.now() + 3600000 }), request: async (url: string) => { requests.push(url); return { status: 200, text: JSON.stringify(requests.length === 1 ? { items: [{ env_id: 'one', online: true, display_name: 'Mac' }], cursor: 'next' } : { items: [{ env_id: 'two', online: false }], cursor: null }) }; } } as unknown as CodexIO;
+  const io = { load: async () => ({ accessToken: token, refreshToken: 'refresh', expiresAt: Date.now() + 3600000 }), request: async (url: string) => { requests.push(url); return { status: 200, text: JSON.stringify(requests.length === 1 ? { items: [{ env_id: 'one', online: true, display_name: 'Mac', host_name: 'studio.local' }], cursor: 'next' } : { items: [{ env_id: 'two', online: false }], cursor: null }) }; } } as unknown as CodexIO;
   const client = new CodexClient(io); await client.restore(); const result = await client.devices();
+  assert.equal(result.devices[0].alias, 'Mac');
+  assert.equal(result.devices[0].host_name, 'studio.local');
   assert.deepEqual(result.devices.map(d => d.device_id), ['one', 'two']); assert.match(requests[1], /cursor=next/);
 });
 

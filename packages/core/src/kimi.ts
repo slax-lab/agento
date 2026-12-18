@@ -12,7 +12,7 @@ import { type AgentCapabilities, type SendOptions, type DeviceOptions, type Sess
 type FileUpload = { name: string; data: string; boundary: string; mime: string };
 type KimiServer = { name: string; url: string; headers: { Authorization: string }; transport: 'http' };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
-export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
+export type Device = { device_id: string; alias: string; host_name?: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };

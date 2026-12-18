@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agento → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.94`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.95`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -44,7 +44,7 @@ Open Agento Connections settings. Add a remote device or enable a configured loc
 
 ## Agento enhancements
 
-Choose **Fork** from the sidebar or a completed reply. Keep the current agent for a native fork. With **Agent handoff** enabled, you can select another device and project. DSH imports individual messages. Other agents receive the visible text through the selected turn as one message and may bill for the reply. Attachments, tools and workspace files stay behind.
+Choose **Fork** from the sidebar or a completed reply. Keep the current agent for a native fork. With **Agent handoff** enabled, choose another agent. On the same device, the original directory is selected by default. Click the path to change it. For remote Codex and Kimi Code, the folder picker browses the target device. When switching devices, select a project before confirming. DSH imports individual messages. Other agents receive the visible text through the selected turn as one message and may bill for the reply. Attachments, tools and workspace files stay behind.
 
 Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
 

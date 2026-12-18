@@ -352,7 +352,8 @@ export class CodexClient {
     let cursor: string | undefined, items: any[] = [];
     do { const page = await this.backend('/environments?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')); items.push(...page.items); cursor = page.cursor; } while (cursor && items.length < 1000);
     const clientId = this.credentials?.clientId;
-    const devices: Device[] = items.map(e => ({ device_id: e.env_id, alias: e.display_name || e.host_name || e.name || 'Codex 主机', status: e.online ? 'online' : 'offline', platform: e.os, pairing: 'unpaired' }));
+    const devices: Device[] = items.map(e => ({ device_id: e.env_id, alias: e.display_name || e.host_name || e.name || 'Codex 主机',
+      ...(typeof e.host_name === 'string' && e.host_name && { host_name: e.host_name }), status: e.online ? 'online' : 'offline', platform: e.os, pairing: 'unpaired' }));
     // Account discovery and controller enrollment do not grant access to a host.
     // Read each host's paired clients, matching this application's own client ID.
     let at = 0;

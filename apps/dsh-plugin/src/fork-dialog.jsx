@@ -1,6 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { rpc, useRequest } from './requests.jsx';
+import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { ProjectPicker } from './project-picker.jsx';
 import { brandIcon } from './brand.mjs';
 
@@ -33,12 +41,12 @@ export function forkChooser(store, sessions) {
   return { store, choose, close: () => store.getSnapshot()?.finish(null) };
 }
 
-export function ForkDialog({ store }) {
+export function ForkDialog({ store, workspace }) {
   const choice = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  return choice && createPortal(<Choice {...choice} />, document.body);
+  return choice && createPortal(<Choice {...choice} workspace={workspace} />, document.body);
 }
 
-function Choice({ point, finish }) {
+function Choice({ point, finish, workspace }) {
   const dialog = useRef(null);
   const { data, error } = useRequest('tools', { action: 'forkTargets', sessionId: point.sessionId });
   const [id, pick] = useState('');
@@ -83,7 +91,7 @@ function Choice({ point, finish }) {
           </span>
         </label>
         {device ? (
-          <Transfer key={id} {...{ device, point, busy, lock, finish, cancel }} source={data.cwd} />
+          <Transfer key={id} {...{ device, point, busy, lock, finish, cancel, workspace }} />
         ) : (
           <>
             <small>
@@ -104,18 +112,31 @@ function Choice({ point, finish }) {
   );
 }
 
-function Transfer({ device, point, busy, lock, finish, cancel, source }) {
+function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
   const { data, error } = useRequest('tools', { action: 'forkPreview', deviceId: device.id, ...point });
   const [projects, list] = useState(device.projects);
-  const [cwd, choose] = useState(
-    projects.includes(source) ? source : projects.length === 1 ? projects[0] : '',
-  );
+  const [override, choose] = useState();
+  const cwd = override ?? data?.defaultCwd ?? '';
   const [picker, show] = useState(false);
   const [failure, fail] = useState('');
   const saving = useRef(false);
   const native = device.id === 'dsh',
     cursor = device.provider === 'cursor';
-  const folders = !device.local && ['kimi', 'codex'].includes(device.provider);
+  const remoteFolders = !device.local && ['kimi', 'codex'].includes(device.provider);
+  const localFolders = device.local && !!workspace.listDirectory;
+  const browseLocal = useCallback(
+    async (_id, path, signal) => {
+      const result = await workspace.listDirectory(path, signal);
+      return {
+        path: result.path,
+        truncated: result.truncated,
+        folders: result.entries.map((entry) => entry.name),
+        paths: new Map(result.entries.map((entry) => [entry.name, entry.path])),
+        parent: result.crumbs.at(-2)?.path,
+      };
+    },
+    [workspace],
+  );
   useEffect(() => {
     if (!['cursor', 'opencode-web'].includes(device.provider)) return;
     const controller = new AbortController();
@@ -127,7 +148,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, source }) {
     return () => controller.abort();
   }, [device]);
   const path = cursor ? '/' + cwd.trim().replace(/^\//, '') : cwd;
-  const valid = cursor ? /^\/[\w-]+\/[\w.-]+$/.test(path) : path.startsWith('/');
+  const valid = cursor ? /^\/[\w-]+\/[\w.-]+$/.test(path) : path.startsWith('/') && path !== '/';
   async function create() {
     if (saving.current || !data || !valid) return;
     saving.current = true;
@@ -158,43 +179,39 @@ function Transfer({ device, point, busy, lock, finish, cancel, source }) {
     <>
       <label>
         目标项目
-        <span>
-          {native || folders ? (
-            <select
-              disabled={busy}
+        {remoteFolders || localFolders ? (
+          <button
+            type="button"
+            className="ac-fork-path"
+            aria-label="目标项目"
+            aria-haspopup="dialog"
+            disabled={busy || !data}
+            onClick={() => show(true)}
+            title={cwd || undefined}
+          >
+            <IconFolderCloseRegular size={16} />
+            <bdi dir="ltr">{cwd || (remoteFolders ? '选择远程文件夹…' : '选择文件夹…')}</bdi>
+            <i aria-hidden="true">›</i>
+          </button>
+        ) : (
+          <span>
+            <input
+              disabled={busy || !data}
               aria-label="目标项目"
+              list="ac-branch-paths"
               value={cwd}
+              placeholder={cursor ? 'owner/repo' : '项目绝对路径'}
               onChange={(e) => choose(e.target.value)}
-            >
-              <option value="">选择项目</option>
-              {options}
-              {cwd && !projects.includes(cwd) && <option value={cwd}>{cwd}</option>}
-            </select>
-          ) : (
-            <>
-              <input
-                disabled={busy}
-                aria-label="目标项目"
-                list="ac-branch-paths"
-                value={cwd}
-                placeholder={cursor ? 'owner/repo' : '项目绝对路径'}
-                onChange={(e) => choose(e.target.value)}
-              />
-              <datalist id="ac-branch-paths">{options}</datalist>
-            </>
-          )}
-          {folders && (
-            <button disabled={busy} onClick={() => show(true)}>
-              浏览
-            </button>
-          )}
-        </span>
+            />
+            <datalist id="ac-branch-paths">{options}</datalist>
+          </span>
+        )}
       </label>
       {picker && (
         <ProjectPicker
           device={device}
           initial={cwd}
-          browse={browse}
+          browse={remoteFolders ? browse : browseLocal}
           cancel={() => show(false)}
           choose={(path) => {
             choose(path);
