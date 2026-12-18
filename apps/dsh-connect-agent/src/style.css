@@ -1027,3 +1027,33 @@
 .kb .kb-bot [role='alert'] {
   color: #cf6239;
 }
+.kb .kb-provider.inbox > span {
+  background: color-mix(in srgb, #1aa985 10%, var(--bg));
+  color: #169875;
+}
+.kb .kb-bot .kb-auth-box {
+  display: grid;
+  justify-items: center;
+}
+.kb .kb-auth {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+.kb .kb-auth canvas {
+  width: 154px !important;
+  height: 154px !important;
+  border-radius: 10px;
+}
+.kb .kb-auth > div {
+  display: grid;
+  gap: 6px;
+  max-width: 190px;
+}
+.kb .kb-auth-box button {
+  color: var(--muted);
+  border: 0;
+  background: none;
+}

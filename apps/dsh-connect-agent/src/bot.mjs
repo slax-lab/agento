@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { hasAccess, inboxScopes } from './inbox.mjs';
 import { call, env, identity } from './feishu.mjs';
 
 export async function profiles(signal) {
@@ -17,6 +18,7 @@ export async function verifyBot(profile, signal) {
 // The non-interactive CLI prints the registration URL on its own stderr line.
 // Keep the short-lived link out of board snapshots, diagnostics and storage.
 function link(line) {
+  if (typeof line !== 'string') return;
   const raw = line.trim();
   if (!/^https:\/\/\S+$/.test(raw) || !URL.canParse(raw)) return;
   const u = new URL(raw);
@@ -32,11 +34,93 @@ function link(line) {
 }
 
 export class BotSetup {
-  constructor(start = spawn, verify = verifyBot) {
+  constructor(start = spawn, verify = verifyBot, status = identity) {
+    this.status = status;
     this.spawn = start;
     this.verify = verify;
   }
-  start({ mode, appId = '', secret = '' }) {
+  async login(cfg, signal) {
+    if (this.current?.pending) throw Error('已有授权进行中，请完成或取消');
+    const scopes = inboxScopes(cfg);
+    if (!scopes.length) throw Error('请先选择个人收件内容');
+    const { profile } = cfg;
+    const prior = await this.status(profile, signal, 'user');
+    signal.throwIfAborted();
+    if (hasAccess(prior, cfg)) return { authorized: true, name: prior.userName };
+    if (this.current?.pending) throw Error('已有授权进行中，请完成或取消');
+    const args = [
+      ...(profile ? ['--profile', profile] : []),
+      'auth',
+      'login',
+      '--json',
+      '--scope',
+      scopes.join(' '),
+    ];
+    const child = this.spawn('lark-cli', args, { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const id = randomUUID(),
+      life = new AbortController();
+    const job = (this.current = {
+      id,
+      pending: true,
+      view: { id },
+      stop: () => {
+        life.abort();
+        if (child.exitCode == null) child.kill();
+      },
+    });
+    const finish = (result) => {
+      if (!job.pending) return;
+      clearTimeout(job.timer);
+      job.pending = false;
+      job.view = { id, ...result };
+      job.stop = null;
+    };
+    const expire = () => {
+      const stop = job.stop;
+      finish({ error: '二维码已过期，请重新授权' });
+      stop?.();
+    };
+    job.timer = setTimeout(expire, 300000);
+    job.timer.unref();
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', (line) => {
+      if (!job.pending || job.view.url) return;
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (event?.event !== 'device_authorization') return;
+      const url = link(event.verification_uri_complete);
+      if (!url) {
+        finish({ error: '飞书授权链接无效，请重新授权' });
+        child.kill();
+        return;
+      }
+      job.view = { id, url };
+      if (event.expires_in > 0 && event.expires_in < 300) {
+        clearTimeout(job.timer);
+        job.timer = setTimeout(expire, event.expires_in * 1000);
+        job.timer.unref();
+      }
+    });
+    child.once('error', () => finish({ error: '无法启动飞书登录，请检查 lark-cli' }));
+    child.once('close', async (code) => {
+      if (!job.pending) return;
+      if (code !== 0) return finish({ error: '授权未完成，请检查应用权限或重新扫码' });
+      job.view = { id, verifying: true };
+      try {
+        const next = await this.status(profile, life.signal, 'user');
+        if (next.appId !== prior.appId || !hasAccess(next, cfg)) throw Error();
+        finish({ authorized: true, name: next.userName });
+      } catch {
+        finish({ error: '未获得所选权限，请检查应用配置并重新授权' });
+      }
+    });
+    return { id };
+  }
+  start({ mode, appId = '', secret = '', personal = false }) {
     if (this.current?.pending) throw Error('正在配置机器人，请先完成或取消');
     const quick = mode === 'quick';
     if (
@@ -94,16 +178,18 @@ export class BotSetup {
         });
       job.view = { id, verifying: true };
       try {
-        const bot = await this.verify(profile, life.signal);
+        const bot = personal
+          ? await this.status(profile, life.signal)
+          : await this.verify(profile, life.signal);
         if (!quick && bot.appId !== appId) throw Error();
-        finish({ profile, bot });
+        finish({ profile, bot: { appId: bot.appId, name: bot.name } });
       } catch {
         finish({ error: '配置已写入 CLI，验证失败。请检查应用凭据、网络与机器人能力，再从列表选择并验证。' });
       }
     });
     return { id };
   }
-  /** @returns {{ id: string, url?: string, verifying?: boolean, error?: string, profile?: string, bot?: {appId:string,name:string} }} */
+  /** @returns {{ id: string, authorized?: boolean, name?: string, url?: string, verifying?: boolean, error?: string, profile?: string, bot?: {appId:string,name:string} }} */
   state(id) {
     if (!id || this.current?.id !== id) throw Error('配置已结束，请重新开始');
     return this.current.view;

@@ -104,8 +104,9 @@ export class Board {
     return this.card(row.lastInsertRowid);
   }
   notify(c, stage) {
-    const opt = this.setting('feishu'),
-      s = c.source;
+    const s = c.source;
+    if (s?.kind === 'personal') return;
+    const opt = this.setting(s?.kind === 'task' ? 'inbox' : 'feishu');
     if (
       s?.shared &&
       (stage !== 'done' ||
@@ -212,8 +213,9 @@ export class Board {
       cards: this.list(),
       sharing: this.setting('sharing'),
       settings: this.setting('feishu'),
+      inbox: this.setting('inbox'),
       github: this.setting('github'),
-      failures: this.q("SELECT id,card,error FROM sends WHERE status IN ('error','check')"),
+      failures: this.q("SELECT id,card,kind,error FROM sends WHERE status IN ('error','check')"),
     };
   }
 }

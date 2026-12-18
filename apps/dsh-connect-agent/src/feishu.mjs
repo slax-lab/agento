@@ -1,3 +1,4 @@
+import { hasAccess, syncMessages } from './inbox.mjs';
 import { shareInbox, recoverShared } from './sharing.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -51,6 +52,12 @@ export async function call(profile, args, signal) {
     result = JSON.parse(stdout);
   } catch (e) {
     signal?.throwIfAborted();
+    if (
+      args[0] === 'auth' &&
+      args[1] === 'status' &&
+      /not configured|no profile|config init|未配置/i.test(e.stderr || '')
+    )
+      throw Error('请先快速创建或接入已有飞书应用');
     if (e.code === 'ENOENT') throw Error('未找到 lark-cli，请安装后重启 DSH');
     throw Error('飞书请求失败，请检查 CLI 登录、身份及应用权限');
   }
@@ -58,16 +65,23 @@ export async function call(profile, args, signal) {
   return result.data ?? result;
 }
 export async function identity(profile, signal, verify = false) {
-  const auth = await call(profile, ['auth', 'status', '--json', ...(verify ? ['--verify'] : [])], signal);
-  if (verify && auth.identities?.bot?.verified !== true)
+  const auth = await call(profile, ['auth', 'status', ...(verify ? ['--verify'] : [])], signal);
+  if (verify === true && auth.identities?.bot?.verified !== true)
     throw Error('机器人验证失败，请检查应用凭据、网络与机器人能力');
   if (!auth.appId) throw Error('请先配置飞书 CLI');
-  const user = auth.userOpenId || auth.identities?.user?.openId;
+  const info = auth.identities?.user;
+  const user = auth.userOpenId || info?.openId;
   return {
     account: createHash('sha256')
       .update(JSON.stringify([auth.appId, user]))
       .digest('hex'),
+    appAccount: createHash('sha256')
+      .update(JSON.stringify([auth.appId, null]))
+      .digest('hex'),
     user,
+    available: !!info?.available && (!verify || info.verified === true),
+    scope: info?.scope,
+    userName: info?.userName,
     appId: auth.appId,
     name: auth.identities?.bot?.appName || auth.appId,
   };
@@ -234,6 +248,7 @@ export async function send(b, cfg, item, invoke, user) {
   const c = b.card(item.card),
     s = c.source;
   if (!cfg.enabled || cfg.account !== s.account || cfg.profile !== s.profile) throw Error('飞书连接已变化');
+  if (s.kind === 'personal') throw Error('个人消息仅供收录');
   if (s.shared) {
     const share = b.setting('sharing');
     if (!share.enabled || share.binding !== s.binding || !share.members.some((m) => m.id === s.sender))
@@ -309,7 +324,8 @@ export async function send(b, cfg, item, invoke, user) {
   ]);
 }
 export class Feishu {
-  constructor(b, agent) {
+  constructor(b, agent, personal = false) {
+    this.personal = personal;
     this.agent = agent;
     this.b = b;
     this.restart();
@@ -322,9 +338,9 @@ export class Feishu {
   }
   restart() {
     this.stop();
-    recoverShared(this.b);
+    if (!this.personal) recoverShared(this.b);
     this.sync = null;
-    const cfg = this.b.setting('feishu');
+    const cfg = this.b.setting(this.personal ? 'inbox' : 'feishu');
     this.status = {};
     if (!cfg.enabled) return;
     this.life = new AbortController();
@@ -333,18 +349,32 @@ export class Feishu {
       signal.throwIfAborted();
       const result = await call(cfg.profile, args, signal);
       signal.throwIfAborted();
+      if (this.personal && args[0] === 'im') await check();
       return result;
     };
     const check = async () => {
       const id = await identity(cfg.profile, signal);
       signal.throwIfAborted();
-      if (id.account !== cfg.account) throw Error('飞书身份变化，请重新连接');
+      if (this.personal) {
+        if (id.account !== cfg.account || !hasAccess(id, cfg)) throw Error('请重新授权个人收件箱');
+      } else {
+        if (
+          cfg.appAccount
+            ? id.appAccount !== cfg.appAccount
+            : id.account !== cfg.account && id.appAccount !== cfg.account
+        )
+          throw Error('飞书应用变化，请重新连接');
+        if (!cfg.appAccount) {
+          cfg.appAccount = id.appAccount;
+          this.b.set('feishu', cfg);
+        }
+      }
       return id.user;
     };
     const status = this.status;
-    const accept = shareInbox(this.b, cfg, { agent: this.agent, signal, invoke, check, status });
 
-    if (cfg.dm || cfg.groups.length) {
+    if (!this.personal && (cfg.dm || cfg.groups.length)) {
+      const accept = shareInbox(this.b, cfg, { agent: this.agent, signal, invoke, check, status });
       let failures = 0;
       const listen = async () => {
         status.message = '连接中';
@@ -390,28 +420,45 @@ export class Feishu {
       };
       void listen();
     }
-    let syncing = false;
-    this.sync = async () => {
-      if (!cfg.tasks || syncing || signal.aborted) return;
-      syncing = true;
-      status.task = '同步中';
-      try {
-        await syncTasks(this.b, cfg, invoke, await check());
-        status.task = '已同步 · ' + new Date().toTimeString().slice(0, 5);
-      } catch (e) {
-        status.task = e.message;
-      } finally {
-        syncing = false;
-      }
-    };
-    if (cfg.tasks) {
+    if (this.personal) {
+      let syncing = false;
+      this.sync = async () => {
+        if (syncing || signal.aborted) return;
+        syncing = true;
+        status.inbox = '同步中';
+        try {
+          const user = await check();
+          const errors = [];
+          for (const [key, label] of [
+            ['tasks', '任务'],
+            ['mentions', '@ 我'],
+            ['privateChats', '私聊'],
+          ]) {
+            if (!cfg[key] || signal.aborted) continue;
+            try {
+              if (key === 'tasks') await syncTasks(this.b, cfg, invoke, user);
+              else await syncMessages(this.b, cfg, invoke, user, key);
+            } catch (e) {
+              errors.push(label + '同步失败 · ' + e.message);
+            }
+          }
+          status.inbox = errors.join('，') || '已同步 · ' + new Date().toTimeString().slice(0, 5);
+        } catch (e) {
+          status.inbox = e.message;
+        } finally {
+          syncing = false;
+        }
+      };
       void this.sync();
       this.poll = setInterval(this.sync, 120000);
     }
     let busy = false;
     this.pump = setInterval(async () => {
       if (busy) return;
-      const item = this.b.q("SELECT * FROM sends WHERE status='waiting' ORDER BY id LIMIT 1")[0];
+      const item = this.b.q(
+        "SELECT * FROM sends WHERE status='waiting' AND kind=? ORDER BY id LIMIT 1",
+        this.personal ? 'task' : 'message',
+      )[0];
       if (!item) return;
       busy = true;
       this.b.run("UPDATE sends SET status='sending' WHERE id=?", item.id);

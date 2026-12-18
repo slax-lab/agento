@@ -5,6 +5,7 @@ import { labels, stages } from './stages.mjs';
 
 import * as Switch from '@radix-ui/react-switch';
 import {
+  Inbox,
   ArrowRight,
   Users,
   ChevronLeft,
@@ -30,7 +31,8 @@ import {
 import { Sharing } from './sharing.jsx';
 import { BoardView, Origin } from './board.jsx';
 export const inject = ['slots', 'uiWorkspace'];
-const badStatus = (x) => /失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
+const badStatus = (x) =>
+  /需要授权|请重新授权|失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
 const icons = {
   plus: Plus,
   board: Kanban,
@@ -158,17 +160,31 @@ function Settings(props) {
           <ArrowLeft size={15} />
           数据源
         </button>
-        {page === 'github' ? <GitHubSettings {...props} /> : <FeishuSettings {...props} />}
+        {page === 'github' ? (
+          <GitHubSettings {...props} />
+        ) : page === 'inbox' ? (
+          <PersonalSettings {...props} />
+        ) : (
+          <FeishuSettings {...props} />
+        )}
       </>
     );
   const items = [
     [
       'feishu',
       Send,
-      '飞书',
-      '群关键词、机器人私信和指派给我的任务',
+      '飞书应用',
+      '群关键词、机器人私信与共享 Agent',
       data.settings.enabled,
-      [data.status.message, data.status.task].filter(Boolean).join(' · '),
+      data.status.message,
+    ],
+    [
+      'inbox',
+      Inbox,
+      '个人收件箱',
+      '飞书任务、群里 @ 我的消息和收到的私聊',
+      data.inbox?.enabled,
+      data.status.inbox,
     ],
     [
       'github',
@@ -204,8 +220,84 @@ function Settings(props) {
     </>
   );
 }
+const defaults = { tasks: true, mentions: true, privateChats: true, writeTasks: false, enabled: true };
+function PersonalSettings({ data, run, close }) {
+  const [v, set] = useState(() =>
+    data.inbox?.profile !== undefined ? data.inbox : { ...defaults, profile: data.settings.profile || '' },
+  );
+  const [busy, pending] = useState(false);
+  const controller = useRef();
+  const save = async () => {
+    if (v.enabled && !(await controller.current.login())) return;
+    await run(async () => {
+      await rpc('inboxSettings', v);
+      close();
+    });
+  };
+  const toggle = (key, label, hint) => (
+    <Toggle
+      {...{ label, hint }}
+      value={v[key]}
+      onChange={(x) => set({ ...v, [key]: x, ...(key === 'tasks' && !x ? { writeTasks: false } : {}) })}
+    />
+  );
+  return (
+    <>
+      <h2>
+        <Inbox size={19} />
+        个人收件箱
+      </h2>
+      <fieldset disabled={busy}>
+        {toggle('enabled', '启用飞书个人同步', data.inbox?.name || '使用本人的飞书账号')}
+      </fieldset>
+      {v.enabled && (
+        <>
+          <BotSetup
+            {...{ rpc, controller, pending }}
+            personal
+            profile={v.profile}
+            select={(profile) => set((old) => ({ ...old, profile, writeTasks: false }))}
+            inbox={v}
+          />
+          <fieldset disabled={busy}>
+            <div className="kb-options">
+              {toggle('tasks', '指派给我的任务')}
+              {toggle('mentions', '群里 @ 我的消息', '仅直接提及我')}
+              {toggle('privateChats', '发给我的私聊', '排除自己和机器人发送的消息')}
+            </div>
+            <small>每 2 分钟同步。新消息只存到本地看板，不自动回复或交给共享 Agent。</small>
+            {v.tasks && toggle('writeTasks', '回写任务状态', '以我的身份完成或重开飞书任务')}
+          </fieldset>
+        </>
+      )}
+      {data.status.inbox && <small>{data.status.inbox}</small>}
+      <footer>
+        {data.inbox?.enabled && (
+          <button disabled={busy} onClick={() => run(() => rpc('sync'))}>
+            <Icon name="sync" />
+            立即同步
+          </button>
+        )}
+        <button disabled={busy} className="kb-major" onClick={save}>
+          {v.enabled ? '保存并同步' : '保存设置'}
+        </button>
+      </footer>
+    </>
+  );
+}
 function FeishuSettings({ data, run, close }) {
-  const [v, set] = useState({ tasks: true, groups: [], ...data.settings });
+  const [v, set] = useState({ groups: [], dm: true, enabled: true, ...data.settings });
+  const [connect, also] = useState(data.inbox?.profile === undefined && !data.settings.enabled);
+  const [authorized, remember] = useState(null);
+  const controller = useRef();
+  const save = async () => {
+    const inbox = connect && v.enabled ? defaults : null;
+    if (inbox && authorized !== (v.profile || '') && !(await controller.current.login())) return;
+    await run(async () => {
+      await rpc('settings', { ...v, inbox });
+      close();
+    });
+  };
   const [configuring, pending] = useState(false);
   const [chats, populate] = useState([]);
   const patch = (x) => set({ ...v, ...x });
@@ -217,13 +309,28 @@ function FeishuSettings({ data, run, close }) {
     <>
       <h2>
         <Send size={19} />
-        飞书
+        飞书应用
       </h2>
+      {!data.inbox?.enabled && (
+        <fieldset disabled={configuring}>
+          <Toggle
+            label="同时连接个人收件箱"
+            hint="收取指派任务、群里 @ 我的消息和收到的私聊。"
+            value={connect}
+            onChange={(x) => also(x)}
+          />
+        </fieldset>
+      )}
       <BotSetup
         rpc={rpc}
+        controller={controller}
+        inbox={connect ? defaults : null}
+        onSkip={() => also(false)}
+        onAuthorized={remember}
         profile={v.profile || ''}
         pending={pending}
         select={(profile) => {
+          remember(null);
           populate([]);
           set({
             profile,
@@ -239,98 +346,77 @@ function FeishuSettings({ data, run, close }) {
       {data.sharing?.enabled && (v.profile !== data.settings.profile || !v.dm || !v.enabled) && (
         <small>切换机器人将清空原共享授权。关闭私信会停用共享。</small>
       )}
-      {toggle('enabled', '启用飞书同步')}
-      <h3>收件箱</h3>
-      <div className="kb-options">
-        {toggle('tasks', '指派给我的任务', '每 2 分钟同步')}
-        {toggle('dm', '机器人私信', '接收发给飞书应用的私信')}
-      </div>
-      <div className="kb-line">
-        <b>群关键词</b>
-        <button
-          onClick={() =>
-            run(async () => {
-              const list = await rpc('groups', { profile: v.profile });
-              populate(list);
-              if (!list.length) throw Error('该机器人还没有加入群');
-              if (!v.groups.length) patch({ groups: [{ id: '', words: '' }] });
-            })
-          }
-        >
-          加载群列表
-        </button>
-      </div>
-      {v.groups.map((g, i) => (
-        <div key={i} className="kb-group">
-          <div className="kb-line">
-            <select
-              aria-label="飞书群"
-              value={g.id}
-              onChange={(e) =>
-                group(
-                  i,
-                  chats.find((x) => x.id === e.target.value),
-                )
-              }
-            >
-              <option value="" disabled>
-                选择机器人所在的群
-              </option>
-              {!chats.some((x) => x.id === g.id) && g.id && <option value={g.id}>{g.name}</option>}
-              {chats.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-            <button
-              aria-label="删除群规则"
-              onClick={() => patch({ groups: v.groups.filter((_, j) => j !== i) })}
-            >
-              <Icon name="close" />
-            </button>
-          </div>
-          <input
-            placeholder="多个关键词用逗号分隔"
-            value={g.words}
-            onChange={(e) => group(i, { words: e.target.value })}
-          />
+      <fieldset disabled={configuring}>
+        {toggle('enabled', '启用应用同步')}
+        <h3>收件箱</h3>
+        <div className="kb-options">{toggle('dm', '机器人私信', '接收发给飞书应用的私信')}</div>
+        <div className="kb-line">
+          <b>群关键词</b>
+          <button
+            onClick={() =>
+              run(async () => {
+                const list = await rpc('groups', { profile: v.profile });
+                populate(list);
+                if (!list.length) throw Error('该机器人还没有加入群');
+                if (!v.groups.length) patch({ groups: [{ id: '', words: '' }] });
+              })
+            }
+          >
+            加载群列表
+          </button>
         </div>
-      ))}
-      {chats.length > 0 && (
-        <button onClick={() => patch({ groups: [...v.groups, { id: '', words: '' }] })}>
-          <Icon name="plus" />
-          添加群
-        </button>
-      )}
-      <p>需订阅接收消息事件。没有全群消息权限时，群内仅匹配机器人能收到的 @ 消息。</p>
-      <h3>回写授权</h3>
-      <div className="kb-options">
-        {toggle('feedback', '消息回执', '机器人在原消息上加表情或回复进度')}
-        {toggle('writeTasks', '任务状态', '以我的身份完成或重开飞书任务')}
-      </div>
-      <p>启用后，手动操作与任务联动都会按上述授权回写。</p>
-      {[data.status.message, data.status.task].filter(Boolean).map((s, i) => (
-        <small key={i}>{s}</small>
-      ))}
-      <footer>
-        {data.settings.enabled && data.settings.tasks && (
-          <button onClick={() => run(() => rpc('sync'))}>
-            <Icon name="sync" />
-            同步任务
+        {v.groups.map((g, i) => (
+          <div key={i} className="kb-group">
+            <div className="kb-line">
+              <select
+                aria-label="飞书群"
+                value={g.id}
+                onChange={(e) =>
+                  group(
+                    i,
+                    chats.find((x) => x.id === e.target.value),
+                  )
+                }
+              >
+                <option value="" disabled>
+                  选择机器人所在的群
+                </option>
+                {!chats.some((x) => x.id === g.id) && g.id && <option value={g.id}>{g.name}</option>}
+                {chats.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                aria-label="删除群规则"
+                onClick={() => patch({ groups: v.groups.filter((_, j) => j !== i) })}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+            <input
+              placeholder="多个关键词用逗号分隔"
+              value={g.words}
+              onChange={(e) => group(i, { words: e.target.value })}
+            />
+          </div>
+        ))}
+        {chats.length > 0 && (
+          <button onClick={() => patch({ groups: [...v.groups, { id: '', words: '' }] })}>
+            <Icon name="plus" />
+            添加群
           </button>
         )}
-        <button
-          disabled={configuring}
-          className="kb-major"
-          onClick={() =>
-            run(async () => {
-              await rpc('settings', v);
-              close();
-            })
-          }
-        >
-          保存设置
+        <p>需订阅接收消息事件。没有全群消息权限时，群内仅匹配机器人能收到的 @ 消息。</p>
+        <h3>回写授权</h3>
+        <div className="kb-options">{toggle('feedback', '消息回执', '机器人在原消息上加表情或回复进度')}</div>
+        <p>启用后，手动操作与任务联动都会按上述授权回写。</p>
+        {data.status.message && <small>{data.status.message}</small>}
+      </fieldset>
+      <footer>
+        <button disabled={configuring} className="kb-major" onClick={save}>
+          {connect && v.enabled && authorized !== v.profile ? '授权并保存' : '保存设置'}
         </button>
       </footer>
     </>
@@ -542,7 +628,7 @@ function Detail({ initial, data, run, ctx, close }) {
   if (assign && c) return <Assignment c={c} run={run} close={close} />;
   const s = c?.source;
   const url =
-    s?.message && !s.dm
+    s?.message && !s.dm && !s.url
       ? 'https://applink.feishu.cn/client/chat/open?openChatId=' + encodeURIComponent(s.chat)
       : s?.url;
   const save = (start) =>
@@ -571,7 +657,14 @@ function Detail({ initial, data, run, ctx, close }) {
               ? /^https:\/\/github\.com\//.test(url)
               : /^https:\/\/([\w-]+\.)*(feishu\.cn|larksuite\.com)\//i.test(url)) && (
               <a href={url} target="_blank" rel="noreferrer">
-                {s.kind === 'github' ? '打开 GitHub' : s.message ? '打开群聊' : '打开任务'} ↗
+                {s.kind === 'github'
+                  ? '打开 GitHub'
+                  : s.kind === 'personal'
+                    ? '打开原消息'
+                    : s.message
+                      ? '打开群聊'
+                      : '打开任务'}{' '}
+                ↗
               </a>
             )}
           <button onClick={() => run(() => navigator.clipboard.writeText(s.message || s.guid || s.name))}>
@@ -867,7 +960,7 @@ function Panel({ ctx }) {
         <button className="kb-connect" onClick={() => open('settings')}>
           <Database size={16} />
           数据源
-          {(data.settings.enabled || data.github?.enabled) && (
+          {(data.settings.enabled || data.inbox?.enabled || data.github?.enabled) && (
             <i className={Object.values(data.status).some(badStatus) ? 'warn' : 'on'} />
           )}
         </button>
@@ -905,7 +998,8 @@ function Panel({ ctx }) {
           <ListFilter size={16} />
           <select aria-label="筛选来源" value={filter} onChange={(e) => source(e.target.value)}>
             <option value="">全部来源</option>
-            <option value="message">飞书消息</option>
+            <option value="message">飞书应用</option>
+            <option value="personal">个人消息</option>
             <option value="task">飞书任务</option>
             <option value="github">GitHub</option>
             <option value="local">本地任务</option>
@@ -932,7 +1026,7 @@ function Panel({ ctx }) {
               <div className="kb-error" key={f.id}>
                 K-{f.card} · {f.error}
                 <button
-                  disabled={!data.settings.enabled}
+                  disabled={f.kind === 'task' ? !data.inbox?.enabled : !data.settings.enabled}
                   onClick={() => run(() => rpc('retry', { id: f.id }))}
                 >
                   重试回写
@@ -959,7 +1053,7 @@ function Panel({ ctx }) {
       ) : (
         <BoardView
           {...{ shown, view, grid, collapsed, fold, move, open, add, busy }}
-          connected={data.settings.enabled || data.github?.enabled}
+          connected={data.settings.enabled || data.inbox?.enabled || data.github?.enabled}
         />
       )}
       {detail && (

@@ -19,6 +19,7 @@ function setup(t: { after(fn: () => void): void }) {
     account: 'a',
   };
   b.set('feishu', cfg);
+  b.set('inbox', cfg);
   return { b, cfg };
 }
 const message = {

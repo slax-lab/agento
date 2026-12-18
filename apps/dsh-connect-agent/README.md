@@ -8,11 +8,11 @@ Open **Kanban** in the sidebar (or More). The initial board UI is in Chinese. Cr
 
 ## Feishu
 
-1. Install [lark-cli](https://github.com/larksuite/cli) on the DSH host. In **Data sources → Feishu**, select a CLI profile and verify it, or add an existing bot using its App ID and App Secret. The secret goes to the host CLI over stdin and is never stored in the board database. Use a trusted DSH connection.
-2. **Quick create** runs the official CLI registration flow. Follow the Feishu link and confirm in your browser. Keep the dialog open until verification finishes. New bots use a separate named profile. Click Save to enable syncing. Closing the dialog stops waiting but does not delete an app or a saved CLI profile. For personal tasks, sign in using the same profile with `lark-cli --profile NAME auth login`.
-3. For messages, enable the app bot, long connections and im.message.receive_v1. Grant direct messages and group mentions or full group message access as needed. Add the bot to the desired groups. Grant task read access to import assigned tasks.
-4. Under 数据源 → 飞书, enable sync. Choose assigned tasks (polled every two minutes), bot DMs or groups with comma-separated keywords. Only text and post events visible to the bot while listening are imported. Offline messages are not backfilled.
-5. Writeback is off by default. With the corresponding permissions, enable bot reactions and short progress replies, or task completion and reopening as yourself. This also applies to workflow transitions. Multi-assignee and custom completion tasks require manual confirmation in Feishu. Check the original before retrying an uncertain write.
+1. Install [lark-cli](https://github.com/larksuite/cli) on the DSH host. In **Data sources**, connect **Feishu app**, **Personal inbox**, or both. Each can use its own CLI profile. Use a trusted DSH connection.
+2. Choose a profile, add an existing application with its App ID and App Secret, or select **Quick create**. Confirm with the QR code or browser link. The CLI stores credentials on the host. Closing the dialog stops pending authorization and keeps any application already created.
+3. On first setup, leave **Connect personal inbox** on to continue directly to Feishu sign-in. Confirm the requested permissions and save. Choose bot only to skip personal sign-in. For individual controls, open **Personal inbox** and select assigned tasks, direct group mentions, and/or incoming private messages. Valid grants are reused.
+4. The personal inbox polls every two minutes. It imports open assignments and new messages from activation onward. Personal messages become local cards with links back to Feishu. They do not invoke shared Agents or send replies. Task completion and reopening require a separate opt-in. Multi-assignee and custom completion tasks need manual confirmation in Feishu.
+5. For bot messages, enable the bot, long connections and im.message.receive_v1. Grant the relevant message permissions and add the bot to each target group. Choose bot DMs or groups with comma-separated keywords. The listener only processes visible text and post events while online. Optional bot feedback adds reactions or replies with status. Check uncertain writes before retrying.
 
 ## GitHub
 
