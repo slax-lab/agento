@@ -9,7 +9,7 @@ struct AgentActivity: Widget {
         Image(systemName: context.state.waiting > 0 ? "bubble.left.and.exclamationmark.bubble.right" : "bolt.circle")
           .font(.title)
         VStack(alignment: .leading, spacing: 4) {
-          Text("Agent Connect").font(.headline)
+          Text("Agento").font(.headline)
           if context.isStale {
             Text("打开 App 更新任务状态")
           } else {
@@ -20,7 +20,7 @@ struct AgentActivity: Widget {
       }.padding()
     } dynamicIsland: { context in
       DynamicIsland {
-        DynamicIslandExpandedRegion(.leading) { Text("Agent Connect") }
+        DynamicIslandExpandedRegion(.leading) { Text("Agento") }
         DynamicIslandExpandedRegion(.bottom) {
           if context.isStale {
             Text("打开 App 更新任务状态")

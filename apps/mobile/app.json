@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Agent Connect",
+    "name": "Agento",
     "slug": "agent-connect-client",
     "owner": "slax-reader",
     "version": "0.3.0",
@@ -37,7 +37,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "允许 Agent Connect 使用相机扫描 Mac 的配对二维码",
+          "cameraPermission": "允许 Agento 使用相机扫描 Mac 的配对二维码",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
         }
@@ -45,8 +45,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "允许 Agent Connect 读取你选择的照片，作为附件发送给 Agent",
-          "cameraPermission": "允许 Agent Connect 使用相机拍照作为附件",
+          "photosPermission": "允许 Agento 读取你选择的照片，作为附件发送给 Agent",
+          "cameraPermission": "允许 Agento 使用相机拍照作为附件",
           "microphonePermission": false
         }
       ],

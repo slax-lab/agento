@@ -43,7 +43,7 @@ export async function forgetRelay(c: MobileCredentials) {
   return remaining.length ? activateHost(remaining[0].hostId) : null;
 }
 export async function pairRelay(link: string, deviceName: string): Promise<MobileCredentials> {
-  if (Platform.OS === 'web') throw new Error('请使用 Agent Connect 手机 App 扫码');
+  if (Platform.OS === 'web') throw new Error('请使用 Agento 手机 App 扫码');
   const { ticket, secret } = parsePairingLink(link), server = relayServer();
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 15000);
   try {

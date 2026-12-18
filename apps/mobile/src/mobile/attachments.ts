@@ -10,7 +10,7 @@ const limit = 8 * 1024 * 1024;
 export async function pickPhotos(caps: AgentCapabilities, count: number, camera = false): Promise<Attachment[]> {
   if (!caps.images) throw new Error('当前 Agent 不支持图片');
   const options: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], base64: true, quality: 0.85, allowsMultipleSelection: !camera, selectionLimit: Math.max(1, 8 - count), exif: false };
-  if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) throw new Error('请在系统设置中允许 Agent Connect 使用相机');
+  if (camera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) throw new Error('请在系统设置中允许 Agento 使用相机');
   const result = camera ? await ImagePicker.launchCameraAsync(options) : await ImagePicker.launchImageLibraryAsync(options);
   if (result.canceled) return [];
   return result.assets.map(a => {

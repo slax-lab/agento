@@ -6,7 +6,7 @@ import { NativeButton } from './ui/native-button';
 import type { IconName } from './icon-types';
 
 const steps: { icon: IconName; title: string; detail: string }[] = [
-  { icon: 'devices', title: '在 Mac 上打开 DSH', detail: '安装 Agent Connect 插件后，进入「设置 → Agent 连接 → 手机 App」。' },
+  { icon: 'devices', title: '在 Mac 上打开 DSH', detail: '安装 Agento 插件后，进入「设置 → Agento 连接 → 手机 App」。' },
   { icon: 'qr', title: '用本 App 扫描二维码', detail: '首次打开会自动生成二维码，5 分钟内有效。需要换码时点「重置二维码」。' },
   { icon: 'chat', title: '扫码后即可继续工作', detail: '对话、审批和任务都由 Mac 同步到手机。' },
 ];
@@ -16,7 +16,7 @@ export function Welcome() {
     <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 28, paddingTop: 40, paddingBottom: 28, gap: 36, maxWidth: 520, width: '100%', alignSelf: 'center' }}>
       <View style={{ alignItems: 'center', gap: 16 }}>
         <Image source={require('../../assets/icon.png')} style={{ width: 84, height: 84, borderRadius: 19 }} />
-        <Text style={{ fontSize: 30, fontWeight: '700', color: color.label, textAlign: 'center' }}>Agent Connect</Text>
+        <Text style={{ fontSize: 30, fontWeight: '700', color: color.label, textAlign: 'center' }}>Agento</Text>
         <Text style={{ fontSize: 17, lineHeight: 24, color: color.secondary, textAlign: 'center' }}>在手机上继续 Mac 里的 Agent 对话。</Text>
       </View>
       <View style={{ gap: 22 }}>{steps.map(s => <View key={s.title} style={{ flexDirection: 'row', gap: 16, alignItems: 'flex-start' }}>

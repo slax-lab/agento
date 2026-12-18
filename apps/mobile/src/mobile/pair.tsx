@@ -37,11 +37,11 @@ export default function Pair() {
         </View>}
       <View pointerEvents="none" style={{ position: 'absolute', top: '28%', alignSelf: 'center', width: 240, height: 240, borderRadius: 28, borderWidth: 3, borderColor: '#FFFFFFCC' }} />
       <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: 24, paddingBottom: 44, gap: 14, alignItems: 'center' }}>
-        {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text style={{ color: '#FFFFFFDD', fontSize: 15, textAlign: 'center' }}>{error || '对准 DSH「设置 → Agent 连接 → 手机 App」里的二维码'}</Text>}
+        {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text style={{ color: '#FFFFFFDD', fontSize: 15, textAlign: 'center' }}>{error || '对准 DSH「设置 → Agento 连接 → 手机 App」里的二维码'}</Text>}
         <View style={{ flexDirection: 'row', width: 240 }}><NativeButton title="粘贴配对链接" onPress={() => router.replace({ pathname: '/pair', params: { manual: '1' } })} /></View>
       </View>
     </> : <View style={{ padding: 20, gap: 16 }}>
-      <Text style={{ fontSize: 15, lineHeight: 21, color: color.secondary }}>如果你已有 Agent Connect 配对链接，在这里粘贴即可。链接仅限本人使用，5 分钟内有效。</Text>
+      <Text style={{ fontSize: 15, lineHeight: 21, color: color.secondary }}>如果你已有 Agento 配对链接，在这里粘贴即可。链接仅限本人使用，5 分钟内有效。</Text>
       <TextInput accessibilityLabel="配对链接" autoCapitalize="none" autoCorrect={false} multiline value={link} onChangeText={setLink} placeholder="agent-connect://connect?ticket=…" placeholderTextColor={color.tertiary}
         style={{ minHeight: 88, fontSize: 15, color: color.label, backgroundColor: color.surface, borderRadius: 12, padding: 12 }} />
       {!!error && <Text accessibilityRole="alert" style={{ fontSize: 14, color: color.red }}>{error}</Text>}
