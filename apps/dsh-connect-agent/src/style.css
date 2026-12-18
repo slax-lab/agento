@@ -1007,6 +1007,46 @@
   font-size: 12px;
   padding: 2px;
 }
+.kb .kb-bot-report {
+  display: grid;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+.kb .kb-bot-report details {
+  border: 0;
+  padding: 0;
+  font-size: 13px;
+}
+.kb .kb-bot-report summary {
+  display: flex;
+  align-items: center;
+  margin-bottom: 3px;
+}
+.kb .kb-bot-report details > small {
+  display: block;
+  line-height: 1.5;
+}
+.kb .kb-bot-report details > a {
+  justify-content: flex-start;
+  width: fit-content;
+  margin-top: 8px;
+}
+.kb .kb-check-row {
+  padding-block: 3px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 10px;
+}
+.kb .kb-check-row code {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+  user-select: text;
+}
+.kb .kb-check-row [data-missing='true'] {
+  color: #cf6239;
+}
 .kb .kb-bot-actions,
 .kb .kb-bot [role='status'],
 .kb .kb-bot a {

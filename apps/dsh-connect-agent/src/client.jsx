@@ -421,19 +421,17 @@ function FeishuSettings({ data, run, close, initial }) {
       )}
       {v.enabled && (
         <>
-          {otherActive ? (
-            <p>飞书机器人 · {cfg.botName || cfg.profile || 'CLI 默认配置'}</p>
-          ) : (
-            <BotSetup
-              rpc={rpc}
-              profile={v.profile}
-              pending={pending}
-              select={(profile) => {
-                populate([]);
-                patch({ profile, groups: profile === cfg.profile ? cfg.groups || [] : [] });
-              }}
-            />
-          )}
+          <BotSetup
+            locked={otherActive && (cfg.botName || cfg.profile || 'CLI 默认配置')}
+            features={{ dm, replyDone: v.replyDone, feedback: v.feedback }}
+            rpc={rpc}
+            profile={v.profile}
+            pending={pending}
+            select={(profile) => {
+              populate([]);
+              patch({ profile, groups: profile === cfg.profile ? cfg.groups || [] : [] });
+            }}
+          />
           <fieldset disabled={configuring}>
             {!dm && (
               <>

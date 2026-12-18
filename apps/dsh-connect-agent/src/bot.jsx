@@ -1,3 +1,4 @@
+import { botChecks } from './bot-checks.mjs';
 import QRCode from 'qrcode';
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { ExternalLink, Plus, CheckCircle2 } from 'lucide-react';
@@ -22,7 +23,63 @@ function Authorization({ url, login }) {
   );
 }
 
-export function BotSetup({ rpc, profile, select, pending, personal, inbox, controller }) {
+function BotReport({ bot, features }) {
+  const rows = botChecks(bot.grants, features).sort((a, b) => Number(a.ok ?? 0.5) - Number(b.ok ?? 0.5));
+  const missing = rows.filter((x) => x.ok === false);
+  const unknown = rows.filter((x) => x.ok == null).length;
+  const needs = missing.filter((x) => x.key !== 'receive' && x.key !== 'monitor');
+  const base = bot.brand === 'lark' ? 'https://open.larksuite.com' : 'https://open.feishu.cn';
+  const app = /^cli_[\w-]+$/.test(bot.appId) && base + '/app/' + bot.appId;
+  const url = needs.length
+    ? app + '/auth?q=' + needs.map((x) => x.scope).join(',') + '&token_type=tenant'
+    : app;
+  const summary = bot.grants?.unpublished
+    ? '应用尚未发布'
+    : [missing.length ? missing.length + ' 项待配置' : '', unknown ? unknown + ' 项未确认' : '']
+        .filter(Boolean)
+        .join(' · ') || rows.length + ' 项检查通过';
+  const attention = missing.length > 0 || unknown > 0;
+  return (
+    <div className="kb-bot-report" aria-live="polite">
+      <small role="status">
+        <CheckCircle2 size={14} /> {bot.name} · 身份已验证
+      </small>
+      <details key={summary} open={attention}>
+        <summary>{summary}</summary>
+        {bot.grants?.unpublished ? (
+          <small>请先在飞书发布应用，再重新检查。</small>
+        ) : (
+          <>
+            {rows.map(({ key, title, scope, ok }) => (
+              <div key={key} className="kb-check-row">
+                <span>{title}</span>
+                <small data-missing={ok === false}>
+                  {ok == null ? '未确认' : ok ? '通过' : key === 'receive' ? '未订阅' : '缺少权限'}
+                </small>
+                {ok !== true && <code>{scope}</code>}
+              </div>
+            ))}
+            {missing.some((x) => x.key === 'monitor') && (
+              <small>只收取群内 @ 消息时，无需申请读取全部群消息。</small>
+            )}
+            {missing.some((x) => x.key === 'stream') && (
+              <small>流式卡片缺少授权，回复时会尝试编辑普通卡片。</small>
+            )}
+            {unknown > 0 && <small>无法完整读取已发布版本，请确认应用版本读取权限或稍后重试。</small>}
+            {missing.length > 0 && <small>修改权限或事件订阅后，请发布飞书应用并重新检查。</small>}
+          </>
+        )}
+        {attention && app && (
+          <a href={url} target="_blank" rel="noreferrer">
+            {needs.length ? '前往权限管理' : '前往应用设置'} <ExternalLink size={13} />
+          </a>
+        )}
+      </details>
+    </div>
+  );
+}
+
+export function BotSetup({ locked, features, rpc, profile, select, pending, personal, inbox, controller }) {
   const [rows, list] = useState([]),
     [job, set] = useState(),
     [mode, show] = useState(''),
@@ -43,6 +100,7 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
   };
   useEffect(() => {
     let live = true;
+    if (locked) return;
     rpc('botProfiles')
       .then((data) => {
         if (live) list(data);
@@ -53,7 +111,7 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
     return () => {
       live = false;
     };
-  }, [refresh, rpc]);
+  }, [refresh, rpc, locked]);
   useEffect(
     () => () => {
       const req = active.current;
@@ -148,7 +206,7 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
     <div className="kb-bot">
       <div className="kb-line">
         <b>{personal ? '授权应用' : '飞书机器人'}</b>
-        {!job && (
+        {!job && !locked && (
           <button
             onClick={() => {
               fail('');
@@ -160,22 +218,26 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
         )}
       </div>
       <div className="kb-line">
-        <select
-          aria-label={personal ? '授权应用' : '飞书机器人'}
-          disabled={!!job}
-          value={profile}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="">CLI 默认配置</option>
-          {profile && !rows.some((x) => x.name === profile) && <option value={profile}>{profile}</option>}
-          {rows.map((x) => (
-            <option key={x.name} value={x.name}>
-              {x.name} · {x.appId}
-            </option>
-          ))}
-        </select>
+        {locked ? (
+          <span>{locked}</span>
+        ) : (
+          <select
+            aria-label={personal ? '授权应用' : '飞书机器人'}
+            disabled={!!job}
+            value={profile}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">CLI 默认配置</option>
+            {profile && !rows.some((x) => x.name === profile) && <option value={profile}>{profile}</option>}
+            {rows.map((x) => (
+              <option key={x.name} value={x.name}>
+                {x.name} · {x.appId}
+              </option>
+            ))}
+          </select>
+        )}
         <button disabled={!!job || !!mode} onClick={() => start(personal ? 'login' : 'verify')}>
-          {personal ? '登录飞书' : '验证'}
+          {personal ? '登录飞书' : bot ? '重新检查' : '检查权限'}
         </button>
       </div>
       {job ? (
@@ -184,7 +246,13 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
             <Authorization key={job.url} url={job.url} login={job.login} />
           ) : (
             <small>
-              {job.verifying ? (job.login ? '正在验证个人账号…' : '正在验证应用…') : '正在获取飞书授权链接…'}
+              {job.verifying
+                ? job.login
+                  ? '正在验证个人账号…'
+                  : personal
+                    ? '正在验证应用…'
+                    : '正在检查机器人身份与权限…'
+                : '正在获取飞书授权链接…'}
             </small>
           )}
           <button onClick={() => stop()}>取消</button>
@@ -205,26 +273,31 @@ export function BotSetup({ rpc, profile, select, pending, personal, inbox, contr
           <div className="kb-line">
             <button onClick={() => show('')}>取消</button>
             <button className="kb-major" onClick={() => start('existing')}>
-              添加并验证
+              {personal ? '添加并验证' : '添加并检查'}
             </button>
           </div>
         </>
       ) : (
         <>
-          {bot && (
-            <small role="status">
-              <CheckCircle2 size={14} />{' '}
-              {bot.authorized ? '已登录 ' + (bot.userName || '飞书账号') : '已验证 ' + bot.name} ·
-              保存设置后生效
-            </small>
+          {bot &&
+            (personal ? (
+              <small role="status">
+                <CheckCircle2 size={14} />{' '}
+                {bot.authorized ? '已登录 ' + (bot.userName || '飞书账号') : '已验证 ' + bot.name} ·
+                保存设置后生效
+              </small>
+            ) : (
+              <BotReport bot={bot} features={features} />
+            ))}
+          {!locked && (
+            <div className="kb-bot-actions">
+              <button onClick={() => start('quick')}>
+                <Plus size={15} />
+                飞书快速创建
+              </button>
+              <button onClick={() => show('existing')}>{personal ? '接入已有应用' : '接入已有机器人'}</button>
+            </div>
           )}
-          <div className="kb-bot-actions">
-            <button onClick={() => start('quick')}>
-              <Plus size={15} />
-              飞书快速创建
-            </button>
-            <button onClick={() => show('existing')}>{personal ? '接入已有应用' : '接入已有机器人'}</button>
-          </div>
         </>
       )}
       {error && (

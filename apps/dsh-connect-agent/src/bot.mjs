@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { hasAccess, inboxScopes } from './inbox.mjs';
+import { botGrants } from './bot-checks.mjs';
 import { call, env, identity } from './feishu.mjs';
 
 export async function profiles(signal) {
@@ -10,9 +11,45 @@ export async function profiles(signal) {
   return rows.map(({ name, appId }) => ({ name, appId }));
 }
 
+// auth status --verify checks identity. auth scopes lists user grants on some CLI
+// versions, so read the published app's tenant scopes with the bot identity.
+export async function inspectBot(profile, appId, signal, request = call) {
+  if (!/^cli_[\w-]{1,100}$/.test(appId)) return {};
+  const read = async (path, params) => {
+    try {
+      return await request(
+        profile,
+        [
+          'api',
+          'GET',
+          '/open-apis/application/v6/applications/' + path,
+          '--params',
+          JSON.stringify({ lang: 'zh_cn', ...params }),
+          '--as',
+          'bot',
+        ],
+        signal,
+      );
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
+  };
+  const versions = await read(appId + '/app_versions', { page_size: 2 });
+  if (Array.isArray(versions?.items)) {
+    const live = versions.items.find((v) => v?.status === 1 && v.publish_time);
+    if (live) return botGrants(live.scopes, live.event_infos);
+    if (versions.has_more === false) return { unpublished: true };
+  }
+  // Some custom apps can read their own scopes but not the version history.
+  const info = await read('me', {});
+  if (info?.app?.app_id !== appId) return {};
+  return botGrants(info.app.scopes);
+}
+
 export async function verifyBot(profile, signal) {
-  const { appId, name } = await identity(profile, signal, true);
-  return { appId, name };
+  const { appId, name, brand } = await identity(profile, signal, true);
+  return { appId, name, brand, grants: await inspectBot(profile, appId, signal) };
 }
 
 // The non-interactive CLI prints the registration URL on its own stderr line.
@@ -182,14 +219,21 @@ export class BotSetup {
           ? await this.status(profile, life.signal)
           : await this.verify(profile, life.signal);
         if (!quick && bot.appId !== appId) throw Error();
-        finish({ profile, bot: { appId: bot.appId, name: bot.name } });
+        finish({
+          profile,
+          bot: {
+            appId: bot.appId,
+            name: bot.name,
+            ...(!personal && { grants: bot.grants, brand: bot.brand }),
+          },
+        });
       } catch {
         finish({ error: '配置已写入 CLI，验证失败。请检查应用凭据、网络与机器人能力，再从列表选择并验证。' });
       }
     });
     return { id };
   }
-  /** @returns {{ id: string, authorized?: boolean, name?: string, url?: string, verifying?: boolean, error?: string, profile?: string, bot?: {appId:string,name:string} }} */
+  /** @returns {{ id: string, authorized?: boolean, name?: string, url?: string, verifying?: boolean, error?: string, profile?: string, bot?: {appId:string,name:string, grants?:Record<string,boolean>} }} */
   state(id) {
     if (!id || this.current?.id !== id) throw Error('配置已结束，请重新开始');
     return this.current.view;

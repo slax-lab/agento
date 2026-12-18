@@ -118,6 +118,7 @@ export async function identity(profile, signal, verify = false) {
     scope: info?.scope,
     userName: info?.userName,
     appId: auth.appId,
+    brand: auth.brand,
     botId: auth.identities?.bot?.openId,
     name: auth.identities?.bot?.appName || auth.appId,
   };

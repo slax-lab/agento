@@ -161,6 +161,12 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
       {v.enabled ? (
         <>
           <BotSetup
+            features={{
+              shared: true,
+              groupMentions: v.groupMentions,
+              stream: v.stream,
+              reaction: v.reaction,
+            }}
             rpc={rpc}
             profile={v.profile}
             pending={pending}
