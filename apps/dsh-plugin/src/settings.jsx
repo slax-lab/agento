@@ -340,19 +340,30 @@ function CloudForm({ id, connected, connections: c, close }) {
   const [username, setUsername] = useState('');
   const [token, setToken] = useState('');
   const [confirm, setConfirm] = useState(false);
-  const [address, credential] = cloudForms[id];
+  const [auth, setAuth] = useState('webapp');
+  const webapp = id === 'hermes-web' && auth === 'webapp';
+  const [address, credential] = webapp ? ['https://… · Hermes Webapp', 'Webapp 密码'] : cloudForms[id];
+  const disabled = c.busy || (webapp ? !username.trim() || !token : !token.trim()) || (!!address && !url.trim());
   const [editing, setEditing] = useState(false);
   const maskQuery = id === 'openclaw' && !editing && url.includes('?');
   const submit = async event => {
     event.preventDefault();
-    if (!token.trim() || c.busy || (address && !url.trim())) return;
-    if (await c.load({ action: 'cloud', provider: id, url: url.trim(), username, token })) close();
+    if (disabled) return;
+    if (await c.load({ action: 'cloud', provider: id, url: url.trim(), username, token, ...(webapp && { hermesAuth: auth }) })) close();
   };
   return <form className="ac-stack" onSubmit={submit}>
+    {id === 'hermes-web' && <SegmentedControl id="ac-hermes-auth" label="连接方式" value={auth}
+      options={[{value:'webapp', label:'Webapp 账号密码'}, {value:'api', label:'API Key'}]}
+      onChange={mode => { if (mode !== auth) { setToken(''); setUsername(''); setUrl(''); setAuth(mode); } }} />}
     {address && <Input aria-label={address} placeholder={address} autoComplete="off" spellCheck={false}
       onFocus={() => setEditing(true)} onBlur={() => setEditing(false)}
       value={maskQuery ? url.slice(0, url.indexOf('?')) + '?••••' : url} onChange={e => setUrl(e.target.value)} />}
     {id === 'openclaw' && <small>支持带参数的转发地址，如 wss://gateway.example.com/ws?route=main。网关令牌单独填写。本机可用 ws://127.0.0.1:18789。</small>}
+    {webapp && <>
+      <small>填写 Hermes Webapp 根地址，使用网页登录的用户名和密码。仅支持已启用密码登录的服务。</small>
+      <Input placeholder="Webapp 用户名" aria-label="Webapp 用户名" autoComplete="username"
+        spellCheck={false} value={username} onChange={e => setUsername(e.target.value)} />
+    </>}
     {id === 'opencode-web' && <Input placeholder="用户名（默认 opencode）" aria-label="OpenCode 用户名"
       value={username} onChange={e => setUsername(e.target.value)} />}
     <Input placeholder={credential} aria-label={credential} autoComplete="off" spellCheck={false}
@@ -362,7 +373,7 @@ function CloudForm({ id, connected, connections: c, close }) {
         if (!confirm) return setConfirm(true);
         if (await c.load({action:'cloud',provider:id,disconnect:true})) close();
       }}>{confirm ? '确认断开并移除凭据' : '断开'}</Button>}
-      <Button type="submit" variant="primary" size="sm" disabled={c.busy || !token.trim() || !!address && !url.trim()}>
+      <Button type="submit" variant="primary" size="sm" disabled={disabled}>
         {connected ? '验证并替换连接' : '验证并连接'}
       </Button>
     </div>

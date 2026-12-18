@@ -53,6 +53,8 @@ export function apply(ctx) {
         };
       case 'edit':
         return b.edit(v);
+      case 'completeTask':
+        return b.completeTask(v.id, v.rev);
       case 'move':
         return b.tx(() => {
           const c = b.card(v.id, v.rev);

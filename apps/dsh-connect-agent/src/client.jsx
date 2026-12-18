@@ -220,10 +220,14 @@ function Settings(props) {
     </>
   );
 }
-const defaults = { tasks: true, mentions: true, privateChats: true, writeTasks: false, enabled: true };
-function PersonalSettings({ data, run, close }) {
+const defaults = { tasks: true, mentions: true, privateChats: true, writeTasks: true, enabled: true };
+function PersonalSettings({ data, run, close, initial }) {
   const [v, set] = useState(() =>
-    data.inbox?.profile !== undefined ? data.inbox : { ...defaults, profile: data.settings.profile || '' },
+    initial === 'inbox'
+      ? { ...data.inbox, writeTasks: true }
+      : data.inbox?.profile !== undefined
+        ? data.inbox
+        : { ...defaults, profile: data.settings.profile || '' },
   );
   const [busy, pending] = useState(false);
   const controller = useRef();
@@ -238,7 +242,7 @@ function PersonalSettings({ data, run, close }) {
     <Toggle
       {...{ label, hint }}
       value={v[key]}
-      onChange={(x) => set({ ...v, [key]: x, ...(key === 'tasks' && !x ? { writeTasks: false } : {}) })}
+      onChange={(x) => set({ ...v, [key]: x, ...(key === 'tasks' ? { writeTasks: x } : {}) })}
     />
   );
   return (
@@ -256,7 +260,7 @@ function PersonalSettings({ data, run, close }) {
             {...{ rpc, controller, pending }}
             personal
             profile={v.profile}
-            select={(profile) => set((old) => ({ ...old, profile, writeTasks: false }))}
+            select={(profile) => set((old) => ({ ...old, profile, writeTasks: old.tasks }))}
             inbox={v}
           />
           <fieldset disabled={busy}>
@@ -269,7 +273,12 @@ function PersonalSettings({ data, run, close }) {
               指派任务和群聊提及每分钟同步，私聊每 2 分钟同步。新消息只存到本地看板，不自动回复或交给共享
               Agent。
             </small>
-            {v.tasks && toggle('writeTasks', '回写任务状态', '以我的身份完成或重开飞书任务')}
+            {v.tasks &&
+              toggle(
+                'writeTasks',
+                '同步完成和重开',
+                '移入「已完成」会勾选飞书原任务，移出会重开。多人或自定义任务需在飞书确认。',
+              )}
           </fieldset>
         </>
       )}
@@ -318,7 +327,7 @@ function FeishuSettings({ data, run, close }) {
         <fieldset disabled={configuring}>
           <Toggle
             label="同时连接个人收件箱"
-            hint="收取指派任务、群里 @ 我的消息和收到的私聊。"
+            hint="收取指派任务、群聊 @ 和私聊。看板完成或重开任务时，同步更新飞书原任务。"
             value={connect}
             onChange={(x) => also(x)}
           />
@@ -613,7 +622,7 @@ function Assignment({ c, run, close }) {
     </>
   );
 }
-function Detail({ initial, data, run, ctx, close }) {
+function Detail({ initial, data, run, ctx, close, inbox }) {
   const [v, set] = useState(initial),
     [logs, update] = useState([]),
     [assign, show] = useState(false);
@@ -630,10 +639,19 @@ function Detail({ initial, data, run, ctx, close }) {
   if (assign && !c) return <p>正在读取任务…</p>;
   if (assign && c) return <Assignment c={c} run={run} close={close} />;
   const s = c?.source;
+  const linked =
+    s?.kind === 'task' &&
+    data.inbox?.enabled &&
+    data.inbox.tasks &&
+    data.inbox.account === s.account &&
+    data.inbox.profile === s.profile;
+  const pending = data.pendingTasks?.includes(c?.id);
   const url =
-    s?.message && !s.dm && !s.url
-      ? 'https://applink.feishu.cn/client/chat/open?openChatId=' + encodeURIComponent(s.chat)
-      : s?.url;
+    s?.kind === 'task' && !s.url
+      ? 'https://applink.feishu.cn/client/todo/detail?guid=' + encodeURIComponent(s.guid)
+      : s?.message && !s.dm && !s.url
+        ? 'https://applink.feishu.cn/client/chat/open?openChatId=' + encodeURIComponent(s.chat)
+        : s?.url;
   const save = (start) =>
     run(async () => {
       const id = await rpc('edit', v);
@@ -673,6 +691,28 @@ function Detail({ initial, data, run, ctx, close }) {
           <button onClick={() => run(() => navigator.clipboard.writeText(s.message || s.guid || s.name))}>
             复制来源 ID
           </button>
+        </div>
+      )}
+      {s?.kind === 'task' && (
+        <div className="kb-line">
+          <small>
+            {s.done ? '飞书已完成' : '飞书未完成'} ·{' '}
+            {pending
+              ? '正在同步'
+              : !linked
+                ? '请连接原收件箱'
+                : !data.inbox.writeTasks
+                  ? '当前仅收取'
+                  : data.failures.some((f) => f.card === c.id)
+                    ? '回写失败'
+                    : '已关联原任务'}
+          </small>
+          {linked && !data.inbox.writeTasks && <button onClick={inbox}>开启完成同步</button>}
+          {linked && data.inbox.writeTasks && c.stage === 'done' && !s.done && !pending && (
+            <button onClick={() => run(() => rpc('completeTask', { id: c.id, rev: c.rev }))}>
+              同步完成到飞书
+            </button>
+          )}
         </div>
       )}
       <input
@@ -1021,6 +1061,12 @@ function Panel({ ctx }) {
         )}
       </nav>
       {!detail && banner}
+      {data.inbox?.enabled && data.inbox.tasks && !data.inbox.writeTasks && (
+        <div className="kb-line">
+          <small>飞书任务仅收取，完成卡片不会勾选原任务。</small>
+          <button onClick={() => open('inbox')}>开启完成同步</button>
+        </div>
+      )}
       {data.failures.length > 0 && (
         <details>
           <summary>有 {data.failures.length} 条飞书回写需要处理</summary>
@@ -1064,7 +1110,11 @@ function Panel({ ctx }) {
           ref={dialog}
           className={detail === 'sharing' ? 'kb-share' : ''}
           aria-label={
-            detail === 'sharing' ? '共享 Agent' : ['settings', 'feishu'].includes(detail) ? '数据源' : '任务'
+            detail === 'sharing'
+              ? '共享 Agent'
+              : ['settings', 'feishu', 'inbox'].includes(detail)
+                ? '数据源'
+                : '任务'
           }
           onCancel={(e) => (busy ? e.preventDefault() : close())}
           onClick={(e) => {
@@ -1087,10 +1137,10 @@ function Panel({ ctx }) {
           <fieldset disabled={busy}>
             {detail === 'sharing' ? (
               <Sharing {...{ data, rpc, run, close, Toggle }} settings={() => open('feishu')} />
-            ) : ['settings', 'feishu'].includes(detail) ? (
-              <Settings initial={detail === 'feishu' ? 'feishu' : ''} {...{ data, run, close }} />
+            ) : ['settings', 'feishu', 'inbox'].includes(detail) ? (
+              <Settings initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
             ) : (
-              <Detail initial={detail} {...{ data, run, ctx, close }} />
+              <Detail inbox={() => open('inbox')} initial={detail} {...{ data, run, ctx, close }} />
             )}
           </fieldset>
         </dialog>

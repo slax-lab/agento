@@ -1,0 +1,173 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { CloudAgent, cloudConfig } from '../src/runtime/cloud';
+
+test('Webapp uses password login, refreshed cookies and one-use tickets, with distinct live and stored IDs', async (t) => {
+  const calls: any[] = [];
+  let config: any;
+  let tickets = 0,
+    logins = 0,
+    expired = false,
+    redirect = false;
+  const server = createServer(async (req, res) => {
+    const path = req.url!;
+    assert.equal(req.headers.authorization, undefined);
+    assert.equal(req.headers.origin, 'http://' + req.headers.host);
+    res.setHeader('Content-Type', 'application/json');
+    const result = (v: any) => res.end(JSON.stringify(v));
+    if (path === '/gw/api/auth/providers') {
+      if (redirect) {
+        res.writeHead(307, { location: '/wrong' });
+        return res.end();
+      }
+      return result({ providers: [{ name: 'nous' }, { name: 'basic', supports_password: true }] });
+    }
+    if (path === '/gw/auth/password-login') {
+      logins++;
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      assert.deepEqual(JSON.parse(raw), { provider: 'basic', username: 'person', password: ' secret ' });
+      res.setHeader('Set-Cookie', [
+        'hermes_session_at_host=initial; Path=/gw; HttpOnly',
+        'hermes_session_rt_host=abc==; Path=/gw',
+        'unrelated=no; Path=/',
+      ]);
+      return result({ ok: true });
+    }
+    if (expired) {
+      res.statusCode = 401;
+      return result({ message: 'private details' });
+    }
+    assert.match(req.headers.cookie!, /hermes_session_rt_host=abc==/);
+    assert.doesNotMatch(req.headers.cookie!, /unrelated/);
+    if (path === '/gw/api/auth/ws-ticket') {
+      assert.equal(req.method, 'POST');
+      return result({ ticket: 't' + ++tickets });
+    }
+    if (path.startsWith('/gw/api/sessions?')) {
+      res.setHeader('Set-Cookie', 'hermes_session_at_host=rotated; Path=/gw; HttpOnly');
+      return result({ sessions: [{ id: 'stored', title: 'Existing' }], total: 1 });
+    }
+    assert.match(path, /^\/gw\/api\/sessions\/stored\/messages/);
+    assert.match(req.headers.cookie!, /hermes_session_at_host=rotated/);
+    if (path.includes('before_cursor=page2'))
+      return result({ messages: [{ role: 'user', id: 1, content: 'hello' }] });
+    return result({
+      messages: [{ role: 'assistant', id: 2, content: 'world' }],
+      pagination: { has_more: true, next_cursor: 'page2' },
+    });
+  });
+  const ws = new WebSocketServer({ server });
+  let socket: WebSocket;
+  ws.on('connection', (s, req) => {
+    socket = s;
+    assert.equal(req.url, '/gw/api/ws?ticket=t' + tickets);
+    assert.equal(req.headers.cookie, undefined);
+    s.send(
+      JSON.stringify({
+        method: 'event',
+        params: { type: 'gateway.ready', payload: { session_authority: true } },
+      }),
+    );
+    s.on('message', (data) => {
+      const { method, id, params } = JSON.parse(data.toString());
+      calls.push({ method, params });
+      if (method === 'prompt.submit' && params.text === 'lost') return s.terminate();
+      const result =
+        method === 'prompt.submit'
+          ? { ref: { session_id: params.session_id }, admission_id: 'a' }
+          : { session_id: 'live', stored_session_id: params.session_id || 'new', execution_generation: 4 };
+      s.send(JSON.stringify({ id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port + '/gw';
+  const store = {
+    async load() {
+      return config;
+    },
+    async save(_k: string, v: any) {
+      config = structuredClone(v);
+    },
+  };
+  const original = new CloudAgent('hermes-web', store);
+  const agent = new CloudAgent('hermes-web', store);
+  t.after(() => {
+    original.suspend();
+    agent.suspend();
+    for (const s of ws.clients) s.terminate();
+    ws.close();
+    server.close();
+    server.closeAllConnections();
+  });
+  const input = { url, token: ' secret ', username: 'person', hermesAuth: 'webapp' as const };
+  await original.configure(input);
+  assert.doesNotMatch(JSON.stringify(config), /secret|initial|unrelated/);
+  const id = config.id;
+  redirect = true;
+  await assert.rejects(original.configure(input), /HTTP 307/);
+  redirect = false;
+  assert.equal(config.id, id);
+  original.suspend();
+  await agent.restore();
+  const page = await agent.sessions(id);
+  assert.equal(page.items[0].id, 'stored');
+  const frames: any[] = [];
+  const stop = agent.watch(
+    id,
+    'stored',
+    (f) => frames.push(f),
+    () => {},
+  );
+  await waitFor(() => !!frames.length);
+  assert.deepEqual(
+    frames[0].turns[0].items.map((m: any) => m.text),
+    ['hello', 'world'],
+  );
+  assert.equal(tickets, 1);
+  assert.equal((await agent.createSession(id, '/')).id, 'new');
+  await agent.send(id, 'new', 'go', 'first');
+  assert.deepEqual(calls.at(-1).params, { session_id: 'live', text: 'go', submission_id: 'first' });
+  await agent.abort(id, 'new');
+  assert.equal(calls.at(-1).params.execution_generation, 4);
+  socket!.terminate();
+  await waitFor(() => ws.clients.size === 0);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await assert.rejects(agent.send(id, 'stored', 'lost', 'second'), /断开/);
+  assert.equal(calls.at(-2).method, 'session.resume');
+  assert.equal(calls.at(-2).params.session_id, 'stored');
+  assert.equal(calls.filter((c) => c.method === 'prompt.submit').length, 2);
+  assert.equal(tickets, 3);
+  assert.equal(logins, 1);
+  expired = true;
+  await assert.rejects(agent.sessions(id), /重新登录/);
+  assert.equal(logins, 1);
+  stop();
+});
+
+async function waitFor(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.ok(check());
+}
+
+test('Webapp never sends passwords as bearer tokens, API Server stays compatible', () => {
+  const url = 'https://example.org';
+  assert.throws(() => cloudConfig('hermes-web', { url, token: 'secret', hermesAuth: 'webapp' }), /用户名/);
+  assert.throws(
+    () =>
+      cloudConfig('hermes-web', {
+        url: 'http://remote.invalid',
+        username: 'test',
+        token: 'secret',
+        hermesAuth: 'webapp',
+      }),
+    /https/,
+  );
+  const api = cloudConfig('hermes-web', { url, token: ' api-key ' });
+  assert.equal(api.token, 'api-key');
+  assert.equal(api.hermesAuth, undefined);
+});

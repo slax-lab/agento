@@ -95,7 +95,7 @@ test('task writes require a fresh single assignee and only update changed state'
   const calls: string[][] = [];
   const invoke = async (args: string[]) => {
     calls.push(args);
-    return { task };
+    return { task: { ...task, completed_at: calls.some((a) => a.includes('+complete')) ? '1000' : '0' } };
   };
   await assert.rejects(send(b, cfg, item, invoke, 'stranger'));
   task.members.push({ role: 'assignee', id: 'v' });
@@ -103,7 +103,7 @@ test('task writes require a fresh single assignee and only update changed state'
   assert.equal(calls.length, 2);
   task.members.pop();
   await send(b, cfg, item, invoke, 'u');
-  assert.ok(calls.at(-1)?.includes('+complete'));
+  assert.ok(calls.at(-2)?.includes('+complete'));
   assert.ok(b.card(1).source.done);
 });
 test('conflicting edits, cycles and invalid moves roll back completely', (t) => {
@@ -195,4 +195,72 @@ test('CLI versions without sender_type accept user open IDs but skip own receipt
   assert.equal(b.list().length, 0);
   receive(b, cfg, m);
   assert.equal(b.list().length, 1);
+});
+
+test('Feishu completion follows the imported GUID, verifies the write, and can repair one old local card', async (t) => {
+  const { b, cfg } = setup(t);
+  const task = {
+    guid: 'original',
+    summary: 'A',
+    members: [{ role: 'assignee', id: 'me' }],
+    completed_at: '0',
+    custom_complete: {},
+  };
+  b.set('inbox', { ...cfg, writeTasks: false });
+  await syncTasks(b, cfg, async () => ({ items: [task, { ...task, guid: 'other' }] }), 'me');
+  for (const c of b.list()) b.tx(() => b.move(c, 'done'));
+  const card = b.card(1);
+  assert.throws(() => b.completeTask(card.id, card.rev), /开启完成同步/);
+  b.set('inbox', cfg);
+  b.completeTask(card.id, card.rev);
+  b.completeTask(card.id, card.rev);
+  assert.deepEqual(b.snapshot().pendingTasks, [1]);
+  const item = b.q('SELECT * FROM sends')[0];
+  const writes: string[][] = [];
+  let applied = false;
+  const invoke = async (args: string[]) => {
+    if (args.includes('get')) {
+      assert.equal(JSON.parse(args.at(-1)!).task_guid, 'original');
+      return { task };
+    }
+    writes.push(args);
+    if (applied) task.completed_at = args.includes('+complete') ? '245' : '0';
+    return {};
+  };
+  await assert.rejects(send(b, cfg, item, invoke, 'me'), /尚未确认/);
+  assert.equal(b.card(1).source.done, false);
+  applied = true;
+  await send(b, cfg, item, invoke, 'me');
+  await send(b, cfg, item, invoke, 'me');
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], ['task', '+complete', '--as', 'user', '--task-id', 'original']);
+  assert.equal(b.card(1).source.done, true);
+  assert.equal(b.card(2).source.done, false);
+  b.tx(() => b.move(b.card(1), 'todo'));
+  await send(b, cfg, b.q('SELECT * FROM sends ORDER BY id DESC')[0], invoke, 'me');
+  assert.equal(writes.at(-1)?.[1], '+reopen');
+  assert.equal(b.card(1).source.done, false);
+});
+test('a poll begun before a local completion cannot reopen it with stale state', async (t) => {
+  const { b, cfg } = setup(t);
+  const task = { guid: 'g', summary: 'one', members: [{ role: 'assignee', id: 'me' }] };
+  await syncTasks(b, cfg, async () => ({ items: [task] }), 'me');
+  await syncTasks(
+    b,
+    cfg,
+    async () => {
+      b.tx(() => b.move(b.card(1), 'done'));
+      await send(
+        b,
+        cfg,
+        b.q('SELECT * FROM sends')[0],
+        async () => ({ task: { ...task, completed_at: '1000' } }),
+        'me',
+      );
+      return { items: [task] };
+    },
+    'me',
+  );
+  assert.equal(b.card(1).stage, 'done');
+  assert.equal(b.card(1).source.done, true);
 });

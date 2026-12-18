@@ -167,7 +167,12 @@ export function importTask(b, cfg, task, existing) {
   }
   const c = b.card(existing.id),
     s = c.source;
-  if (s.guid !== task.guid || s.account !== cfg.account) return;
+  // A delayed list response must not undo a more recent local completion.
+  if (existing.rev !== c.rev || s.guid !== task.guid || s.account !== cfg.account) return;
+  if (task.url && task.url !== s.url) {
+    s.url = task.url;
+    b.save(c);
+  }
   if (s.summary !== task.summary) {
     if (c.title === s.summary?.trim().slice(0, 180)) c.title = task.summary.trim().slice(0, 180);
     s.summary = task.summary;
@@ -190,7 +195,7 @@ const taskGet = (guid) => [
   '--as',
   'user',
   '--params',
-  JSON.stringify({ task_guid: guid }),
+  JSON.stringify({ task_guid: guid, user_id_type: 'open_id' }),
 ];
 async function getTask(invoke, guid, user) {
   const { task } = await invoke(taskGet(guid));
@@ -219,7 +224,13 @@ export async function syncTasks(b, cfg, invoke, user) {
       '--as',
       'user',
       '--params',
-      JSON.stringify({ type: 'my_tasks', page_size: 50, completed: false, page_token: token }),
+      JSON.stringify({
+        type: 'my_tasks',
+        user_id_type: 'open_id',
+        page_size: 50,
+        completed: false,
+        page_token: token,
+      }),
     ]);
     if (!Array.isArray(data.items) && data.items != null) throw Error('任务列表返回异常');
     b.tx(() => {
@@ -255,17 +266,25 @@ export async function send(b, cfg, item, invoke, user) {
       throw Error('共享授权已变化');
   }
   if (item.kind === 'task') {
-    if (!cfg.writeTasks) throw Error('任务回写已关闭');
+    if (s.kind !== 'task' || !cfg.tasks || !cfg.writeTasks) throw Error('任务回写已关闭');
     const task = await getTask(invoke, s.guid, user);
     const done = item.stage === 'done';
     if ((b.card(c.id).stage === 'done') !== done) throw Error('任务已变更，请核对状态');
     if (finished(task) !== done) {
-      if (task.custom_complete || task.members.filter((m) => m.role === 'assignee').length > 1)
+      if (
+        Object.keys(task.custom_complete || {}).length ||
+        task.members.filter((m) => m.role === 'assignee').length > 1
+      )
         throw Error('请在飞书确认多人或自定义任务');
       await invoke(['task', done ? '+complete' : '+reopen', '--as', 'user', '--task-id', s.guid]);
+      // The CLI can report success without returning a task. Read the same
+      // GUID back before marking the local write confirmed.
+      if (finished(await getTask(invoke, s.guid, user)) !== done)
+        throw Error('飞书尚未确认任务状态，请核对后重试');
     }
     b.tx(() => {
       const fresh = b.card(c.id);
+      if ((fresh.stage === 'done') !== done) return;
       fresh.source.done = done;
       b.save(fresh);
     });
@@ -346,6 +365,7 @@ export class Feishu {
     const signal = this.life.signal;
     const invoke = async (args) => {
       signal.throwIfAborted();
+      if (this.personal && args[0] === 'task' && ['+complete', '+reopen'].includes(args[1])) await check();
       const result = await call(cfg.profile, args, signal);
       signal.throwIfAborted();
       if (this.personal && args[0] === 'im') await check();

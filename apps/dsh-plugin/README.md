@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **Updates** · Choose **Plugins → Refresh → Agento → Update** when a new version appears. Installing by name keeps this option available.
 
-**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.95`. Paste it into **Package name or address** and check the version before confirming.
+**Install a specific version** · On a fresh install, pnpm may skip recent releases during its waiting period. To request a particular release, copy the versioned package name from the [latest Release](https://github.com/slax-lab/agento/releases/latest), for example `dsh-agent-connect@0.4.98`. Paste it into **Package name or address** and check the version before confirming.
 
 **Manual install** · Open the [latest Release](https://github.com/slax-lab/agento/releases/latest). Under **Assets**, download the `.tgz` file whose name starts with `dsh-agent-connect-`. Leave it compressed and paste its full local path into the same field. Skip the **Source code** downloads. For future updates, repeat with the new archive.
 
@@ -49,6 +49,12 @@ Choose **Fork** from the sidebar or a completed reply. Keep the current agent fo
 Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
 
 Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
+
+## Remote Hermes
+
+In Agento Connections, open the remote Hermes entry. Choose Webapp and enter the Webapp base URL (including any reverse proxy prefix), username and password. Use HTTPS for remote hosts and forward WebSockets through your proxy. Agento stores the encrypted session and discards the password after login. Sign in again if the session expires. Webapp password login must be enabled. OAuth and OIDC are not supported.
+
+Choose API Key for an existing Hermes API Server. Both modes support text conversations.
 
 ## Pair a phone
 

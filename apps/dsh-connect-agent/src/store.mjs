@@ -207,6 +207,24 @@ export class Board {
       return c.id;
     });
   }
+  completeTask(id, rev) {
+    return this.tx(() => {
+      const c = this.card(id, rev);
+      const opt = this.setting('inbox');
+      if (c.source?.kind !== 'task' || c.stage !== 'done' || c.source.done || c.run?.live)
+        throw Error('仅可同步已完成的飞书任务');
+      if (
+        !opt.enabled ||
+        !opt.tasks ||
+        !opt.writeTasks ||
+        opt.profile !== c.source.profile ||
+        opt.account !== c.source.account
+      )
+        throw Error('请为原收件箱开启完成同步');
+      if (this.q("SELECT id FROM sends WHERE card=? AND status IN ('waiting','sending')", id).length) return;
+      this.notify(c, 'done');
+    });
+  }
   snapshot() {
     return {
       revision: this.revision,
@@ -215,6 +233,9 @@ export class Board {
       settings: this.setting('feishu'),
       inbox: this.setting('inbox'),
       github: this.setting('github'),
+      pendingTasks: this.q(
+        "SELECT card FROM sends WHERE kind='task' AND status IN ('waiting','sending')",
+      ).map((r) => r.card),
       failures: this.q("SELECT id,card,kind,error FROM sends WHERE status IN ('error','check')"),
     };
   }

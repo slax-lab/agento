@@ -18,7 +18,7 @@ dsh-agent-connect
 
 **后续更新**　按包名安装后，打开「插件 → 刷新」，找到 Agento，点击「更新到新版本」即可。
 
-**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.95`，粘贴到「包名或地址」，确认版本后再安装。
+**指定版本安装**　首次安装只填包名时，DSH 使用的 pnpm 可能会跳过仍在观察期的新版本。需要指定版本时，从[最新 Release](https://github.com/slax-lab/agento/releases/latest) 复制带版本号的包名，例如 `dsh-agent-connect@0.4.98`，粘贴到「包名或地址」，确认版本后再安装。
 
 **手动安装**　打开[最新 Release](https://github.com/slax-lab/agento/releases/latest)，在 **Assets** 下下载文件名以 `dsh-agent-connect-` 开头的 **`.tgz`**。保留压缩包原样，把文件的完整路径粘贴到「包名或地址」。跳过 **Source code** 源码包。以后升级时需要手动选择新包。
 
@@ -49,6 +49,12 @@ dsh-agent-connect
 在「设置 → Agento 增强」中分别开关对话、文件与预览、侧边栏、工具与用量功能。关闭文件夹会保留已有分组和成员。设备管理与手机配对在「Agento 连接」。
 
 Codex 的标题跟随原生会话。通过 Kimi 托管账号登录后，可选择为从 DSH 新建的远程 Kimi Code 会话开启原生标题生成。实时对话完成后，若 Codex 或远程 Kimi Code 返回输入建议，空输入框上方会显示建议，点击填入后可以编辑。Agento 不会另调模型生成标题或建议。
+
+## 远程 Hermes
+
+在「Agento 连接 → 远程 → Hermes」选择「Webapp 账号密码」。填写 Webapp 根地址（保留反向代理路径前缀）、用户名和密码。远程地址需要 HTTPS，反向代理需转发 WebSocket。插件只在登录时使用密码，加密保存登录会话。登录失效后请重新登录。仅支持启用密码登录的 Webapp，暂不支持 OAuth 和 OIDC。
+
+使用 Hermes API Server 的用户可继续选择「API Key」。两种连接都支持文本对话。
 
 ## 配对手机
 

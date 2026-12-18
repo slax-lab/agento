@@ -88,7 +88,8 @@ export function registerPreferences(ctx, source) {
                   const { url, username, token, disconnect } = input;
                   if (disconnect !== true && (typeof token !== 'string' || typeof url !== 'string' ||
                     url.length > (provider === 'openclaw' ? 16384 : 2048) || typeof username !== 'string')) throw Error('请检查连接参数');
-                  await source.call('cloudSave', { provider, url, username, token, disconnect });
+                  await source.call('cloudSave', { provider, url, username, token, disconnect,
+                    ...(provider === 'hermes-web' && input.hermesAuth === 'webapp' && { hermesAuth: 'webapp' }) });
                   source.updateIndex(await source.call('index'));
                 } else if (action === 'login' && ['kimi', 'codex'].includes(provider)) {
                   source.login = null;
