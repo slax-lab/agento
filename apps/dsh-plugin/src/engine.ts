@@ -375,6 +375,34 @@ async function dispatch(method: string, params: any) {
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   // Host-only operation. Never expose this as a renderer studio action.
+  if (method === 'sharingOptions' || method === 'newWorktree') {
+    const { deviceId, cwd } = params;
+    const device = hub.device(deviceId);
+    if (device.access !== 'ready' || device.status !== 'online' || !cwd?.startsWith('/') || cwd === '/')
+      throw Error('请检查共享设备与工作区');
+    const client = clients[device.provider];
+    const codex = device.provider === 'codex' || device.provider === 'codex-local';
+    if (!codex && device.provider !== 'kimi') throw Error('该 Agent 未支持共享');
+    const api = client as import('@agento/core/codex').CodexClient;
+    const reference = () => {
+      const row = hub.snapshot().sessions.find(r => r.deviceId === deviceId && r.cwd === cwd);
+      if (!row) throw Error('请先在 Kimi 中打开一次此项目');
+      return row.remoteId;
+    };
+    if (method === 'newWorktree') {
+      if (codex) return { cwd: await api.newWorktree(device.remoteId, cwd) };
+      const session = await (client as KimiClient).createWorktreeSession(device.remoteId, cwd, reference(), params.model);
+      if (hub.device(deviceId).access !== 'ready') throw Error('设备已断开');
+      return { row: hub.upsert(device, session), cwd: session.cwd || session.metadata?.cwd };
+    }
+    const skills = async () => {
+      if (codex) return api.workspaceSkills(device.remoteId, cwd);
+      return (await client.capabilities!(device.remoteId, reference(), cwd)).skills;
+    };
+    const [models, permissions, list] = await Promise.all([deviceModels(deviceId), permissionsFor(deviceId, cwd), skills()]);
+    const worktree = codex || await (client as KimiClient).canCreateWorktree(device.remoteId);
+    return { models, permissions, worktree, skills: list.map(({ name, path }: {name:string;path?:string}) => ({name,path})) };
+  }
   if (method === 'codexFile') {
     const row = hub.session(params.key), device = hub.device(row.deviceId);
     const path = params.path;
@@ -654,6 +682,8 @@ const commands = new Set([
   'studio',
   'phoneState',
   'codexFile',
+  'sharingOptions',
+  'newWorktree',
   'kimiAttachment',
   'mapModel',
   'codexAccounts',

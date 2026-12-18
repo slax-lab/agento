@@ -1,3 +1,4 @@
+import { sharedAgent } from './shared-agent.mjs';
 import { enabled } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
@@ -1172,6 +1173,7 @@ export function apply(ctx) {
     unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
+    sharedAgent: sharedAgent(source),
     terminalOwner: id => terminalOwner(ctx,source,id),
     changes: {
       summary: (id, seq) =>

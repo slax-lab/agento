@@ -467,6 +467,35 @@ export class KimiClient {
       signal.removeEventListener('abort', cancel);
     }
   }
+  async canCreateWorktree(device: string) {
+    const api = await this.schema(device);
+    const body = api.paths?.['/api/v1/sessions']?.post?.requestBody?.content?.['application/json']?.schema;
+    const schema = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()] : body;
+    return !!schema?.properties?.worktree && !!api.paths?.['/api/v1/sessions/{session_id}/fs:git_status']?.post;
+  }
+  async createWorktreeSession(device: string, cwd: string, reference: string, model: string) {
+    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
+      throw Error('当前 Kimi 不支持独立 worktree 或手动审批');
+    const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
+    const { branch } = await this.request(url(reference) + '/fs:git_status', { root: cwd, include_pull_request: false });
+    if (typeof branch !== 'string' || !branch || branch === 'HEAD') throw Error('请先选择有本地分支的工作区');
+    const created = await this.request(this.path(device, '/api/v1/sessions'), {
+      workspace_root: cwd, metadata: { cwd }, agent_config: { model, permission_mode: 'manual' },
+      worktree: { source_branch: branch, include_local_changes: false, use_remote: false },
+    });
+    if (!created?.id || created.id === reference) throw Error('Kimi 没有创建新会话');
+    const deadline = Date.now() + 70000;
+    let current = created;
+    while (current.worktree?.setup?.status === 'running' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      current = await this.request(url(created.id));
+    }
+    const path = current.cwd || current.metadata?.cwd;
+    if (current.id !== created.id || current.worktree?.setup?.status !== 'ready' || !path?.startsWith('/') ||
+        path === cwd || current.worktree.path !== path || current.worktree.missing)
+      throw Error('Kimi 未确认新的 worktree，未发送任务');
+    return current as Session;
+  }
   async createSession(device: string, cwd: string, options?: { model?: string; permission?: string }) {
     const config: { model?: string; permission_mode?: string } = {};
     if (options?.model) config.model = options.model;

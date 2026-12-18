@@ -251,14 +251,16 @@
   gap: 16px;
 }
 .kb .kb-grid.board {
-  background: linear-gradient(180deg, var(--bg), color-mix(in srgb, var(--fg) 2.5%, var(--bg)) 230px);
-  margin: 0 -38px;
-  padding-inline: 38px;
+  margin: 0 calc(-1 * clamp(18px, 2.2vw, 38px));
+  padding: 18px clamp(18px, 2.2vw, 38px);
+  overscroll-behavior-x: contain;
+  cursor: grab;
+  user-select: none;
 }
 .kb .kb-col {
   display: flex;
   flex-direction: column;
-  flex: 1 0 205px;
+  flex: 1 0 clamp(294px, 27cqw, 355px);
   min-width: 0;
   min-height: 0;
   transition: background 0.16s;
@@ -538,22 +540,27 @@
 }
 .kb dialog {
   position: fixed;
-  inset: 0 0 0 auto;
-  width: min(470px, 100vw);
+  inset: 0;
+  width: min(610px, 100vw - 36px);
   border: 0;
-  margin: 0;
-  height: 100dvh;
+  margin: auto;
+  height: fit-content;
+  border-radius: 18px;
   max-width: none;
-  max-height: none;
-  padding: 28px;
+  max-height: min(88dvh, 920px);
+  padding: 26px 28px 0;
+  overscroll-behavior: contain;
   background: var(--bg);
   color: var(--fg);
-  box-shadow: -6px 0 35px #15203218;
+  box-shadow:
+    0 18px 80px #11182733,
+    0 0 0 1px var(--line);
   overflow: auto;
   user-select: text;
 }
 .kb dialog::backdrop {
-  background: #1118273b;
+  background: #10162752;
+  backdrop-filter: blur(3px);
 }
 .kb dialog button.kb-close {
   position: absolute;
@@ -565,7 +572,7 @@
 }
 .kb fieldset {
   min-width: 0;
-  min-height: calc(100dvh - 56px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -727,7 +734,8 @@
 .kb footer {
   position: sticky;
   margin-top: auto;
-  bottom: -28px;
+  bottom: 0;
+  z-index: 1;
   background: var(--bg);
   padding: 16px 0 22px;
   justify-content: flex-end;
@@ -841,4 +849,181 @@
 .kb .kb-filter option {
   background: var(--bg);
   color: var(--fg);
+}
+
+.kb .board[data-panning] {
+  cursor: grabbing;
+}
+.kb .board .kb-col:not(.mini) {
+  padding: 10px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--fg) 3.8%, var(--bg));
+}
+.kb .board .kb-col.over:not(.mini) {
+  background: color-mix(in srgb, var(--tone) 10%, var(--bg));
+}
+.kb .board .kb-stack {
+  flex: 1;
+}
+.kb .board .kb-line {
+  padding: 0 0 9px;
+}
+.kb .board article {
+  margin-bottom: 10px;
+  border-radius: 11px;
+  border-color: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.kb .board article:hover {
+  border-color: color-mix(in srgb, var(--tone) 46%, transparent);
+}
+.kb .board .kb-face {
+  padding: 15px 16px;
+  gap: 7px;
+}
+.kb .board .kb-face strong {
+  font-size: 15px;
+  font-weight: 560;
+}
+.kb .board .kb-face p {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.kb .board .kb-foot {
+  margin-top: 9px;
+}
+.kb .board .kb-origin {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--low);
+}
+.kb .board .kb-origin.message {
+  background: color-mix(in srgb, #5086ee 9%, transparent);
+  color: var(--accent);
+}
+.kb .board .kb-origin.task {
+  background: color-mix(in srgb, #26a295 9%, transparent);
+  color: color-mix(in srgb, #26a295 82%, var(--fg));
+}
+.kb .board .kb-stage svg:last-child {
+  opacity: 0.5;
+}
+.kb .kb-arrows {
+  display: flex;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.kb .kb-arrows button {
+  padding: 0 6px;
+}
+.kb dialog fieldset > :last-child:not(footer) {
+  margin-bottom: 26px;
+}
+.kb dialog:has(.kb-provider) {
+  width: min(510px, 100vw - 36px);
+}
+.kb dialog .kb-error {
+  position: sticky;
+  top: -26px;
+  z-index: 3;
+  background: var(--bg);
+}
+.kb dialog.kb-share {
+  width: min(680px, 100vw - 36px);
+}
+.kb .kb-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.kb .kb-members {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.kb .kb-members > div {
+  padding: 13px 15px;
+}
+.kb .kb-members > div + div {
+  border-top: 1px solid var(--line);
+}
+.kb .kb-members input:first-child:not([type]) {
+  max-width: 26%;
+}
+.kb .kb-members button {
+  border: 0;
+  color: var(--muted);
+}
+.kb .kb-perms,
+.kb .kb-perms label,
+.kb .kb-share footer small {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 7px;
+}
+.kb .kb-share footer small {
+  margin-right: auto;
+}
+.kb .kb-perms {
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 12px;
+}
+.kb .kb-perms label {
+  cursor: pointer;
+}
+.kb .kb-perms input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue);
+  margin: 0;
+}
+.kb .kb-share [role='alert'] {
+  color: #cf6239;
+}
+@media (max-width: 580px) {
+  .kb .kb-pair {
+    grid-template-columns: 1fr;
+  }
+  .kb .kb-share footer small {
+    display: none;
+  }
+}
+.kb .kb-bot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  background: var(--low);
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+.kb .kb-bot .kb-line > b {
+  margin-right: auto;
+}
+.kb .kb-bot .kb-line > b + button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 2px;
+}
+.kb .kb-bot-actions,
+.kb .kb-bot [role='status'],
+.kb .kb-bot a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.kb .kb-bot-actions button {
+  flex: 1;
+  background: var(--bg);
+  font-size: 13px;
+}
+.kb .kb-bot-actions button:first-child,
+.kb .kb-bot a {
+  color: var(--accent);
+}
+.kb .kb-bot [role='alert'] {
+  color: #cf6239;
 }

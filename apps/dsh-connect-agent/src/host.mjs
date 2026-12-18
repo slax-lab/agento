@@ -1,3 +1,5 @@
+import { BotSetup, profiles, verifyBot } from './bot.mjs';
+import { configure, assignShared } from './sharing.mjs';
 import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +12,9 @@ export function apply(ctx) {
   const dir = fileURLToPath(new URL('./.kanban/', ctx.baseUrl));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const b = new Board(join(dir, 'board.sqlite'));
-  const fs = new Feishu(b);
+  const agent = () => ctx.get('agentConnect')?.sharedAgent;
+  const fs = new Feishu(b, agent);
+  const setup = new BotSetup();
   const gh = new GitHub(b);
   const life = new AbortController();
   let busy = false;
@@ -31,6 +35,7 @@ export function apply(ctx) {
   ctx.effect(() => () => {
     clearInterval(timer);
     life.abort();
+    setup.cancel(setup.current?.id);
     fs.stop();
     gh.stop();
     b.db.close();
@@ -66,6 +71,38 @@ export function apply(ctx) {
         return bind(b, v.id, v.key, v.sid);
       case 'failed':
         return fail(b, v.id, v.key);
+      case 'sharedDevices':
+        if (!agent()) throw Error('请启用支持共享的 Agento 插件');
+        return (await agent().devices()).map((d) =>
+          d.local
+            ? {
+                ...d,
+                projects: [...new Set([...d.projects, ...ctx.workspaceRegistry.list().map((w) => w.path)])],
+              }
+            : d,
+        );
+      case 'sharedOptions':
+        if (!agent()) throw Error('请启用支持共享的 Agento 插件');
+        return agent().options(v);
+      case 'assignShared':
+        return assignShared(b, v);
+      case 'sharing': {
+        const cfg = await configure(b, v, agent());
+        life.signal.throwIfAborted();
+        b.tx(() => b.set('sharing', cfg));
+        fs.restart();
+        return;
+      }
+      case 'botProfiles':
+        return profiles(life.signal);
+      case 'botStart':
+        return setup.start(v);
+      case 'botState':
+        return setup.state(v.id);
+      case 'botCancel':
+        return setup.cancel(v.id);
+      case 'botVerify':
+        return verifyBot(settings({ profile: v.profile }).profile, life.signal);
       case 'groups':
         return groups(settings({ profile: v.profile }).profile);
       case 'sync':
@@ -94,11 +131,28 @@ export function apply(ctx) {
       case 'settings': {
         const cfg = settings(v);
         if (cfg.enabled) {
-          const { account, user } = await identity(cfg.profile, life.signal);
+          const { account, user, name } = await identity(
+            cfg.profile,
+            life.signal,
+            cfg.dm || !!cfg.groups.length,
+          );
+          cfg.botName = name;
           if (cfg.tasks && !user) throw Error('请先运行 lark-cli auth login');
           cfg.account = account;
         }
         b.tx(() => {
+          const shared = b.setting('sharing');
+          if (
+            shared.account &&
+            (!cfg.enabled || !cfg.dm || shared.profile !== cfg.profile || shared.account !== cfg.account)
+          )
+            b.set('sharing', {
+              ...(cfg.enabled && (shared.account !== cfg.account || shared.profile !== cfg.profile)
+                ? {}
+                : shared),
+              enabled: false,
+              revision: crypto.randomUUID(),
+            });
           b.set('feishu', cfg);
           b.run(
             "UPDATE sends SET status='check', error='配置已修改，请核对回写' WHERE status IN ('waiting','sending')",

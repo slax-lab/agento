@@ -1,3 +1,4 @@
+import { BotSetup } from './bot.jsx';
 import React, { useState, useEffect, useRef } from 'react';
 import css from './style.css';
 import { labels, stages } from './stages.mjs';
@@ -5,6 +6,8 @@ import { labels, stages } from './stages.mjs';
 import * as Switch from '@radix-ui/react-switch';
 import {
   ArrowRight,
+  Users,
+  ChevronLeft,
   Bot,
   ChevronDown,
   ExternalLink,
@@ -24,6 +27,7 @@ import {
   ChevronRight,
   ArrowLeft,
 } from 'lucide-react';
+import { Sharing } from './sharing.jsx';
 import { BoardView, Origin } from './board.jsx';
 export const inject = ['slots', 'uiWorkspace'];
 const badStatus = (x) => /失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
@@ -146,7 +150,7 @@ function GitHubSettings({ data, run, close }) {
 }
 function Settings(props) {
   const { data } = props;
-  const [page, choose] = useState('');
+  const [page, choose] = useState(props.initial || '');
   if (page)
     return (
       <>
@@ -181,7 +185,7 @@ function Settings(props) {
         <Database size={19} />
         数据源
       </h2>
-      <p>选择要收进看板的任务。新内容会进入收件箱，确认指派后才会交给 Agent。</p>
+      <p>选择收件箱来源。已授权成员的机器人私信由共享 Agent 处理。</p>
       {items.map(([id, Glyph, title, hint, enabled, state]) => (
         <button key={id} className={'kb-provider ' + id} onClick={() => choose(id)}>
           <span>
@@ -202,6 +206,7 @@ function Settings(props) {
 }
 function FeishuSettings({ data, run, close }) {
   const [v, set] = useState({ tasks: true, groups: [], ...data.settings });
+  const [configuring, pending] = useState(false);
   const [chats, populate] = useState([]);
   const patch = (x) => set({ ...v, ...x });
   const toggle = (key, label, hint) => (
@@ -214,18 +219,26 @@ function FeishuSettings({ data, run, close }) {
         <Send size={19} />
         飞书
       </h2>
-      <p>通过本机 lark-cli 同步到当前看板。</p>
-      <label>
-        CLI 配置名
-        <input
-          value={v.profile || ''}
-          placeholder="默认配置"
-          onChange={(e) => {
-            patch({ profile: e.target.value, groups: [] });
-            populate([]);
-          }}
-        />
-      </label>
+      <BotSetup
+        rpc={rpc}
+        profile={v.profile || ''}
+        pending={pending}
+        select={(profile) => {
+          populate([]);
+          set({
+            profile,
+            groups: [],
+            enabled: true,
+            dm: true,
+            tasks: false,
+            feedback: false,
+            writeTasks: false,
+          });
+        }}
+      />
+      {data.sharing?.enabled && (v.profile !== data.settings.profile || !v.dm || !v.enabled) && (
+        <small>切换机器人将清空原共享授权。关闭私信会停用共享。</small>
+      )}
       {toggle('enabled', '启用飞书同步')}
       <h3>收件箱</h3>
       <div className="kb-options">
@@ -308,6 +321,7 @@ function FeishuSettings({ data, run, close }) {
           </button>
         )}
         <button
+          disabled={configuring}
           className="kb-major"
           onClick={() =>
             run(async () => {
@@ -587,6 +601,51 @@ function Detail({ initial, data, run, ctx, close }) {
           优先
         </button>
       </div>
+      {s?.shared && (
+        <div className="kb-group">
+          <b>
+            飞书 · {s.name} {c.assignment && ' → ' + c.assignment}
+          </b>
+          {c.checks?.map((x, i) => (
+            <small key={i}>
+              {x.done ? '☑' : '☐'} {x.title}
+            </small>
+          ))}
+          {c.chatId && (
+            <button
+              onClick={() => {
+                ctx.uiWorkspace.openSession(c.chatId);
+                close();
+              }}
+            >
+              查看需求对话
+            </button>
+          )}
+          {!changed &&
+            !c.run &&
+            !c.assignment &&
+            c.stage !== 'done' &&
+            data.sharing?.enabled &&
+            s.binding === data.sharing.binding && (
+              <button
+                onClick={() =>
+                  run(async () => {
+                    await rpc('assignShared', { id: c.id, rev: c.rev });
+                    close();
+                  })
+                }
+              >
+                指派给 {data.sharing.skill}（不执行）
+              </button>
+            )}
+          {c.run?.result && (
+            <details>
+              <summary>验收结果</summary>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>
+            </details>
+          )}
+        </div>
+      )}
       {changed && <button onClick={() => set(c)}>任务有更新，点击重新载入</button>}
       {c?.run && (
         <div className="kb-group">
@@ -684,10 +743,34 @@ function Panel({ ctx }) {
     [collapsed, fold] = useState([]),
     [busy, lock] = useState(false),
     [error, warn] = useState(''),
+    [edges, setEdges] = useState([true, true]),
     [view, changeView] = useState('board');
   const revision = useRef(),
     dialog = useRef(),
+    grid = useRef(),
     ticket = useRef(0);
+  useEffect(() => {
+    const el = grid.current;
+    if (!el || view !== 'board') return;
+    const measure = () => {
+      const left = el.scrollLeft < 2,
+        right = el.scrollLeft + el.clientWidth >= el.scrollWidth - 2;
+      setEdges((prev) => (prev[0] === left && prev[1] === right ? prev : [left, right]));
+    };
+    const resize = new ResizeObserver(measure);
+    resize.observe(el);
+    el.addEventListener('scroll', measure);
+    measure();
+    return () => {
+      resize.disconnect();
+      el.removeEventListener('scroll', measure);
+    };
+  }, [view, collapsed, data.cards, search, filter]);
+  const slide = (sign) =>
+    grid.current?.scrollBy({
+      left: sign * ((grid.current.querySelector('.kb-col:not(.mini)')?.offsetWidth || 310) + 16),
+      behavior: 'smooth',
+    });
   async function refresh() {
     const seq = ++ticket.current;
     const next = await rpc('list', { revision: revision.current });
@@ -732,7 +815,16 @@ function Panel({ ctx }) {
     .filter(
       (c) =>
         (!filter || (c.source?.kind || 'local') === filter) &&
-        [c.title, c.description, c.run?.label, c.run?.cwd, c.source?.name, 'K-' + c.id]
+        [
+          c.title,
+          c.description,
+          ...(c.checks || []).map((x) => x.title),
+          c.assignment,
+          c.run?.label,
+          c.run?.cwd,
+          c.source?.name,
+          'K-' + c.id,
+        ]
           .join(' ')
           .toLowerCase()
           .includes(search.trim().toLowerCase()),
@@ -768,6 +860,10 @@ function Panel({ ctx }) {
             {shown.filter((c) => c.stage === 'done').length} / {shown.length} 已完成
           </span>
         </div>
+        <button className="kb-connect" onClick={() => open('sharing')}>
+          <Users size={16} />
+          共享 Agent{data.sharing?.enabled && <i className="on" />}
+        </button>
         <button className="kb-connect" onClick={() => open('settings')}>
           <Database size={16} />
           数据源
@@ -816,6 +912,16 @@ function Panel({ ctx }) {
           </select>
           <ChevronDown size={14} />
         </label>
+        {view === 'board' && shown.length > 0 && !(edges[0] && edges[1]) && (
+          <div className="kb-arrows">
+            <button aria-label="向左滚动" disabled={edges[0]} onClick={() => slide(-1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <button aria-label="向右滚动" disabled={edges[1]} onClick={() => slide(1)}>
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
       </nav>
       {!detail && banner}
       {data.failures.length > 0 && (
@@ -852,19 +958,27 @@ function Panel({ ctx }) {
         </div>
       ) : (
         <BoardView
-          {...{ shown, view, collapsed, fold, move, open, add, busy }}
+          {...{ shown, view, grid, collapsed, fold, move, open, add, busy }}
           connected={data.settings.enabled || data.github?.enabled}
         />
       )}
       {detail && (
         <dialog
           ref={dialog}
+          className={detail === 'sharing' ? 'kb-share' : ''}
+          aria-label={
+            detail === 'sharing' ? '共享 Agent' : ['settings', 'feishu'].includes(detail) ? '数据源' : '任务'
+          }
           onCancel={(e) => (busy ? e.preventDefault() : close())}
           onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
             if (
-              e.target === dialog.current &&
-              e.clientX < dialog.current.getBoundingClientRect().left &&
-              !busy
+              e.target === e.currentTarget &&
+              !busy &&
+              (e.clientX < rect.left ||
+                e.clientX > rect.right ||
+                e.clientY < rect.top ||
+                e.clientY > rect.bottom)
             )
               close();
           }}
@@ -874,8 +988,10 @@ function Panel({ ctx }) {
           </button>
           {banner}
           <fieldset disabled={busy}>
-            {detail === 'settings' ? (
-              <Settings {...{ data, run, close }} />
+            {detail === 'sharing' ? (
+              <Sharing {...{ data, rpc, run, close, Toggle }} settings={() => open('feishu')} />
+            ) : ['settings', 'feishu'].includes(detail) ? (
+              <Settings initial={detail === 'feishu' ? 'feishu' : ''} {...{ data, run, close }} />
             ) : (
               <Detail initial={detail} {...{ data, run, ctx, close }} />
             )}

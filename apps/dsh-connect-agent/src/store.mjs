@@ -5,6 +5,13 @@ export function clean(s, max = 180) {
   if (typeof s !== 'string' || !s.trim() || s.length > max) throw Error('内容为空或超过 ' + max + ' 字');
   return s.trim();
 }
+export function taskText(c) {
+  return [
+    c.title,
+    c.description,
+    ...(c.checks || []).map((x) => '- [' + (x.done ? 'x' : ' ') + '] ' + x.title),
+  ].join('\n');
+}
 export class Board {
   constructor(path) {
     this.db = new DatabaseSync(path);
@@ -14,6 +21,7 @@ export class Board {
  CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY,card INTEGER,at INTEGER,text TEXT);
  CREATE INDEX IF NOT EXISTS logCard ON log(card,seq);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
+ CREATE TABLE IF NOT EXISTS shared_events(id TEXT PRIMARY KEY,at INTEGER);
  CREATE TABLE IF NOT EXISTS sends(id INTEGER PRIMARY KEY,card INTEGER,kind TEXT,stage TEXT,nonce TEXT UNIQUE,status TEXT,error TEXT);
  CREATE INDEX IF NOT EXISTS pending ON sends(status,id);
  UPDATE sends SET status='check',error='发送结果未知，请核实后重试' WHERE status='sending';`);
@@ -98,6 +106,13 @@ export class Board {
   notify(c, stage) {
     const opt = this.setting('feishu'),
       s = c.source;
+    if (
+      s?.shared &&
+      (stage !== 'done' ||
+        !this.setting('sharing').enabled ||
+        !this.setting('sharing').members.some((m) => m.id === s.sender))
+    )
+      return;
     if (!s || s.kind === 'github' || !opt.enabled || s.account !== opt.account || s.profile !== opt.profile)
       return;
     const kind = s.kind === 'task' ? 'task' : 'message';
@@ -117,10 +132,16 @@ export class Board {
   move(c, next, external = false, visited = new Set()) {
     if (!stages.includes(next)) throw Error('未知状态');
     if (c.stage === next) return;
+    if (c.source?.shared && next === 'done' && (external || visited.size)) {
+      this.note(c.id, '已跳过自动完成，等待负责人验收');
+      return;
+    }
     if (visited.has(c.id) || visited.size >= 20) throw Error('联动存在循环或层级过深');
     visited.add(c.id);
     const old = c.stage;
     c.stage = next;
+    if (c.run?.shared && !c.run.live && (next === 'done' || old === 'done'))
+      c.run.status = next === 'done' ? '已验收' : '已重新打开';
     this.save(
       c,
       (external ? (c.source?.kind === 'github' ? 'GitHub 同步 · ' : '飞书同步 · ') : '') +
@@ -146,6 +167,10 @@ export class Board {
       const other = this.card(c.link);
       if (other.run?.live) {
         this.note(c.id, '关联任务执行中，已跳过 K-' + other.id);
+        return;
+      }
+      if (other.source?.shared && c.linkStage === 'done') {
+        this.note(c.id, '关联任务需负责人验收，已跳过 K-' + other.id);
         return;
       }
       this.move(other, c.linkStage, false, visited);
@@ -185,6 +210,7 @@ export class Board {
     return {
       revision: this.revision,
       cards: this.list(),
+      sharing: this.setting('sharing'),
       settings: this.setting('feishu'),
       github: this.setting('github'),
       failures: this.q("SELECT id,card,error FROM sends WHERE status IN ('error','check')"),

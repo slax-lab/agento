@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -74,6 +74,12 @@ function Face({ c }) {
       {description && description !== c.title && <p>{description}</p>}
       <div className="kb-foot">
         <Origin card={c} />
+        {!c.run && c.assignment && (
+          <span className="kb-agent" title={c.assignment}>
+            <Bot size={14} />
+            {c.assignment.split(' · ').at(-1)}
+          </span>
+        )}
         {c.run && (
           <span
             className="kb-agent"
@@ -84,6 +90,12 @@ function Face({ c }) {
           </span>
         )}
       </div>
+      {c.checks?.length > 0 && (
+        <div className="kb-state">
+          <ListChecks size={14} />
+          {c.checks.filter((x) => x.done).length} / {c.checks.length} 项
+        </div>
+      )}
       {c.run && (
         <div
           className={'kb-state ' + (c.run.live ? 'live' : /失败|中断|核实/.test(c.run.status) ? 'issue' : '')}
@@ -182,7 +194,8 @@ function Column({ stage, index, cards, collapsed, fold, open, add, connected, ..
   );
 }
 const locate = (args) => (args.pointerCoordinates ? pointerWithin(args) : closestCenter(args));
-export function BoardView({ shown, view, move, ...rest }) {
+export function BoardView({ shown, view, move, grid, ...rest }) {
+  const pan = useRef();
   const [drag, setDrag] = useState(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -200,7 +213,32 @@ export function BoardView({ shown, view, move, ...rest }) {
         if (c && over && over.id !== c.stage) move(c, over.id);
       }}
     >
-      <div className={'kb-grid ' + view}>
+      <div
+        ref={grid}
+        className={'kb-grid ' + view}
+        onPointerDown={(e) => {
+          const el = e.currentTarget;
+          if (
+            view !== 'board' ||
+            e.button !== 0 ||
+            e.pointerType === 'touch' ||
+            e.target.closest('article,button,a,input') ||
+            el.scrollWidth <= el.clientWidth
+          )
+            return;
+          pan.current = { x: e.clientX, left: el.scrollLeft };
+          el.setPointerCapture(e.pointerId);
+          el.dataset.panning = 'true';
+        }}
+        onPointerMove={(e) => {
+          if (pan.current && e.currentTarget.hasPointerCapture(e.pointerId))
+            e.currentTarget.scrollLeft = pan.current.left + pan.current.x - e.clientX;
+        }}
+        onLostPointerCapture={(e) => {
+          pan.current = null;
+          delete e.currentTarget.dataset.panning;
+        }}
+      >
         {stages.map((stage, index) => (
           <Column
             key={stage}

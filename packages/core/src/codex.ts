@@ -1,3 +1,4 @@
+import { newCheckout } from './codex-worktree';
 import { codexAccess, codexPermission, codexPermissions } from './codex-permissions';
 import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
@@ -709,6 +710,14 @@ export class CodexClient {
     }
     const result = await stream.rpc('fs/readDirectory', { path });
     return projectFolders(path, result.entries.filter((e: any) => e.isDirectory && !e.isSymlink).map((e: any) => e.fileName));
+  }
+  async newWorktree(device: string, cwd: string) {
+    return newCheckout(await this.stream(device), cwd, this.io.uuid());
+  }
+  async workspaceSkills(device: string, cwd: string) {
+    const stream = await this.stream(device);
+    const result = await stream.rpc('skills/list', { cwds: [cwd] });
+    return (result.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false);
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
   async lastCompletedTurn(device: string, session: string): Promise<string> {

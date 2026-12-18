@@ -1,3 +1,4 @@
+import { shareInbox, recoverShared } from './sharing.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -5,7 +6,7 @@ import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { labels, stages } from './stages.mjs';
 const exec = promisify(execFile);
-const env = {
+export const env = {
   ...process.env,
   PATH: [
     process.env.PATH,
@@ -56,8 +57,10 @@ export async function call(profile, args, signal) {
   if (result.ok === false || result.code) throw Error('飞书拒绝请求，请检查授权');
   return result.data ?? result;
 }
-export async function identity(profile, signal) {
-  const auth = await call(profile, ['auth', 'status'], signal);
+export async function identity(profile, signal, verify = false) {
+  const auth = await call(profile, ['auth', 'status', '--json', ...(verify ? ['--verify'] : [])], signal);
+  if (verify && auth.identities?.bot?.verified !== true)
+    throw Error('机器人验证失败，请检查应用凭据、网络与机器人能力');
   if (!auth.appId) throw Error('请先配置飞书 CLI');
   const user = auth.userOpenId || auth.identities?.user?.openId;
   return {
@@ -65,6 +68,8 @@ export async function identity(profile, signal) {
       .update(JSON.stringify([auth.appId, user]))
       .digest('hex'),
     user,
+    appId: auth.appId,
+    name: auth.identities?.bot?.appName || auth.appId,
   };
 }
 export async function groups(profile) {
@@ -106,6 +111,8 @@ export function receive(board, cfg, m) {
   )
     return;
   const dm = m.chat_type === 'p2p';
+  if (dm && board.q('SELECT id FROM shared_events WHERE id=?', cfg.account + '/im/' + m.message_id).length)
+    return;
   const group = m.chat_type === 'group' && matches(cfg, m.chat_id, m.content);
   if (!(dm && cfg.dm) && !group) return;
   const src = {
@@ -227,6 +234,11 @@ export async function send(b, cfg, item, invoke, user) {
   const c = b.card(item.card),
     s = c.source;
   if (!cfg.enabled || cfg.account !== s.account || cfg.profile !== s.profile) throw Error('飞书连接已变化');
+  if (s.shared) {
+    const share = b.setting('sharing');
+    if (!share.enabled || share.binding !== s.binding || !share.members.some((m) => m.id === s.sender))
+      throw Error('共享授权已变化');
+  }
   if (item.kind === 'task') {
     if (!cfg.writeTasks) throw Error('任务回写已关闭');
     const task = await getTask(invoke, s.guid, user);
@@ -297,7 +309,8 @@ export async function send(b, cfg, item, invoke, user) {
   ]);
 }
 export class Feishu {
-  constructor(b) {
+  constructor(b, agent) {
+    this.agent = agent;
     this.b = b;
     this.restart();
   }
@@ -309,6 +322,7 @@ export class Feishu {
   }
   restart() {
     this.stop();
+    recoverShared(this.b);
     this.sync = null;
     const cfg = this.b.setting('feishu');
     this.status = {};
@@ -328,6 +342,8 @@ export class Feishu {
       return id.user;
     };
     const status = this.status;
+    const accept = shareInbox(this.b, cfg, { agent: this.agent, signal, invoke, check, status });
+
     if (cfg.dm || cfg.groups.length) {
       let failures = 0;
       const listen = async () => {
@@ -349,7 +365,8 @@ export class Feishu {
           lines.on('line', (line) => {
             if (signal.aborted) return;
             try {
-              receive(this.b, cfg, JSON.parse(line));
+              const m = JSON.parse(line);
+              if (!accept(m)) receive(this.b, cfg, m);
               status.message = '监听中';
               failures = 0;
             } catch {
