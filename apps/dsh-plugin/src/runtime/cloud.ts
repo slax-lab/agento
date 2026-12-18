@@ -29,9 +29,10 @@ export function cloudConfig(kind: Cloud, input: Input): Config {
   try { url = new URL(kind === 'cursor' ? 'https://api.cursor.com' : input.url); }
   catch { throw Error('请填写完整服务地址'); }
   const local = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
-  if (url.username || url.password || url.hash || url.search ||
-      (url.protocol !== (ws ? 'wss:' : 'https:') && !(local && url.protocol === (ws ? 'ws:' : 'http:'))))
-    throw Error('请使用不含凭据和参数的 ' + (ws ? 'wss' : 'https') + ' 服务地址');
+  if (url.username || url.password || url.hash || url.search)
+    throw Error(ws ? '请去掉地址中的账号、密码、查询参数和 # 片段，令牌单独填入 Gateway Token' : '服务地址不能包含账号、密码、查询参数或 # 片段');
+  if (url.protocol !== (ws ? 'wss:' : 'https:') && !(local && url.protocol === (ws ? 'ws:' : 'http:')))
+    throw Error(ws ? '请填写 wss:// 开头的 Gateway 地址，只有本机回环地址可用 ws://' : '请使用 https 服务地址');
   return { id: randomUUID(), token, username, url: url.href.replace(/\/+$/, '') };
 }
 
