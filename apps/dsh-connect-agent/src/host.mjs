@@ -1,6 +1,7 @@
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
-import { configure, assignShared, bindShared, classifyDM, isolatedAgent } from './sharing.mjs';
+import { saveShare, removeShare, assertAvailable, invalidateBotReplies } from './shares.mjs';
+import { recoverShared, assignShared, bindShared, classifyDM, isolatedAgent } from './sharing.mjs';
 import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,9 @@ export function apply(ctx) {
   const b = new Board(join(dir, 'board.sqlite'));
   const agent = () => ctx.get('agentConnect')?.sharedAgent;
   migrateInbox(b);
-  const fs = new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal));
+  const start = (id) => new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal), id);
+  const bots = new Map(b.shares().map(({ id }) => [id, start(id)]));
+  const fs = bots.get('');
   const personal = new Feishu(b, null, true);
   const setup = new BotSetup();
   const gh = new GitHub(b);
@@ -48,7 +51,7 @@ export function apply(ctx) {
     clearInterval(timer);
     life.abort();
     setup.cancel(setup.current?.id);
-    fs.stop();
+    for (const bot of bots.values()) bot.stop();
     personal.stop();
     gh.stop();
     b.db.close();
@@ -58,6 +61,7 @@ export function apply(ctx) {
       case 'list':
         return {
           ...(v.revision === b.revision ? {} : b.snapshot()),
+          botStatus: Object.fromEntries([...bots].map(([id, bot]) => [id, bot.status])),
           status: { ...fs.status, ...personal.status, ...gh.status },
         };
       case 'edit':
@@ -85,6 +89,9 @@ export function apply(ctx) {
             b.save(c, '已停止跟踪，原对话不受影响');
           }
         });
+      case 'refreshTask':
+        if (!personal.refreshTask) throw Error('请先连接个人收件箱');
+        return personal.refreshTask(v);
       case 'history':
         return b.history(v.id);
       case 'catalog':
@@ -109,10 +116,19 @@ export function apply(ctx) {
       case 'assignShared':
         return assignShared(b, v);
       case 'sharing': {
-        const cfg = await configure(b, v, agent());
-        life.signal.throwIfAborted();
-        b.tx(() => b.set('sharing', cfg));
-        fs.restart();
+        const id = await saveShare(b, v, agent(), life.signal);
+        if (bots.has(id)) bots.get(id).restart();
+        else bots.set(id, start(id));
+        return;
+      }
+      case 'removeShare': {
+        removeShare(b, v);
+        if (!v.shareId) fs.restart();
+        else {
+          bots.get(v.shareId)?.stop();
+          bots.delete(v.shareId);
+          recoverShared(b, v.shareId);
+        }
         return;
       }
       case 'botProfiles':
@@ -202,9 +218,11 @@ export function apply(ctx) {
         life.signal.throwIfAborted();
         if (JSON.stringify(prior) !== JSON.stringify(b.setting('feishu')))
           throw Error('数据源已更新，请重新打开设置');
+        assertAvailable(b, '', cfg);
         b.tx(() => {
           const shared = b.setting('sharing');
           if (
+            shared.enabled &&
             shared.account &&
             (!cfg.enabled || !cfg.dm || shared.profile !== cfg.profile || shared.account !== cfg.account)
           )
@@ -217,9 +235,7 @@ export function apply(ctx) {
             });
           b.set('feishu', cfg);
           if (!cfg.enabled || cfg.dm !== prior.dm || cfg.account !== prior.account)
-            b.run(
-              "UPDATE sends SET status='check', error='配置已修改，请核对回写' WHERE kind='message' AND status IN ('waiting','sending')",
-            );
+            invalidateBotReplies(b, '');
         });
         fs.updateBot(cfg);
         return;

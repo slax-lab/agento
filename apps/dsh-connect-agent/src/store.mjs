@@ -1,3 +1,4 @@
+import { commentAllowed } from './comments.mjs';
 import { canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { stages, labels } from './stages.mjs';
@@ -7,13 +8,7 @@ export function clean(s, max = 180) {
   if (typeof s !== 'string' || !s.trim() || s.length > max) throw Error('内容为空或超过 ' + max + ' 字');
   return s.trim();
 }
-export function taskText(c) {
-  return [
-    c.title,
-    c.description,
-    ...(c.checks || []).map((x) => '- [' + (x.done ? 'x' : ' ') + '] ' + x.title),
-  ].join('\n');
-}
+export { taskText } from './task-context.mjs';
 export class Board {
   constructor(path) {
     this.db = new DatabaseSync(path);
@@ -21,9 +16,11 @@ export class Board {
  CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY,origin TEXT UNIQUE,stage TEXT,rev INTEGER,body TEXT);
  CREATE UNIQUE INDEX IF NOT EXISTS linkedTasks ON cards(json_extract(body,'$.feishuTask.key'));
  CREATE INDEX IF NOT EXISTS running ON cards(json_extract(body,'$.run.live'));
+ CREATE TABLE IF NOT EXISTS comment_checks(card INTEGER PRIMARY KEY,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY,card INTEGER,at INTEGER,text TEXT);
  CREATE INDEX IF NOT EXISTS logCard ON log(card,seq);
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
+ CREATE TABLE IF NOT EXISTS shared_chats(session TEXT PRIMARY KEY,device TEXT NOT NULL,cwd TEXT NOT NULL,channel TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS shared_checkouts(device TEXT NOT NULL,cwd TEXT NOT NULL,session TEXT UNIQUE NOT NULL,PRIMARY KEY(device,cwd));
  CREATE TABLE IF NOT EXISTS shared_events(id TEXT PRIMARY KEY,at INTEGER);
  CREATE TABLE IF NOT EXISTS sends(id INTEGER PRIMARY KEY,card INTEGER,kind TEXT,stage TEXT,nonce TEXT UNIQUE,status TEXT,error TEXT);
@@ -48,6 +45,21 @@ export class Board {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+  bot(id = '') {
+    return this.setting(id ? 'feishu:' + id : 'feishu');
+  }
+  sharing(id = '') {
+    return this.setting(id ? 'sharing:' + id : 'sharing');
+  }
+  shares() {
+    const ids = [
+      '',
+      ...this.q("SELECT key FROM settings WHERE key GLOB 'sharing:*' ORDER BY key").map((x) =>
+        x.key.slice(8),
+      ),
+    ];
+    return ids.map((id) => ({ id, bot: this.bot(id), config: this.sharing(id) }));
   }
   setting(k) {
     return JSON.parse(this.q('SELECT body FROM settings WHERE key=?', k)[0]?.body || '{}');
@@ -139,13 +151,16 @@ export class Board {
       return;
     this.enqueue(c.id, 'task', stage);
   }
+  notifyStage(c, stage) {
+    if (c.stageComments && commentAllowed(this.setting('inbox'), c)) this.enqueue(c.id, 'comment', stage);
+  }
   notify(c, stage) {
     const s = c.source;
     if (!c.replySource || !['message', 'personal'].includes(s?.kind)) return;
-    const opt = this.setting(s.kind === 'personal' ? 'inbox' : 'feishu');
+    const opt = s.kind === 'personal' ? this.setting('inbox') : this.bot(s.shareId);
     if (!opt.enabled || s.account !== opt.account || s.profile !== opt.profile) return;
     if (s.shared) {
-      const share = this.setting('sharing');
+      const share = this.sharing(s.shareId);
       if (stage !== 'done' || !sharedSource(share, s)) return;
     }
     if (s.kind === 'personal') {
@@ -158,7 +173,7 @@ export class Board {
     if (!cfg.enabled || !cfg.tasks || !cfg.writeTasks || !cfg.account)
       throw Error('请先开启个人收件箱的任务同步');
     if (expected && cfg.account !== expected) throw Error('飞书账号已切换，请重新选择创建任务');
-    if (watch && !canFollow(c.source, cfg, this.setting('feishu')))
+    if (watch && !canFollow(c.source, cfg, this.bot(c.source?.shareId)))
       throw Error('请确认关注人和收件箱来自同一飞书应用');
     return { watch, account: cfg.account, profile: cfg.profile };
   }
@@ -182,6 +197,16 @@ export class Board {
         ' → ' +
         labels[stages.indexOf(next)],
     );
+    if (external) this.supersede(c.id, 'comment');
+    else
+      this.notifyStage(
+        c,
+        old === 'done'
+          ? 'reopen'
+          : next === 'todo' && old === 'active' && /中断|失败|未完成|请核实/.test(c.run?.status || '')
+            ? 'failed'
+            : next,
+      );
     if (external) this.supersede(c.id, 'task');
     else if (next === 'done' || old === 'done') this.notifyTask(c, next === 'done' ? 'done' : 'reopen');
     if (old === 'done' && c.source?.message) this.supersede(c.id, c.source.kind);
@@ -230,6 +255,11 @@ export class Board {
       if (c.source?.message && typeof v.replySource === 'boolean') {
         c.replySource = v.replySource;
         if (!c.replySource) this.supersede(c.id, c.source.kind);
+      }
+      if (linkedTask(c) && typeof v.stageComments === 'boolean' && v.stageComments !== c.stageComments) {
+        if (v.stageComments && !commentAllowed(this.setting('inbox'), c)) throw Error('请先授权飞书任务评论');
+        c.stageComments = v.stageComments;
+        if (!c.stageComments) this.supersede(c.id, 'comment');
       }
       if (linkedTask(c) && typeof v.syncTask === 'boolean') {
         c.syncTask = v.syncTask;
@@ -326,6 +356,7 @@ export class Board {
     return {
       revision: this.revision,
       cards: this.list(),
+      shares: this.shares(),
       sharing: this.setting('sharing'),
       settings: this.setting('feishu'),
       inbox: this.setting('inbox'),

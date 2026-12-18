@@ -240,7 +240,7 @@ export function Analysis({ rpc, v, patch, openFlow, children, disabled }) {
     </>
   );
 }
-export function Continue({ item, send, other }) {
+export function Continue({ item, send, other, handoff }) {
   return (
     <>
       <h2>
@@ -250,7 +250,7 @@ export function Continue({ item, send, other }) {
       <div className="kb-picked">
         <Destination item={item} />
       </div>
-      <p>发送任务内容，沿用该对话的模型和权限。回复结束后进入待验收。</p>
+      {handoff}
       <footer>
         <button onClick={other}>改为新建对话</button>
         <button className="kb-major" onClick={send}>

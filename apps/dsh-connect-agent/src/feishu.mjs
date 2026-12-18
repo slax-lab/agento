@@ -1,3 +1,4 @@
+import { taskDetails, syncComments, postStage } from './comments.mjs';
 import { groupRouter, groupCard } from './mentions.mjs';
 import { botReplies, monitoring, canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask } from './links.mjs';
@@ -165,6 +166,7 @@ export function receive(board, cfg, m) {
   if (!(dm && cfg.dm) && !group) return;
   const src = {
     kind: 'message',
+    ...(cfg.shareId ? { shareId: cfg.shareId } : {}),
     sender: m.sender_id,
     profile: cfg.profile,
     account: cfg.account,
@@ -193,6 +195,7 @@ export function importTask(b, cfg, task, existing) {
       kind: 'task',
       key: cfg.account + '/task/' + task.guid,
       guid: task.guid,
+      ...taskDetails(task),
       creator: task.creator?.id,
       name: '飞书任务',
       url: task.url,
@@ -204,6 +207,13 @@ export function importTask(b, cfg, task, existing) {
     s = linkedTask(c);
   // A delayed list response must not undo a more recent local completion.
   if (existing.rev !== c.rev || s.guid !== task.guid || s.account !== cfg.account) return;
+  const details = taskDetails(task);
+  if (Object.keys(details).some((key) => JSON.stringify(s[key]) !== JSON.stringify(details[key]))) {
+    if (c.source?.kind === 'task' && (!c.description || c.description === s.description))
+      c.description = details.description;
+    Object.assign(s, details);
+    b.save(c, '飞书任务详情已更新');
+  }
   if (task.creator?.id && s.creator !== task.creator.id) {
     s.creator = task.creator.id;
     b.save(c);
@@ -250,6 +260,7 @@ async function getTask(invoke, guid, user) {
   return task;
 }
 export async function syncTasks(b, cfg, invoke, user) {
+  const eligible = new Set();
   const known = new Map(
     b
       .list()
@@ -285,6 +296,7 @@ export async function syncTasks(b, cfg, invoke, user) {
           ).length
         )
           continue;
+        eligible.add(t.guid);
         importTask(b, cfg, t, known.get(t.guid));
         known.delete(t.guid);
       }
@@ -296,12 +308,14 @@ export async function syncTasks(b, cfg, invoke, user) {
     if (linkedTask(c).done) continue;
     try {
       const task = await getTask(invoke, guid, user);
+      eligible.add(guid);
       b.tx(() => importTask(b, cfg, task, c));
     } catch (e) {
       if (e.name === 'AbortError') throw e;
       skipped++;
     }
   }
+  await syncComments(b, cfg, invoke, eligible);
   if (skipped) throw Error(skipped + ' 条任务已转派或无法读取');
 }
 async function createLinkedTask(b, child, cfg, item, invoke, user) {
@@ -322,7 +336,7 @@ async function createLinkedTask(b, child, cfg, item, invoke, user) {
   const members = [{ id: user, type: 'user', role: 'assignee' }];
   if (plan.watch) {
     const src = parent.source;
-    const bot = b.setting('feishu');
+    const bot = b.bot(src?.shareId);
     if (
       !src ||
       src.profile !== cfg.profile ||
@@ -390,6 +404,7 @@ async function createLinkedTask(b, child, cfg, item, invoke, user) {
   });
 }
 export async function send(b, cfg, item, invoke, user) {
+  if (item.kind === 'comment') return postStage(b, cfg, item, invoke, user, getTask);
   const c = b.card(item.card),
     s = item.kind === 'task' ? linkedTask(c) : c.source;
   if (item.kind === 'create') return createLinkedTask(b, c, cfg, item, invoke, user);
@@ -398,13 +413,14 @@ export async function send(b, cfg, item, invoke, user) {
   if (item.kind !== s.kind) throw Error('回写身份与来源不一致');
   if (item.kind !== 'task' && !c.replySource) throw Error('该卡片未开启对话回执');
   if (s.shared) {
-    const share = b.setting('sharing');
+    const share = b.sharing(s.shareId);
+    if ((s.shareId || '') !== (cfg.shareId || '')) throw Error('共享机器人不匹配');
     if (!sharedSource(share, s)) throw Error('共享授权已变化');
   }
   if (item.kind === 'task') {
     if (c.syncTask === false || s.kind !== 'task' || !cfg.tasks || !cfg.writeTasks)
       throw Error('任务回写已关闭');
-    const task = await getTask(invoke, s.guid, user);
+    let task = await getTask(invoke, s.guid, user);
     const done = item.stage === 'done';
     if ((b.card(c.id).stage === 'done') !== done) throw Error('任务已变更，请核对状态');
     if (finished(task) !== done) {
@@ -416,13 +432,14 @@ export async function send(b, cfg, item, invoke, user) {
       await invoke(['task', done ? '+complete' : '+reopen', '--as', 'user', '--task-id', s.guid]);
       // The CLI can report success without returning a task. Read the same
       // GUID back before marking the local write confirmed.
-      if (finished(await getTask(invoke, s.guid, user)) !== done)
-        throw Error('飞书尚未确认任务状态，请核对后重试');
+      task = await getTask(invoke, s.guid, user);
+      if (finished(task) !== done) throw Error('飞书尚未确认任务状态，请核对后重试');
     }
     b.tx(() => {
       const fresh = b.card(c.id);
       if ((fresh.stage === 'done') !== done) return;
       linkedTask(fresh).done = done;
+      linkedTask(fresh).completedAt = done ? Number(task.completed_at) || null : null;
       b.save(fresh);
     });
     return;
@@ -452,7 +469,8 @@ export async function send(b, cfg, item, invoke, user) {
   ]);
 }
 export class Feishu {
-  constructor(b, agent, personal = false, classify = undefined) {
+  constructor(b, agent, personal = false, classify = undefined, shareId = '') {
+    this.shareId = shareId;
     this.classify = classify;
     this.personal = personal;
     this.agent = agent;
@@ -482,9 +500,10 @@ export class Feishu {
   }
   restart() {
     this.stop();
-    if (!this.personal) recoverShared(this.b);
+    if (!this.personal) recoverShared(this.b, this.shareId);
     this.sync = null;
-    const cfg = this.b.setting(this.personal ? 'inbox' : 'feishu');
+    this.refreshTask = null;
+    const cfg = this.personal ? this.b.setting('inbox') : this.b.bot(this.shareId);
     this.liveBot = !this.personal && cfg.enabled ? cfg : null;
     this.status = {};
     if (!cfg.enabled) return;
@@ -494,9 +513,19 @@ export class Feishu {
       signal.throwIfAborted();
       if (
         this.personal &&
-        (['+complete', '+reopen', '+messages-reply'].includes(args[1]) || args[2] === 'create')
+        (['+complete', '+reopen', '+messages-reply', 'POST'].includes(args[1]) || args[2] === 'create')
       ) {
         await check();
+        if (
+          activeReply.kind === 'comment' &&
+          (!this.b.card(activeReply.card).stageComments ||
+            this.b.q(
+              'SELECT id FROM sends WHERE kind=? AND card=? ORDER BY id DESC LIMIT 1',
+              'comment',
+              activeReply.card,
+            )[0]?.id !== activeReply.id)
+        )
+          throw Error('阶段评论已变更');
         const from = this.b.card(activeReply.card).creation?.from;
         if (args[2] === 'create' && from && this.b.card(from).stage !== 'done') throw Error('原任务已重开');
         if (args[1] === '+messages-reply' && this.b.card(activeReply.card).stage !== 'done')
@@ -529,7 +558,7 @@ export class Feishu {
           throw Error('飞书应用变化，请重新连接');
         if (!cfg.appAccount) {
           cfg.appAccount = id.appAccount;
-          this.b.set('feishu', cfg);
+          this.b.set(this.shareId ? 'feishu:' + this.shareId : 'feishu', cfg);
         }
       }
       return id.user;
@@ -545,7 +574,7 @@ export class Feishu {
         check,
         status,
       });
-      const share = this.b.setting('sharing');
+      const share = this.b.sharing(this.shareId);
       const collect = (m) => receive(this.b, cfg, m);
       const routeGroup =
         share.enabled &&
@@ -615,6 +644,17 @@ export class Feishu {
     let taskSync = false,
       creating = false;
     if (this.personal) {
+      if (cfg.tasks)
+        this.refreshTask = async ({ id, rev }) => {
+          const current = this.b.card(id, rev),
+            t = linkedTask(current);
+          if (!t || t.account !== cfg.account || t.profile !== cfg.profile) throw Error('飞书任务来源已变更');
+          const task = await getTask(invoke, t.guid, await check());
+          this.b.card(id, rev);
+          this.b.tx(() => importTask(this.b, cfg, task, current));
+          await syncComments(this.b, cfg, invoke, new Set([t.guid]));
+          return this.b.card(id);
+        };
       const labels = { tasks: '任务', mentions: '@ 我', privateChats: '私聊' };
       const errors = new Map();
       this.sync = startInboxPolling(cfg, signal, async (keys) => {
@@ -648,12 +688,7 @@ export class Feishu {
     let busy = false;
     this.pump = setInterval(async () => {
       if (busy) return;
-      const item = this.b.q(
-        "SELECT * FROM sends WHERE status='waiting' AND kind IN (?,?,?) ORDER BY id LIMIT 1",
-        this.personal ? 'create' : 'message',
-        this.personal ? 'task' : 'message',
-        this.personal ? 'personal' : 'message',
-      )[0];
+      const item = nextSend(this.b, this.personal, this.shareId);
       if (!item || (item.kind === 'create' && taskSync)) return;
       creating = item.kind === 'create';
       busy = true;
@@ -680,8 +715,23 @@ export class Feishu {
       if (signal.aborted) return;
       this.b.tx(() => {
         this.b.run('UPDATE sends SET status=?,error=? WHERE id=?', error ? 'error' : 'sent', error, item.id);
-        this.b.note(item.card, error ? '回写失败 · ' + error : '已回写飞书');
+        this.b.note(
+          item.card,
+          error ? '回写失败 · ' + error : item.kind === 'comment' ? '已发布飞书阶段评论' : '已回写飞书',
+        );
       });
     }, 2200);
   }
+}
+
+export function nextSend(b, personal, shareId = '') {
+  return personal
+    ? b.q(
+        "SELECT * FROM sends WHERE status='waiting' AND kind IN ('create','task','personal','comment') ORDER BY id LIMIT 1",
+      )[0]
+    : b.q(
+        `SELECT sends.* FROM sends JOIN cards ON cards.id=sends.card WHERE status='waiting' AND kind='message'
+      AND coalesce(json_extract(cards.body,'$.source.shareId'),'')=? ORDER BY sends.id LIMIT 1`,
+        shareId,
+      )[0];
 }

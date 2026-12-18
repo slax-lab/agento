@@ -2,6 +2,8 @@
 export function inboxScopes(cfg) {
   const scopes = [];
   if (cfg.tasks) scopes.push(cfg.writeTasks ? 'task:task:write' : 'task:task:read');
+  if (cfg.tasks && cfg.readComments)
+    scopes.push(cfg.writeComments ? 'task:comment:write' : 'task:comment:read');
   if (cfg.mentions || cfg.privateChats) scopes.push('search:message');
   if (cfg.mentions) scopes.push('im:message.group_msg:get_as_user');
   if (cfg.privateChats) scopes.push('im:message.p2p_msg:get_as_user');
@@ -17,6 +19,7 @@ export function hasAccess(id, cfg) {
     inboxScopes(cfg).every(
       (s) =>
         scopes.has(s) ||
+        (s === 'task:comment:read' && scopes.has('task:comment:write')) ||
         (s === 'task:task:read' && scopes.has('task:task:write')) ||
         (s === 'task:task:write' && scopes.has('task:task:read') && scopes.has('task:task:writeonly')) ||
         (s.endsWith(':get_as_user') && scopes.has('im:message:readonly')),
@@ -32,6 +35,7 @@ export function inboxSettings(input, profile) {
     mentions: !!input.mentions,
     privateChats: !!input.privateChats,
     writeTasks: !!(input.tasks && input.writeTasks),
+    ...(input.tasks && input.readComments && { readComments: true, writeComments: !!input.writeComments }),
     ...((input.mentions || input.privateChats) && { replyDone: !!input.replyDone }),
   };
   if (cfg.enabled && !inboxScopes(cfg).length) throw Error('请至少选择一项个人收件内容');
@@ -49,7 +53,7 @@ export function saveInbox(b, cfg, now = Date.now()) {
   }
   b.set('inbox', cfg);
   b.run(
-    "UPDATE sends SET status='check', error='个人设置已修改，请核对回写' WHERE kind IN ('task','personal','create') AND status IN ('waiting','sending')",
+    "UPDATE sends SET status='check', error='个人设置已修改，请核对回写' WHERE kind IN ('task','personal','create','comment') AND status IN ('waiting','sending')",
   );
 }
 

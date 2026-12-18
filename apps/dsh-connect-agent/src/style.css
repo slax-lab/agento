@@ -928,7 +928,7 @@
   z-index: 3;
   background: var(--bg);
 }
-.kb dialog:has(.kb-share) {
+.kb dialog:has(.kb-share-footer) {
   width: min(680px, 100vw - 36px);
 }
 .kb .kb-pair {
@@ -955,13 +955,13 @@
 }
 .kb .kb-perms,
 .kb .kb-perms label,
-.kb .kb-share footer small {
+.kb .kb-share-footer small {
   display: flex;
   align-items: center;
   flex-direction: row;
   gap: 7px;
 }
-.kb .kb-share footer small {
+.kb .kb-share-footer small {
   margin-right: auto;
 }
 .kb .kb-perms {
@@ -978,14 +978,14 @@
   accent-color: var(--blue);
   margin: 0;
 }
-.kb .kb-share [role='alert'] {
+.kb dialog:has(.kb-share-footer) [role='alert'] {
   color: #cf6239;
 }
 @media (max-width: 580px) {
   .kb .kb-pair {
     grid-template-columns: 1fr;
   }
-  .kb .kb-share footer small {
+  .kb .kb-share-footer small {
     display: none;
   }
 }
@@ -1285,12 +1285,12 @@
   display: block;
   margin-top: 4px;
 }
-.kb .kb-share .kb-perms label {
+.kb dialog:has(.kb-share-footer) .kb-perms label {
   margin: 0;
   min-width: 0;
   white-space: nowrap;
 }
-.kb .kb-share .kb-perms input[type='checkbox'] {
+.kb dialog:has(.kb-share-footer) .kb-perms input[type='checkbox'] {
   flex: none;
   padding: 0;
 }
@@ -1309,4 +1309,198 @@
 }
 .kb .kb-prompt textarea:focus {
   border-color: var(--blue);
+}
+.kb .kb-context-badge,
+.kb .kb-context-badge span,
+.kb .kb-context a {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.kb .kb-context-badge {
+  font-size: 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.kb .kb-context-badge .late {
+  color: color-mix(in srgb, #db6048 86%, var(--fg));
+}
+.kb .kb-context-badge:empty,
+.kb .list .kb-context-badge {
+  display: none;
+}
+.kb .kb-context,
+.kb .kb-handoff {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.kb .kb-context {
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.kb .kb-context a {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--accent);
+}
+.kb .kb-context dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+  margin: 0;
+  gap: 10px 14px;
+}
+.kb .kb-context dl div {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.kb .kb-context dt {
+  color: var(--muted);
+  min-width: 40px;
+}
+.kb .kb-context dd {
+  margin: 0;
+  min-width: 0;
+}
+.kb .kb-context details,
+.kb .kb-handoff details {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.kb .kb-context details {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.kb .kb-context summary,
+.kb .kb-handoff summary,
+.kb .kb-links summary {
+  font-weight: 540;
+  font-size: 13px;
+  cursor: pointer;
+}
+.kb .kb-context p,
+.kb .kb-handoff p {
+  white-space: pre-wrap;
+  color: var(--fg);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.kb .kb-handoff p,
+.kb .kb-discussion {
+  max-height: 232px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.kb .kb-discussion > div {
+  padding: 9px 0;
+  font-size: 12px;
+}
+.kb .kb-discussion > div + div {
+  border-top: 1px solid var(--line);
+}
+.kb .kb-discussion time {
+  color: var(--muted);
+  margin-left: 6px;
+}
+.kb .kb-discussion p {
+  margin-top: 4px;
+}
+.kb .kb-handoff p {
+  background: var(--low);
+  padding: 12px;
+  border-radius: 10px;
+}
+.kb details.kb-links > div {
+  display: grid;
+  gap: 10px;
+}
+.kb details.kb-links:not([open]) > :not(summary) {
+  display: none;
+}
+
+.kb .kb-source-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.kb dialog .kb-source-list .kb-provider {
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
+  gap: 12px;
+  padding: 12px;
+  border: none;
+  background: transparent;
+}
+.kb dialog .kb-source-list .kb-provider:hover {
+  background: var(--hover);
+}
+.kb .kb-source-list .kb-provider > span {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.kb .kb-source-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kb .kb-source-heading small {
+  margin: 0;
+  flex-shrink: 0;
+  max-width: 50%;
+}
+.kb .kb-source-list :is(small, b) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb .kb-share-heading {
+  border-top: 1px solid var(--line);
+  padding: 14px 10px 0;
+}
+.kb .kb-share-heading button {
+  color: var(--blue);
+  padding: 4px 10px;
+}
+.kb .kb-share-name .kb-toggle {
+  margin: 0;
+  gap: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.kb dialog .kb-remove-share {
+  color: #cf5353;
+  margin-right: auto;
+  border: 0;
+}
+.kb dialog:has(.kb-share-footer) details:not([open]) > :not(summary) {
+  display: none;
+}
+.kb dialog:has(.kb-share-footer) h3 {
+  font-size: 14px;
+  margin-top: 4px;
+}
+.kb dialog:has(.kb-share-footer) :is(.kb-pair > label, select, .kb-line > input) {
+  min-width: 0;
+  max-width: 100%;
+}
+.kb dialog:has(.kb-share-footer) .kb-options .kb-toggle {
+  margin: 0;
+}
+.kb dialog:has(.kb-share-footer) .kb-toggle small {
+  line-height: 1.55;
+}
+.kb dialog:has(.kb-share-footer) .kb-perms label {
+  margin: 0;
+}
+.kb .kb-context .kb-line button {
+  padding: 3px;
+  border: 0;
 }

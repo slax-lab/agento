@@ -31,7 +31,8 @@ export function canReplyToBot(cfg, source, stage) {
 export function sharedSource(cfg, source) {
   return (
     cfg?.enabled &&
-    cfg.binding === source.binding &&
+    (cfg.id || '') === (source?.shareId || '') &&
+    cfg.binding === source?.binding &&
     (source.dm || cfg.groupMentions) &&
     memberFor(cfg, source.sender)
   );

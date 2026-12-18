@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-agent",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "A local Kanban board for DeepSeek Harness with Feishu and GitHub sources, task workflows and optional Agento dispatch.",
   "type": "module",
   "license": "MIT",

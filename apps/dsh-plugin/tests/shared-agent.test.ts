@@ -252,3 +252,50 @@ test('resume confirms a live provider checkout without opening the thread for wr
   missing = true;
   await assert.rejects(kimi.checkWorktree('d', 's', cwd));
 });
+test('chat-only shares can create and resume separate Codex or Kimi sessions without worktree support', async () => {
+  for (const provider of ['codex', 'kimi']) {
+    const { ask, device, source, created, sent } = setup();
+    device.provider = provider;
+    const invoke = source.call;
+    source.call = async (method, p) => {
+      assert.notEqual(method, 'newWorktree');
+      const out = await invoke(method, p);
+      if (method === 'sharingOptions') out.worktree = false;
+      return out;
+    };
+    const cfg = { ...config, sessionOnly: true, skill: '' };
+    await ask({ config: cfg });
+    await ask({ config: cfg, previous: sessionId('new'), previousCwd: cfg.cwd });
+    assert.equal(created.length, 1);
+    assert.equal(created[0].cwd, cfg.cwd);
+    assert.equal(created[0].permission, provider === 'kimi' ? 'manual' : 'read-only');
+    await assert.rejects(ask({ config: cfg, execute: true }), /执行权限/);
+    await assert.rejects(ask({ config: cfg, previous: sessionId('new'), previousCwd: '/other' }));
+    assert.equal(sent.length, 2);
+  }
+});
+test('streams only matching reply text, never tools, reasoning, questions or commentary', async () => {
+  const { ask, source } = setup();
+  const invoke = source.call;
+  source.call = async (method, p) => {
+    const out = await invoke(method, p);
+    if (method === 'send') {
+      const turn = source.acquire('x').thread.history.conversation.turns[0];
+      turn.status = 'running';
+      turn.items.push({
+        type: 'assistant_message',
+        text: '正在回答',
+        phase: 'final_answer',
+        status: 'running',
+      });
+      setTimeout(() => {
+        turn.status = 'ended';
+        turn.items.pop();
+      }, 100);
+    }
+    return out;
+  };
+  const frames: string[] = [];
+  assert.equal(await ask({ partial: (s: string) => frames.push(s) }), 'answer');
+  assert.deepEqual(frames, ['正在回答']);
+});

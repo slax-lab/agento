@@ -403,15 +403,16 @@ async function dispatch(method: string, params: any) {
     const verify = async () => {
       if (!params.resume) return;
       const row = hub.session(params.resume.key);
-      if (row.deviceId !== deviceId || row.cwd !== params.resume.cwd || row.cwd === cwd || !row.cwd)
+      if (row.deviceId !== deviceId || row.cwd !== params.resume.cwd || !row.cwd)
         throw Error('共享会话工作区已变化');
+      if (row.cwd === cwd) return;
       await (codex ? api : client as KimiClient).checkWorktree(device.remoteId, row.remoteId, row.cwd);
     };
     const [models, permissions, list] = await Promise.all([
       deviceModels(deviceId), permissionsFor(deviceId, cwd),
       params.includeSkills === false ? [] : skills().catch(() => []), verify(),
     ]);
-    const worktree = codex || await (client as KimiClient).canCreateWorktree(device.remoteId);
+    const worktree = codex || await (client as KimiClient).canCreateWorktree(device.remoteId).catch(() => false);
     return { models, permissions, worktree, skills: list.map(({ name, path }: {name:string;path?:string}) => ({name,path})) };
   }
   if (method === 'codexFile') {

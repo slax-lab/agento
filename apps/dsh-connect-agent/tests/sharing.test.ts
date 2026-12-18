@@ -10,6 +10,7 @@ const full = ['chat', 'create', 'assign', 'execute', 'check'];
 const cfg = {
   enabled: true,
   deviceId: 'host',
+  sessionOnly: false,
   model: 'm',
   cwd: '/repo',
   skill: 'ui',
@@ -26,6 +27,7 @@ async function setup(t: TestContext, changes = {}, classify: any = undefined) {
     requests: any[] = [];
   const agent = {
     isolatedChat: true,
+    sessionOnly: true,
     validate: async () => ({ device: { label: 'agent' } }),
     ask: async (req: any) => {
       requests.push(req);
@@ -43,7 +45,7 @@ async function setup(t: TestContext, changes = {}, classify: any = undefined) {
     agent: () => agent,
     classify,
     check: async () => {},
-    invoke: async (a: string[]) => replies.push(a.at(-1)!),
+    invoke: async (a: string[]) => a[0] === 'im' && replies.push(a.at(-1)!),
     signal: life.signal,
     status: {},
   });
@@ -230,7 +232,7 @@ test('semantic routing uses sender context, preserves raw DM, prevents replays a
   const text = '请安排首页改版\n- [ ] 确认布局';
   for (let i = 0; i < 2; i++) await send(text, 'ou_new', { message_id: 'om_once' });
   assert.equal(inputs.length, 3);
-  assert.deepEqual(inputs[2], { message: text, previous: '能介绍下登录流程吗' });
+  assert.deepEqual(inputs[2], { message: text, previous: '能介绍下登录流程吗', answer: 'reply 2' });
   assert.equal(requests.length, 2);
   assert.equal(b.list().length, 1);
   const card = b.card(1);
@@ -250,20 +252,19 @@ test('semantic routing uses sender context, preserves raw DM, prevents replays a
   b.edit({ ...b.card(1), stage: 'done', replySource: true });
   assert.equal(b.q('SELECT * FROM sends').length, 1);
 });
-test('uncertain or unavailable classification asks for clarification, no task until confirmed', async (t) => {
+test('uncertain or unavailable classification continues naturally without demanding a command', async (t) => {
   const { send, b, replies, requests } = await setup(t, { semantic: true }, async (v: any) => {
     if (v.message === '导出慢了') return 'clarify';
     throw Error('timeout');
   });
   await send('导出慢了');
-  assert.match(replies.at(-1)!, /只回答/);
-  await send('只回答');
-  assert.equal(requests[0].text, '导出慢了');
+  assert.doesNotMatch(replies.at(-1)!, /只回答|创建任务/);
+  assert.match(requests[0].text, /导出慢了/);
   await send('加个开关');
   assert.equal(b.list().length, 0);
   await send('创建任务');
   assert.equal(b.card(1).title, '加个开关');
-  assert.equal(b.card(1).source.message, 'om_3');
+  assert.equal(b.card(1).source.message, 'om_2');
   await send('创建任务');
   assert.equal(b.list().length, 1);
 });
@@ -381,7 +382,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
     agent: () => agent,
     check: async () => {},
     status,
-    invoke: async (args: string[]) => sent.push(args),
+    invoke: async (args: string[]) => args[0] === 'im' && sent.push(args),
     signal: life.signal,
   });
   const items = new Map();
@@ -429,7 +430,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(sent.length, 0);
   assert.equal(requests.length, 0);
   await send('私聊');
-  assert.equal(replies[0], 'Agento · reply 1');
+  assert.deepEqual(JSON.parse(replies[0]).zh_cn.content[0][0], { tag: 'md', text: 'reply 1' });
   const first = await post('你好');
   await route(first);
   await Promise.all(jobs);
@@ -437,7 +438,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.ok(sent[0].includes('interactive'));
   assert.ok(sent[0].includes(first.message_id));
   const card = JSON.parse(sent[0].at(-1)!);
-  assert.equal(card.body.elements[0].text.content, 'reply 2');
+  assert.deepEqual(card.body.elements[0], { tag: 'markdown', content: 'reply 2' });
   assert.equal(requests[1].previous, undefined);
   assert.equal(requests[1].text, '你好');
   await post('继续');
@@ -496,4 +497,27 @@ test('group routing skips ordinary traffic and never trusts an unverified @name 
   assert.equal(reads, 1);
   assert.equal(collected, 1);
   assert.match(status.sharing, /验证失败/);
+});
+test('same directory permits separate sessions but never cross-member reuse, even after reset', async (t) => {
+  const { send, agent, requests, b, replies } = await setup(t, { sessionOnly: true, skill: '' });
+  let force = false;
+  agent.ask = async (req: any) => {
+    requests.push(req);
+    req.created({ sessionId: force ? 's1' : req.previous || 's' + requests.length, cwd: '/repo' });
+    return 'ok';
+  };
+  await send('1');
+  await send('2', 'ou_b');
+  await send('3');
+  await send('4', 'ou_b');
+  assert.deepEqual(
+    requests.map((x) => x.previous),
+    [undefined, undefined, 's1', 's2'],
+  );
+  await send('新对话');
+  force = true;
+  await send('5');
+  assert.match(replies.at(-1)!, /未成功/);
+  assert.equal(b.q('select * from shared_chats').length, 2);
+  assert.equal(b.q('select * from shared_checkouts').length, 0);
 });

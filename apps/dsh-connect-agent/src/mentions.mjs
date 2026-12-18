@@ -73,18 +73,38 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
   };
 }
 
+// Use structured message bodies even for partial edits. Passing raw Markdown
+// to the CLI would let it resolve images/paths on the bot host. Do not let
+// generated Feishu tags mention real members or inject interactive actions.
+function markdown(text) {
+  return text
+    .replace(
+      /<(?=\s*\/?\s*(?:at|a|img|action|button|person|link|mention|media|file|card|select|input|date_picker)\b)/gi,
+      '&lt;',
+    )
+    .replace(/!\[/g, '\\![')
+    .replace(/\]\(\s*(?:javascript|file|data|vbscript|lark|feishu):/gi, '](blocked-');
+}
+
+export function privatePost(text) {
+  return [
+    '--msg-type',
+    'post',
+    '--content',
+    JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: markdown(text) }]] } }),
+  ];
+}
+
 export function groupCard(text, title = 'Agento') {
-  // Only plain text slots contain model output. Never interpret generated
-  // markup as actions, mentions or an entire card.
-  const plain = (content) => ({ tag: 'plain_text', content });
   return [
     '--msg-type',
     'interactive',
     '--content',
     JSON.stringify({
       schema: '2.0',
-      header: { template: 'blue', title: plain(title) },
-      body: { elements: [{ tag: 'div', text: plain(text) }] },
+      config: { update_multi: true },
+      header: { template: 'blue', title: { tag: 'plain_text', content: title } },
+      body: { elements: [{ tag: 'markdown', content: markdown(text) }] },
     }),
   ];
 }

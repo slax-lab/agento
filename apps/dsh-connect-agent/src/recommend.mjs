@@ -12,6 +12,7 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
     "SELECT json_extract(body,'$.sessionId') AS sid FROM settings WHERE key LIKE 'shared/%'",
   ))
     excluded.add(sid);
+  for (const { session } of b.q('SELECT session FROM shared_chats')) excluded.add(session);
   const sharedDirs = new Set();
   for (const { session, cwd } of b.q('SELECT session,cwd FROM shared_checkouts')) {
     excluded.add(session);
@@ -120,7 +121,7 @@ export async function analyze(ctx, b, v, life) {
     task,
   ).slice(0, 12);
   const input = JSON.stringify({
-    task: taskText(task).slice(0, 3800),
+    task: taskText({ ...c, ...task }).slice(0, 7200),
     destinations: targets.map((x) => ({
       workspace: projectName(x.cwd),
       conversation: x.title,

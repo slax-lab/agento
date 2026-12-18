@@ -35,13 +35,14 @@ export function sharedAgent(source) {
     )
       throw Error('请选择已连接的设备和项目目录');
     const caps = await source.call('sharingOptions', { deviceId, cwd, includeSkills, resume });
-    return { ...caps, device };
+    return { ...caps, device, sessionOnly: true };
   }
   async function validate(config, execute = false, resume = undefined) {
     const caps = await options(config, !!config.skill, resume);
     const { device } = caps;
     const permission = isCodex(device.provider) ? (execute ? 'workspace-write' : 'read-only') : 'manual';
-    if (!caps.worktree) throw Error('该 Agent 不支持独立 worktree');
+    if ((execute || !config.sessionOnly) && !caps.worktree)
+      throw Error('该设备仅支持独立会话，请关闭独立目录和执行权限');
     if (!caps.permissions.some((p) => p.id === permission) || !caps.models.some((m) => m.id === config.model))
       throw Error('设备不支持所选权限或模型');
     skillFor(caps, config, config.cwd);
@@ -56,11 +57,16 @@ export function sharedAgent(source) {
     signal,
     created,
     progress = undefined,
+    partial = undefined,
   }) {
+    const sessionOnly = !execute && config.sessionOnly === true;
     const resume = !execute && !!previous;
     if (resume) await source.start();
     const saved = resume ? source.rows.get(previous)?.row : undefined;
-    if (resume && (!saved || !previousCwd || previousCwd === config.cwd || saved.cwd !== previousCwd))
+    if (
+      resume &&
+      (!saved || !previousCwd || (previousCwd === config.cwd) !== sessionOnly || saved.cwd !== previousCwd)
+    )
       throw Error('原共享会话已变化，请开启新对话');
     const { device, permission } = await validate(
       config,
@@ -72,19 +78,21 @@ export function sharedAgent(source) {
     check();
     let { cwd, row } = resume
       ? { cwd: previousCwd, row: source.rows.get(previous)?.row }
-      : await source.call('newWorktree', { deviceId, cwd: config.cwd, model });
+      : sessionOnly
+        ? { cwd: config.cwd, row: undefined }
+        : await source.call('newWorktree', { deviceId, cwd: config.cwd, model });
     check();
     if (
       typeof cwd !== 'string' ||
       !cwd.startsWith('/') ||
-      cwd === config.cwd ||
+      (cwd === config.cwd) !== sessionOnly ||
       cwd
         .split('/')
         .slice(1)
         .some((p) => !p || p === '.' || p === '..')
     )
       throw Error('未确认独立 worktree，请开启新对话');
-    if (!resume && !row && isCodex(device.provider))
+    if (!resume && !row && (sessionOnly || isCodex(device.provider)))
       row = await source.call('create', { deviceId, cwd, model, permission });
     check();
     if (!same(row, device, cwd) || !row.id || row.isRunning || row.needsAttention)
@@ -141,6 +149,12 @@ export function sharedAgent(source) {
         options: { model, permission, ...(skill && { skillName: skill.name, skill }) },
       });
       if (result?.key) throw Error('会话已变更');
+      const reply = (i) =>
+        i?.type === 'assistant_message' &&
+        !i.questions?.length &&
+        i.delivery !== 'async' &&
+        (!i.phase || i.phase === 'final_answer') &&
+        i.text?.trim();
       let waiting = false;
       while (!thread.closed) {
         check();
@@ -157,6 +171,11 @@ export function sharedAgent(source) {
             ) ||
             (isCodex(device.provider) && result?.origin && t.turn_id === result.origin),
         );
+        if (partial && !pending && turn?.status === 'running' && !turn.error) {
+          const item = turn.items.at(-1);
+          if (reply(item) && (item.phase === 'final_answer' || (!item.phase && item.status === 'running')))
+            partial(item.text.trim());
+        }
         if (
           turn &&
           turn.status !== 'running' &&
@@ -168,13 +187,7 @@ export function sharedAgent(source) {
             turn.steps?.some((s) => s.finish_reason === 'error')
           )
             throw Error('任务未成功结束');
-          const answer = turn.items.findLast(
-            (i) =>
-              i.type === 'assistant_message' &&
-              !i.questions?.length &&
-              (!i.phase || i.phase === 'final_answer') &&
-              i.text?.trim(),
-          );
+          const answer = turn.items.findLast(reply);
           if (!answer) throw Error('没有可转发的最终回复');
           return answer.text.trim();
         }
@@ -185,5 +198,5 @@ export function sharedAgent(source) {
       done();
     }
   }
-  return { isolatedChat: true, devices, options, validate, ask };
+  return { isolatedChat: true, sessionOnly: true, devices, options, validate, ask };
 }

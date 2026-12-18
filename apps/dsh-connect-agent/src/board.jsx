@@ -1,4 +1,5 @@
-import React, { useState, useRef } from 'react';
+import { ContextBadge } from './context.jsx';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -58,7 +59,7 @@ export function Origin({ card }) {
     </span>
   );
 }
-function Face({ c }) {
+function Face({ c, now }) {
   const description = c.description.startsWith(c.title + '\n')
     ? c.description.slice(c.title.length)
     : c.description;
@@ -71,6 +72,7 @@ function Face({ c }) {
         <time title={new Date(c.created).toLocaleString()}>{when.format(c.created)}</time>
       </div>
       <strong>{c.title}</strong>
+      <ContextBadge card={c} now={now} />
       {description && description !== c.title && <p>{description}</p>}
       <div className="kb-foot">
         <Origin card={c} />
@@ -113,7 +115,7 @@ function Face({ c }) {
     </>
   );
 }
-function Card({ c, open, move, busy }) {
+function Card({ c, open, move, busy, now }) {
   const locked = busy || !!c.run?.live;
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, isDragging } = useDraggable({
     id: c.id,
@@ -128,7 +130,7 @@ function Card({ c, open, move, busy }) {
         onClick={() => open(c)}
         {...(!locked ? { onPointerDown: listeners?.onPointerDown } : {})}
       >
-        <Face c={c} />
+        <Face now={now} c={c} />
       </button>
       {!locked && (
         <div className="kb-actions">
@@ -201,6 +203,11 @@ function Column({ stage, index, cards, collapsed, fold, open, add, connected, ..
 }
 const locate = (args) => (args.pointerCoordinates ? pointerWithin(args) : closestCenter(args));
 export function BoardView({ shown, view, move, grid, ...rest }) {
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => tick(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const pan = useRef();
   const [drag, setDrag] = useState(null);
   const sensors = useSensors(
@@ -247,6 +254,7 @@ export function BoardView({ shown, view, move, grid, ...rest }) {
       >
         {stages.map((stage, index) => (
           <Column
+            now={now}
             key={stage}
             stage={stage}
             index={index}
@@ -260,7 +268,7 @@ export function BoardView({ shown, view, move, grid, ...rest }) {
         {drag && (
           <article className="kb-floating">
             <div className="kb-face">
-              <Face c={drag} />
+              <Face now={now} c={drag} />
             </div>
           </article>
         )}

@@ -1,3 +1,4 @@
+import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { Suggestions, Continue, Analysis } from './recommend.jsx';
@@ -10,7 +11,6 @@ import * as Switch from '@radix-ui/react-switch';
 import {
   Inbox,
   ArrowRight,
-  Users,
   ChevronLeft,
   Bot,
   ChevronDown,
@@ -156,24 +156,35 @@ function GitHubSettings({ data, run, close }) {
 function Settings(props) {
   const { data } = props;
   const [page, choose] = useState(props.initial || '');
-  const bot = page === 'bot';
+  const shares = (data.shares || []).filter((x) => x.config.account || x.bot.dm);
+  const entry =
+    page === 'share:new' ? { id: 'new', bot: {}, config: {} } : shares.find((x) => page === 'share:' + x.id);
+  useEffect(() => {
+    document.querySelector('.kb dialog[open]')?.scrollTo(0, 0);
+  }, [page]);
   if (page)
     return (
       <>
-        <button className="kb-back" onClick={() => choose(bot ? 'sharing' : '')}>
+        <button className="kb-back" onClick={() => choose('')}>
           <ArrowLeft size={15} />
-          {bot ? '共享 Agent' : '数据源'}
+          数据源
         </button>
         {page === 'github' ? (
           <GitHubSettings {...props} />
-        ) : ['inbox', 'replies'].includes(page) ? (
+        ) : ['inbox', 'replies', 'comments', 'enableSync'].includes(page) ? (
           <PersonalSettings {...props} initial={page} />
-        ) : page === 'sharing' ? (
-          <fieldset className="kb-share">
-            <Sharing {...props} {...{ rpc, Toggle }} settings={() => choose('bot')} />
-          </fieldset>
+        ) : page.startsWith('share:') ? (
+          entry ? (
+            <Sharing
+              {...props}
+              {...{ rpc, Toggle, entry }}
+              close={props.initial?.startsWith('share:') ? props.close : () => choose('')}
+            />
+          ) : (
+            <p>此共享 Agent 已移除。</p>
+          )
         ) : (
-          <FeishuSettings {...props} initial={page} close={bot ? () => choose('sharing') : props.close} />
+          <FeishuSettings {...props} initial={page} />
         )}
       </>
     );
@@ -185,18 +196,6 @@ function Settings(props) {
       '将指定群中命中关键词的消息收进看板',
       monitoring(data.settings),
       data.status.message,
-    ],
-    [
-      'sharing',
-      Users,
-      '共享 Agent',
-      '机器人私信、群里 @ 机器人与成员权限',
-      data.settings.enabled && data.settings.dm,
-      badStatus(data.status.message)
-        ? data.status.message
-        : data.sharing?.enabled
-          ? data.status.sharing || '已开启共享'
-          : '仅接收机器人消息',
     ],
     [
       'inbox',
@@ -222,26 +221,68 @@ function Settings(props) {
         数据源
       </h2>
 
-      {items.map(([id, Glyph, title, hint, enabled, state]) => (
-        <button key={id} className={'kb-provider ' + id} onClick={() => choose(id)}>
-          <span>
-            <Glyph size={21} />
-          </span>
-          <div>
-            <b>{title}</b>
-            <small>{hint}</small>
-            <small className={enabled ? (badStatus(state) ? 'warn' : 'enabled') : ''}>
-              {enabled ? state || '已启用' : '未启用'}
-            </small>
-          </div>
-          <ChevronRight size={17} />
+      <div className="kb-source-list">
+        {items.map(([id, Glyph, title, hint, enabled, state]) => (
+          <button key={id} className={'kb-provider ' + id} onClick={() => choose(id)}>
+            <span>
+              <Glyph size={21} />
+            </span>
+            <div>
+              <div className="kb-source-heading">
+                <b>{title}</b>
+                <small className={enabled ? (badStatus(state) ? 'warn' : 'enabled') : ''}>
+                  {enabled ? state || '已启用' : '未启用'}
+                </small>
+              </div>
+              <small>{hint}</small>
+            </div>
+            <ChevronRight size={17} />
+          </button>
+        ))}
+      </div>
+      <div className="kb-source-heading kb-share-heading">
+        <b>共享 Agent</b>
+        <button onClick={() => choose('share:new')} aria-label="添加共享 Agent">
+          <Plus size={15} />
+          添加
         </button>
-      ))}
+      </div>
+      {shares.length ? (
+        <div className="kb-source-list">
+          {shares.map(({ id, config, bot }) => {
+            const state = data.botStatus?.[id];
+            return (
+              <button key={id} className="kb-provider sharing" onClick={() => choose('share:' + id)}>
+                <span>
+                  <Bot size={21} />
+                </span>
+                <div>
+                  <div className="kb-source-heading">
+                    <b>{config.name || bot.botName || bot.profile || '默认机器人'}</b>
+                    <small className={config.enabled ? (badStatus(state?.message) ? 'warn' : 'enabled') : ''}>
+                      {config.enabled ? state?.message || '已启用' : bot.dm ? '仅收私信' : '已停用'}
+                    </small>
+                  </div>
+                  <small>
+                    {[bot.profile || '默认机器人', config.label, config.model].filter(Boolean).join(' · ')}
+                  </small>
+                  {state?.feedback && <small className="warn">{state.feedback}</small>}
+                  {badStatus(state?.sharing) && <small className="warn">{state.sharing}</small>}
+                </div>
+                <ChevronRight size={17} />
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <small>为不同的飞书机器人分别配置设备、模型和成员权限。</small>
+      )}
     </>
   );
 }
 const defaults = {
   tasks: true,
+  readComments: true,
   mentions: true,
   privateChats: true,
   writeTasks: true,
@@ -252,11 +293,13 @@ function PersonalSettings({ data, run, close, initial }) {
   const [v, set] = useState(() =>
     initial === 'replies'
       ? { ...data.inbox, enabled: true, replyDone: true }
-      : initial === 'inbox'
-        ? { ...defaults, ...data.inbox, enabled: true, tasks: true, writeTasks: true }
-        : data.inbox?.profile !== undefined
-          ? data.inbox
-          : { ...defaults, profile: data.settings.profile || '' },
+      : initial === 'comments'
+        ? { ...data.inbox, enabled: true, tasks: true, readComments: true }
+        : initial === 'enableSync'
+          ? { ...defaults, ...data.inbox, enabled: true, tasks: true, writeTasks: true }
+          : data.inbox?.profile !== undefined
+            ? data.inbox
+            : { ...defaults, profile: data.settings.profile || '' },
   );
   const [busy, pending] = useState(false);
   const controller = useRef();
@@ -307,6 +350,13 @@ function PersonalSettings({ data, run, close, initial }) {
                 '同步完成和重开',
                 '移入「已完成」会勾选飞书原任务，移出会重开。多人或自定义任务需在飞书确认。',
               )}
+            {v.tasks && (
+              <div className="kb-options">
+                {toggle('readComments', '同步任务评论', '读取飞书任务的讨论，指派时可以选择是否附带。')}
+                {v.readComments &&
+                  toggle('writeComments', '允许发布阶段评论', '使用你的飞书身份。需在每张任务卡上单独启用。')}
+              </div>
+            )}
           </fieldset>
         </>
       )}
@@ -351,10 +401,12 @@ function FeishuSettings({ data, run, close, initial }) {
   const group = (i, x) => patch({ groups: v.groups.map((g, j) => (i === j ? { ...g, ...x } : g)) });
   return (
     <>
-      <h2>
-        <Send size={19} />
-        {dm ? '共享机器人' : '飞书群监控'}
-      </h2>
+      {initial !== 'bot' && (
+        <h2>
+          <Send size={19} />
+          {dm ? '共享机器人' : '飞书群监控'}
+        </h2>
+      )}
       <fieldset disabled={configuring}>
         {toggle(
           'enabled',
@@ -466,22 +518,25 @@ function FeishuSettings({ data, run, close, initial }) {
 }
 function Assignment({ c, run, close }) {
   const [useExisting, toggle] = useState(!!c.target?.sessionId);
+  const [options, change] = useState({ supplement: '', includeComments: true });
+  const handoff = <Handoff {...{ c, options, change, Toggle }} />;
   if (useExisting && c.target?.sessionId)
     return (
       <Continue
         item={c.target}
+        handoff={handoff}
         send={() =>
           run(async () => {
-            await rpc('launch', { id: c.id, rev: c.rev, sessionId: c.target.sessionId });
+            await rpc('launch', { id: c.id, rev: c.rev, sessionId: c.target.sessionId, ...options });
             close();
           })
         }
         other={() => toggle(false)}
       />
     );
-  return <NewAssignment {...{ c, run, close }} />;
+  return <NewAssignment {...{ c, run, close, handoff, options }} />;
 }
-function NewAssignment({ c, run, close }) {
+function NewAssignment({ c, run, close, handoff, options }) {
   const [info, load] = useState(),
     [devices, list] = useState([]),
     [target, pick] = useState(c.target?.deviceId || ''),
@@ -541,6 +596,7 @@ function NewAssignment({ c, run, close }) {
     const m = current[Number(model)];
     const label = device?.label || info.presets.find((p) => p.id === preset)?.name || 'DSH';
     const result = await rpc('launch', {
+      ...options,
       id: c.id,
       rev: c.rev,
       label,
@@ -666,7 +722,7 @@ function NewAssignment({ c, run, close }) {
         </select>
       </label>
       {error && <p>{error}</p>}
-      <p>将在所选工作区用任务标题和描述新建对话，沿用 Agent 当前权限。外部任务请先核对内容。</p>
+      {handoff}
       <footer>
         <button
           className="kb-major"
@@ -713,10 +769,13 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
     data.inbox.profile === task.profile;
   const pending = data.pendingTasks?.includes(c?.id);
   const canCreate = data.inbox?.enabled && data.inbox.tasks && data.inbox.writeTasks;
-  const canWatch = canFollow(s, data.inbox, data.settings);
+  const selected = data.shares?.find((x) => x.id === (s?.shareId || ''));
+  const bot = selected?.bot || (!s?.shareId && data.settings);
+  const sharing = selected?.config;
+  const canWatch = canFollow(s, data.inbox, bot);
   const watchLabel = s?.kind === 'task' ? '原任务创建人' : '原消息发送人';
   const personal = s?.kind === 'personal';
-  const cfg = personal ? data.inbox : data.settings;
+  const cfg = personal ? data.inbox : bot;
   const canReply =
     cfg?.enabled &&
     cfg.account === s?.account &&
@@ -724,7 +783,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
     (personal
       ? cfg.replyDone && (s.dm ? cfg.privateChats : cfg.mentions)
       : s && canReplyToBot(cfg, s, 'done')) &&
-    (!s?.shared || sharedSource(data.sharing, s));
+    (!s?.shared || sharedSource(sharing, s));
   const receipt = data.replies?.find((x) => x.card === c?.id)?.status;
 
   const url =
@@ -769,7 +828,8 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           {s.kind === 'github' && (
             <small>{{ open: '开放', closed: '已关闭', merged: '已合并' }[s.state]}</small>
           )}
-          {url &&
+          {s.kind !== 'task' &&
+            url &&
             (s.kind === 'github'
               ? /^https:\/\/github\.com\//.test(url)
               : /^https:\/\/([\w-]+\.)*(feishu\.cn|larksuite\.com)\//i.test(url)) && (
@@ -811,8 +871,33 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           优先
         </button>
       </div>
-      <section className="kb-links">
-        <b>飞书</b>
+      {task && (
+        <SourceContext
+          task={task}
+          description={v.description}
+          readComments={linked && data.inbox.readComments}
+          enable={() => settings('comments')}
+          refresh={
+            linked && !changed
+              ? () =>
+                  run(async () => {
+                    const next = await rpc('refreshTask', { id: c.id, rev: c.rev });
+                    set({
+                      ...v,
+                      rev: next.rev,
+                      source: next.source,
+                      feishuTask: next.feishuTask,
+                      stage: v.stage === c.stage ? next.stage : v.stage,
+                      title: v.title === c.title ? next.title : v.title,
+                      description: v.description === c.description ? next.description : v.description,
+                    });
+                  })
+              : null
+          }
+        />
+      )}
+      <details className="kb-links" open={!!task || !!s?.message}>
+        <summary>飞书联动</summary>
         {s?.message && (
           <div>
             {canReply ? (
@@ -828,7 +913,17 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
               />
             ) : (
               <button
-                onClick={() => settings(personal ? 'replies' : s.dm || s.shared ? 'botReply' : 'groupReply')}
+                onClick={() =>
+                  settings(
+                    personal
+                      ? 'replies'
+                      : s.shared
+                        ? 'share:' + (s.shareId || '')
+                        : s.dm
+                          ? 'botReply'
+                          : 'groupReply',
+                  )
+                }
               >
                 设置来源对话回复 ↗
               </button>
@@ -869,16 +964,17 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
                 }
               />
             ) : (
-              <button onClick={() => settings('inbox')}>开启飞书任务同步 ↗</button>
+              <button onClick={() => settings('enableSync')}>开启飞书任务同步 ↗</button>
             )}
-            {c.feishuTask && (
-              <a
-                href={'https://applink.feishu.cn/client/todo/detail?guid=' + encodeURIComponent(task.guid)}
-                target="_blank"
-                rel="noreferrer"
-              >
-                打开关联任务 ↗
-              </a>
+            {linked && data.inbox.writeComments ? (
+              <Toggle
+                label="发布阶段评论"
+                hint="以本人身份在飞书任务下更新进行中、待回答、待验收、完成等节点。只发送阶段说明。"
+                value={!!v.stageComments}
+                onChange={(stageComments) => patch({ stageComments })}
+              />
+            ) : (
+              <button onClick={() => settings('comments')}>配置任务评论权限 ↗</button>
             )}
             {linked &&
               data.inbox.writeTasks &&
@@ -916,7 +1012,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
         ) : (
           <button onClick={() => settings('inbox')}>连接个人收件箱以创建飞书任务 ↗</button>
         )}
-      </section>
+      </details>
       {s?.shared && (
         <div className="kb-group">
           <b>
@@ -945,7 +1041,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
               查看需求对话
             </button>
           )}
-          {!changed && !c.run && !c.assignment && c.stage !== 'done' && sharedSource(data.sharing, s) && (
+          {!changed && !c.run && !c.assignment && c.stage !== 'done' && sharedSource(sharing, s) && (
             <button
               disabled={invalid || v.stage === 'done'}
               onClick={() =>
@@ -955,7 +1051,8 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
                 })
               }
             >
-              {v.createFeishu ? '创建飞书任务' : '保存'}并指派给 {data.sharing.skill || data.sharing.label}
+              {v.createFeishu ? '创建飞书任务' : '保存'}并指派给{' '}
+              {sharing.name || sharing.skill || sharing.label}
               （不执行）
             </button>
           )}
@@ -1145,7 +1242,11 @@ function Panel({ ctx }) {
     if (seq !== ticket.current) return;
     if (next.revision) revision.current = next.revision;
     set((d) =>
-      !next.revision && JSON.stringify(next.status) === JSON.stringify(d.status) ? d : { ...d, ...next },
+      !next.revision &&
+      JSON.stringify(next.botStatus) === JSON.stringify(d.botStatus) &&
+      JSON.stringify(next.status) === JSON.stringify(d.status)
+        ? d
+        : { ...d, ...next },
     );
   }
   useEffect(() => {
@@ -1180,26 +1281,30 @@ function Panel({ ctx }) {
   };
   const add = (stage) => open({ stage, title: '', description: '' });
   const move = (c, stage) => run(() => rpc('move', { id: c.id, rev: c.rev, stage }));
+  const needle = search.trim().toLowerCase();
   const shown = data.cards
     .filter(
       (c) =>
         (!filter || (c.source?.kind || 'local') === filter) &&
-        [
-          c.title,
-          c.description,
-          ...(c.checks || []).map((x) => x.title),
-          c.assignment,
-          c.run?.label,
-          c.run?.cwd,
-          c.target?.title,
-          c.target?.label,
-          c.target?.cwd,
-          c.source?.name,
-          'K-' + c.id,
-        ]
-          .join(' ')
-          .toLowerCase()
-          .includes(search.trim().toLowerCase()),
+        (!needle ||
+          [
+            c.title,
+            c.description,
+            linkedTask(c)?.description,
+            ...(linkedTask(c)?.comments || []).map((x) => x.content),
+            ...(c.checks || []).map((x) => x.title),
+            c.assignment,
+            c.run?.label,
+            c.run?.cwd,
+            c.target?.title,
+            c.target?.label,
+            c.target?.cwd,
+            c.source?.name,
+            'K-' + c.id,
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)),
     )
     .sort((a, b) => Number(!!b.priority) - Number(!!a.priority));
   const banner = error && (
@@ -1235,7 +1340,7 @@ function Panel({ ctx }) {
         <button className="kb-connect" onClick={() => open('settings')}>
           <Database size={16} />
           数据源
-          {(data.settings.enabled || data.inbox?.enabled || data.github?.enabled) && (
+          {(data.shares?.some((x) => x.bot.enabled) || data.inbox?.enabled || data.github?.enabled) && (
             <i className={Object.values(data.status).some(badStatus) ? 'warn' : 'on'} />
           )}
         </button>
@@ -1296,7 +1401,7 @@ function Panel({ ctx }) {
       {data.inbox?.enabled && data.inbox.tasks && !data.inbox.writeTasks && (
         <div className="kb-line">
           <small>飞书任务仅收取，完成卡片不会勾选原任务。</small>
-          <button onClick={() => open('inbox')}>开启完成同步</button>
+          <button onClick={() => open('enableSync')}>开启完成同步</button>
         </div>
       )}
       {data.failures.length > 0 && (
@@ -1305,9 +1410,18 @@ function Panel({ ctx }) {
           <div className="kb-folders">
             {data.failures.map((f) => (
               <div className="kb-error" key={f.id}>
-                K-{f.card} · {f.error}
+                K-{f.card} · {f.kind === 'comment' ? '阶段评论 · ' : ''}
+                {f.error}
                 <button
-                  disabled={f.kind !== 'message' ? !data.inbox?.enabled : !data.settings.enabled}
+                  disabled={
+                    f.kind !== 'message'
+                      ? !data.inbox?.enabled
+                      : !data.shares?.some(
+                          (x) =>
+                            x.bot.enabled &&
+                            x.id === (data.cards.find((c) => c.id === f.card)?.source?.shareId || ''),
+                        )
+                  }
                   onClick={() => run(() => rpc('retry', { id: f.id }))}
                 >
                   重试回写
@@ -1334,7 +1448,7 @@ function Panel({ ctx }) {
       ) : (
         <BoardView
           {...{ shown, view, grid, collapsed, fold, move, open, add, busy }}
-          connected={data.settings.enabled || data.inbox?.enabled || data.github?.enabled}
+          connected={data.shares?.some((x) => x.bot.enabled) || data.inbox?.enabled || data.github?.enabled}
         />
       )}
       {detail && (

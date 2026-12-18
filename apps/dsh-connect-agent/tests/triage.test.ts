@@ -216,7 +216,7 @@ test('ranking is local, resuming either host preserves context and never creates
       follow: 'review',
       target: items.find((x) => x.sessionId === sessionId),
     });
-    const v = { ...b.card(1), sessionId };
+    const v = { ...b.card(1), sessionId, supplement:'请补充验收用例' };
     if (sessionId === sid) {
       remote.agentAvailable = false;
       await assert.rejects(launch(ctx, b, v));
@@ -225,6 +225,7 @@ test('ranking is local, resuming either host preserves context and never creates
     assert.equal(sent.length, 0);
     await launch(ctx, b, v);
     assert.equal(sent[0].sessionId, sessionId);
+    assert.match(sent[0].content[0].text,/请补充验收用例/);
     const key = sent[0].requestId;
     const message = (text: string) => ({
       event: { type: 'user/message', data: { content: [{ type: 'text', text }] } },
