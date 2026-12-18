@@ -162,6 +162,7 @@ export function sharedAgent(source) {
     if (!same(row, device, cwd) || !row.id || row.isRunning || row.needsAttention)
       throw Error('共享会话或工作区已变化，请开启新对话');
     const id = sessionId(row.id);
+    source.recordDelegated?.([id]);
     if (resume && id !== previous) throw Error('原共享会话已变化，请开启新对话');
     if (!source.rows.has(id))
       source.updateIndex({

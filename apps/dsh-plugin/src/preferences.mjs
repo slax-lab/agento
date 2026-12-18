@@ -50,7 +50,12 @@ export function registerPreferences(ctx, source) {
               await source.preferences.ready;
               if (input.action === 'feature') {
                 await source.preferences.feature(input.key, input.enabled);
-                if (['folders', 'grouping'].includes(input.key)) source.invalidateGroups();
+                if (input.key === 'hideDelegated') {
+                  const changes = new Map();
+                  for (const id of source.delegated) if (source.rows.has(id) || source.archives.rows.has(id)) changes.set(id, undefined);
+                  source.announceRows(changes);
+                }
+                if (['folders', 'grouping','hideDelegated'].includes(input.key)) source.invalidateGroups();
                 if (['stats', 'timeline'].includes(input.key)) {
                   for (const thread of source.threads.values())
                     thread.mirror?.update(thread, { optionsChanged: true, paged: true });

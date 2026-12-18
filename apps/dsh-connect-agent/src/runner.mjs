@@ -92,10 +92,13 @@ export async function launch(ctx, b, v) {
       if (!ack?.accepted) throw Error('对话未确认接收任务');
       return bind(b, c.id, key, existing);
     }
+    const draftId = (deviceId ? 'session-' : 'session-kanban-') + key;
+    ctx.get?.('agentConnect')?.recordDelegated?.([draftId]);
     const { sessionId } = await controller.create({
-      sessionId: 'session-' + key,
+      sessionId: draftId,
       ...(!deviceId && { workspaceId, agentPreset: preset || undefined }),
     });
+    b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)',sessionId);
     if (deviceId) {
       // Agento's existing dispatch endpoint requires a real, blank native draft.
       return {
@@ -152,6 +155,7 @@ export function bind(b, id, key, sid) {
         : sid !== c.run.sessionId)
     )
       throw Error('派发记录不匹配');
+    if (!c.run.continued) b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)',sid);
     Object.assign(c.run, { sessionId: sid, status: '已入队' });
     const { deviceId, cwd, label } = c.run;
     c.target = {

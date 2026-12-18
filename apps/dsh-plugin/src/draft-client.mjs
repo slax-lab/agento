@@ -127,12 +127,27 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         }
         return true;
       },
+      applyWorkspace(roots, name, workspaceId) {
+        if (value.sending || !roots.length) return;
+        const [cwd, ...additionalDirs] = roots;
+        if (!value.deviceId && cwd !== draft.cwd) throw Error('主目录已变化，请重新选择');
+        const same = (value.cwd || draft.cwd) === cwd && JSON.stringify(value.additionalDirs || []) === JSON.stringify(additionalDirs);
+        value = { ...value, ...(value.deviceId ? {cwd, manual:false} : {nativeCwd:cwd}),
+          additionalDirs, workspaceName:name || undefined, workspaceId,
+          ...(!same && {permission:undefined}) };
+        draft.revision++;
+        for (const fn of listeners) fn();
+      },
       select(next, device) {
         draft.revision++;
         const changed = next.deviceId !== value.deviceId;
         if (changed) draft.catalog = draft.entry = draft.device = undefined;
         // Never carry an explicit grant over to a different device or project.
-        if ((changed || next.cwd !== value.cwd) && next.additionalDirs) next = {...next, additionalDirs: undefined};
+        if (changed || next.cwd !== value.cwd) {
+          if (next.additionalDirs || next.workspaceName) next = {...next, additionalDirs: undefined, workspaceName:undefined,workspaceId:undefined};
+        } else if (next.additionalDirs !== value.additionalDirs && next.workspaceId) {
+          next = {...next, workspaceId:undefined, workspaceName:undefined};
+        }
         if ((changed || next.cwd !== value.cwd || next.additionalDirs !== value.additionalDirs) && next.permission) next = { ...next, permission: undefined };
         value = next;
         if (changed) place(id, device);
@@ -226,6 +241,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           return { draft, open:id => ctx.uiWorkspace.openSession(id), remember,
             warm: catalogs.forDevice, load: draft.load,
             pickLocal: ctx.uiWorkspace.pickDirectory && draft.pickLocal,
+            browseLocal: ctx.uiWorkspace.pickDirectory && (() => ctx.uiWorkspace.pickDirectory()),
             browse: draft.browse,
           };
         },
@@ -271,7 +287,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       if (selection.sending) throw Error('正在发送，请稍候');
       if (!selection.cwd) throw Error('请先选择该 Agent 上的项目');
       const { model, effort, permission } = selection;
-      const intent = JSON.stringify([selection.deviceId, selection.cwd, selection.additionalDirs, model, effort, permission, text, ids]);
+      const intent = JSON.stringify([selection.deviceId, selection.cwd, selection.additionalDirs, selection.workspaceName, selection.workspaceId, model, effort, permission, text, ids]);
       if (draft.intent !== intent) {
         draft.intent = intent;
         draft.requestKey = crypto.randomUUID();
@@ -287,6 +303,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
             text,
             deviceId: selection.deviceId,
             cwd: selection.cwd,
+            ...(selection.workspaceName && {workspaceName:selection.workspaceName,workspaceId:selection.workspaceId}),
             ...(selection.additionalDirs?.length && {additionalDirs:selection.additionalDirs}),
             ...(model && { model, ...(effort && { effort }) }), ...(permission && { permission }),
             attachments,

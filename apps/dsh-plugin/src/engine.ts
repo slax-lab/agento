@@ -161,6 +161,16 @@ async function studio(p: any): Promise<any> {
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
   }
+  if (action === 'namedWorkspaces') {
+    const d = hub.device(p.deviceId), client = clients[d.provider];
+    if (d.access !== 'ready' || d.status !== 'online' || !client.namedWorkspaces)
+      throw Error('当前设备不提供命名工作区');
+    const rows = await client.namedWorkspaces(d.remoteId);
+    const current = hub.device(d.id);
+    if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId)
+      throw Error('设备连接已变化，请重试');
+    return rows;
+  }
   if (action === 'projectFolders') {
     const d = hub.device(p.deviceId);
     if (d.access !== 'ready' || d.status !== 'online') throw Error('设备离线或未配对');
@@ -480,6 +490,7 @@ async function dispatch(method: string, params: any) {
       true,
       params.source,
       {
+        ...(params.workspaceName && {workspaceName:params.workspaceName,workspaceId:params.workspaceId}),
         ...(params.additionalDirs?.length && {workspaceRoots:workspaceRoots(params.cwd, params.additionalDirs)}),
         attachments: params.attachments,
         mediaId: params.mediaId,

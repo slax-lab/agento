@@ -3,7 +3,7 @@ import { codexAccess, codexPermission, codexPermissions } from './codex-permissi
 import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
 import { codexNative, type NativeRequest } from './session-native';
-import { projectPath, projectFolders, confirmRoots } from './project-folders';
+import { projectPath, projectFolders, confirmRoots, matchWorkspace, namedWorkspace, workspaceName, type NamedWorkspace } from './project-folders';
 import { replayCodexEvents } from './codex-history';
 import { remoteTool } from './remote-tools';
 import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
@@ -769,11 +769,41 @@ export class CodexClient {
     if (this.readStates.get(key) === state) this.readStates.set(key, result.readState);
     return true;
   }
+  async namedWorkspaces(device: string) {
+    const stream = await this.stream(device);
+    const rows: NamedWorkspace[] = [];
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await stream.rpc('project/list', { limit: 100, ...(cursor && {cursor}) });
+      if (!Array.isArray(page.data)) throw Error('Codex 未返回项目列表');
+      for (const p of page.data) {
+        try { rows.push(namedWorkspace(p.id, p.name, p.roots.map((r:any) => r.path))); }
+        catch { /* Projects without usable filesystem roots cannot be attached. */ }
+      }
+      cursor = page.nextCursor;
+      if (cursor && (seen.has(cursor) || seen.size >= 99)) throw Error('Codex 项目列表不完整');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return rows;
+  }
+  private async project(device:string, name:string, roots:string[], id?:string) {
+    const found = matchWorkspace(await this.namedWorkspaces(device), name, roots, id);
+    if (found) return found.id;
+    const { project } = await (await this.stream(device)).rpc('project/create', {
+      idempotencyKey:this.io.uuid(), name, roots:roots.map(path=>({path})),
+    });
+    const saved = namedWorkspace(project?.id,project?.name,project?.roots?.map((r:any)=>r.path));
+    matchWorkspace([saved],name,roots,saved.id);
+    return saved.id;
+  }
   async createSession(device: string, cwd: string, options?: CreateOptions) {
     const stream = await this.stream(device);
     if (options?.mcpServers?.length && !this.local) throw new Error('远程 Codex 无法访问本机调度 MCP，请选择本机主 Agent');
     const roots = options?.workspaceRoots;
+    const projectId = options?.workspaceName && await this.project(device, workspaceName(options.workspaceName), roots ?? [cwd], options.workspaceId);
     const result = await stream.rpc('thread/start', {
+      ...(projectId && {projectId}),
       ...(roots && {runtimeWorkspaceRoots: roots}),
       cwd, ...(options?.model ? { model: options.model } : {}),
       ...this.threadConfig(options?.mcpServers),
@@ -781,8 +811,11 @@ export class CodexClient {
       ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
-    if (roots) {
-      try { confirmRoots(roots, result.runtimeWorkspaceRoots ?? result.thread.environments?.[0]?.runtimeWorkspaceRoots); }
+    if (roots || projectId) {
+      try {
+        if (projectId && result.thread?.projectId !== projectId) throw Error('Codex 未确认工作区，未发送消息');
+        if (roots) confirmRoots(roots, result.runtimeWorkspaceRoots ?? result.thread.environments?.[0]?.runtimeWorkspaceRoots);
+      }
       catch (err) {
         await stream.rpc('thread/unsubscribe', {threadId: result.thread.id}).catch(() => {});
         throw err;

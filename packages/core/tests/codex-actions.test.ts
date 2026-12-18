@@ -604,3 +604,21 @@ test('multi-project roots reach the Codex runtime and additional write grants ne
   await assert.rejects(old.client.createSession('localhost',roots[0],{workspaceRoots:roots}),/未确认/);
   assert.equal(old.calls.at(-1)?.method,'thread/unsubscribe');
 });
+
+test('Codex binds named projects, reuses only the same roots, and rejects a stale selection', async()=>{
+  const workspaceRoots=['/src','/doc'], workspaceName='Reader', projects:any[]=[];
+  const f=local({
+    'project/list':()=>({data:projects}),
+    'project/create':(p:any)=>{const project={...p,id:'project-a'};projects.push(project);return {project}},
+    'thread/start':(p:any)=>({thread:{id:'t',projectId:p.projectId,cwd:p.cwd},runtimeWorkspaceRoots:p.runtimeWorkspaceRoots}),
+  });
+  for(const workspaceId of [undefined,'project-a',undefined])
+    await f.client.createSession('localhost','/src',{workspaceRoots,workspaceName,workspaceId});
+  assert.equal(projects.length,1);
+  assert.deepEqual(projects[0].roots,[{path:'/src'},{path:'/doc'}]);
+  assert.equal(projects[0].name,workspaceName);
+  assert.equal(f.calls.filter(c=>c.method==='thread/start'&&c.params.projectId==='project-a').length,3);
+  projects[0].roots.pop();
+  await assert.rejects(f.client.createSession('localhost','/src',{workspaceRoots,workspaceName,workspaceId:'project-a'}),/已变更/);
+  assert.equal(projects.length,1);
+});

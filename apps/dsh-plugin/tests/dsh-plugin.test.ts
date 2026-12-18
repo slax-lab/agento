@@ -1566,3 +1566,30 @@ test('phone sidebar projects only imported sessions and maps folder operations t
   assert.equal(seen[0].sessionId, id);
   assert.equal(seen[1], 'changed');
 });
+
+test('delegated sessions remain addressable while hidden in the catalog, archives and recent items',async()=>{
+  const {Environment}=await import('../src/runtime/environment.mjs');
+  const {draftTargets}=await import('../src/draft-routing.mjs');
+  const s:any=new SessionSource({emit(){}}), events:string[]=[];
+  const env:any={onEvent:(event:string,key:string)=>{events.push(key);s.recordDelegated([sessionId(key)])}};
+  const rows=[
+    {source:'session-main',requestKey:'draft',taskId:'manual',delegated:false},
+    {source:'session-main',requestKey:'first',taskId:'task',delegated:true},
+    {source:'session-board',requestKey:'board',taskId:'kanban'},
+    {source:'session-previous',requestKey:'draft',taskId:'manual-old'},
+    {source:'["kimi","d","s"]',requestKey:'mcp',taskId:'mcp-child'},
+    {source:'session-d',requestKey:'a'.repeat(64)+'.0',taskId:'group'}
+  ];
+  for(let i=0;i<2;i++)Environment.prototype.emit.call(env,'dispatchTasks',{rows});
+  assert.deepEqual(events,['task','kanban','mcp-child','group']);
+  const device={id:'d',provider:'kimi',access:'ready',status:'online',name:'test'};
+  const all=rows.map(r=>({id:r.taskId,title:r.taskId,cwd:'/'+r.taskId,deviceId:'d',provider:'kimi'}));
+  s.updateIndex({devices:[device],sessions:all});
+  const ids=()=>[...s.listed()].map(([,v]:any)=>v.row.title);
+  assert.deepEqual(ids(),['manual','manual-old']);
+  assert.deepEqual(draftTargets(s).devices[0].projects,['/manual','/manual-old']);
+  assert.equal(s.rows.size,6);
+  assert.equal(s.rows.get(sessionId('task')).row.title,'task');
+  s.preferences={state:{features:{hideDelegated:false}}};
+  assert.equal(ids().length,6);
+});

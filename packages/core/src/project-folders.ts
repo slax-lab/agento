@@ -32,3 +32,22 @@ export function confirmRoots(expected: string[], actual: unknown) {
       actual.some((path, i) => path !== expected[i]))
     throw Error('设备未确认全部工作区目录，未发送消息');
 }
+
+export type NamedWorkspace = { id: string; name: string; roots: string[] };
+export function workspaceName(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 100 || /[\x00-\x1f]/.test(value))
+    throw Error('请填写 1 至 100 个字符的工作区名称');
+  return value.trim();
+}
+
+export function namedWorkspace(id: unknown, name: unknown, paths: unknown): NamedWorkspace {
+  if (typeof id !== 'string' || !id || !Array.isArray(paths)) throw Error('工作区信息无效');
+  return { id, name: workspaceName(name), roots: workspaceRoots(paths[0], paths.slice(1)) };
+}
+
+export function matchWorkspace(items: NamedWorkspace[], name: string, roots: string[], id?: string) {
+  const existing = items.find(w => (!id || w.id === id) && w.name === name &&
+    w.roots.length === roots.length && w.roots.every((p, i) => p === roots[i]));
+  if (id && !existing) throw Error('工作区已变更，请重新选择并确认目录');
+  return existing;
+}

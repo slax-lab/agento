@@ -35,7 +35,7 @@ export function draftTargets(source, previousId) {
   const devices = source.index.devices
     .filter((d) => d.access === 'ready')
     .map((d) => {
-      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd));
+      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd) && !source.hidden?.(source.rowIds?.get(r.id)));
       rows.sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
       return {
         id: d.id,
@@ -54,7 +54,7 @@ export function draftTargets(source, previousId) {
   return {
     devices,
     recent: source.index.sessions
-      .filter((r) => located(r.cwd) && source.rowIds?.has(r.id))
+      .filter((r) => located(r.cwd) && source.rowIds?.has(r.id) && !source.hidden?.(source.rowIds.get(r.id)))
       .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt))
       .slice(0, 24)
       .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: source.rows?.get(source.rowIds.get(r.id))?.summary?.projections?.values?.title || r.title, cwd: r.cwd })),
@@ -110,6 +110,7 @@ export async function dispatchDraft(ctx, source, input) {
     ...(source.recovery && { trackOrigin: true }),
     deviceId,
     cwd,
+    ...(input.workspaceName && {workspaceName:input.workspaceName,workspaceId:input.workspaceId}),
     ...(input.additionalDirs?.length && {additionalDirs:input.additionalDirs}),
     requestKey,
     prompt: prompt.trim() ? prompt : '请查看附件',

@@ -22,6 +22,9 @@ export class Board {
  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,body TEXT);
  CREATE TABLE IF NOT EXISTS shared_chats(session TEXT PRIMARY KEY,device TEXT NOT NULL,cwd TEXT NOT NULL,channel TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS shared_checkouts(device TEXT NOT NULL,cwd TEXT NOT NULL,session TEXT UNIQUE NOT NULL,PRIMARY KEY(device,cwd));
+ CREATE TABLE IF NOT EXISTS generated_sessions(session TEXT PRIMARY KEY);
+ INSERT OR IGNORE INTO generated_sessions SELECT json_extract(body,'$.run.sessionId') FROM cards
+   WHERE json_extract(body,'$.run.sessionId') IS NOT NULL AND NOT coalesce(json_extract(body,'$.run.continued'),0);
  CREATE TABLE IF NOT EXISTS shared_events(id TEXT PRIMARY KEY,at INTEGER);
  CREATE TABLE IF NOT EXISTS sends(id INTEGER PRIMARY KEY,card INTEGER,kind TEXT,stage TEXT,nonce TEXT UNIQUE,status TEXT,error TEXT);
  CREATE INDEX IF NOT EXISTS pending ON sends(status,id);
@@ -76,6 +79,9 @@ export class Board {
     const c = this.read(this.q('SELECT * FROM cards WHERE id=?', id)[0]);
     if (rev != null && rev !== c.rev) throw Error('任务已更新，请重新打开');
     return c;
+  }
+  generatedSessions() {
+    return this.q('SELECT session FROM shared_chats UNION SELECT session FROM shared_checkouts UNION SELECT session FROM generated_sessions').map(r=>r.session);
   }
   active() {
     return this.q("SELECT * FROM cards WHERE json_extract(body,'$.run.live')=1").map((r) => this.read(r));

@@ -86,3 +86,24 @@ test('Kimi creates or reuses an exact native workspace and refuses to drop addit
   await assert.rejects(c.createSession('dev','/code',options),/不支持/);
   assert.equal(created,2);
 });
+
+test('Kimi preserves explicit managed workspace name and checks exact selection on reuse',async()=>{
+  const c=new KimiClient({uuid:()=> 'key'} as any),items:any[]=[];
+  Object.assign(c,{multiProject:async()=>true, request:async(url:string,body:any)=>{
+    if(url.endsWith('/workspaces')){
+      if(!body)return {items};
+      const ws={id:'w',kind:'managed',...body};
+      items.push(ws);
+      return ws;
+    }
+    assert.equal(body.workspace_id,'w');
+    return {id:'s',workspace_id:'w',cwd:'/code'};
+  }});
+  const options={workspaceRoots:['/code','/doc'],workspaceName:'文档'};
+  await c.createSession('dev','/code',options);
+  await c.createSession('dev','/code',{...options,workspaceId:'w'});
+  assert.equal(items.length,1);
+  assert.equal(items[0].name,'文档');
+  items[0].additional_dirs=['/other'];
+  await assert.rejects(c.createSession('dev','/code',{...options,workspaceId:'w'}),/已变更/);
+});

@@ -226,3 +226,23 @@ test('local folder choice keeps the model but never copies grants or applies a l
   web.draft.select({deviceId:'opencode',cwd:''});
   assert.equal(await web.draft.pickLocal(),false);
 });
+
+test('applying a named multi-root workspace is atomic and resets previous grants',async()=>{
+  const f=fixture(async (method:string,body:any)=>{
+    if(method!=='dispatch')return {models};
+    assert.equal(body.cwd,'/src');
+    assert.deepEqual(body.additionalDirs,['/doc']);
+    assert.equal(body.workspaceName,'文档');
+    assert.equal(body.workspaceId,'project-a');
+    throw Error('stop');
+  });
+  f.draft.select({deviceId:codex.id,cwd:'/before'});
+  f.draft.select({...f.draft.get(),permission:'full-access'});
+  f.draft.applyWorkspace(['/src','/doc'],'文档','project-a');
+  assert.equal(f.draft.get().permission,undefined);
+  await assert.rejects(f.send(),/stop/);
+  f.draft.select({...f.draft.get(),cwd:'/other'});
+  assert.equal(f.draft.get().workspaceId,undefined);
+  assert.equal(f.draft.get().workspaceName,undefined);
+  assert.equal(f.draft.get().additionalDirs,undefined);
+});

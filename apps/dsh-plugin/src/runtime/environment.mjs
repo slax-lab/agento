@@ -75,6 +75,19 @@ export class Environment {
       case 'usageModels':
       case 'usageSummaryStatus':
         return this.usage.receive(kind, value);
+      case 'dispatchTasks': {
+        // Only identifiers travel to the sidebar. Ordinary drafts also use
+        // the task journal. Never classify them by titles or prompt text.
+        for (const r of value.rows) {
+          if (!r.taskId || r.taskId === r.source || this.delegated?.has(r.taskId)) continue;
+          const legacy = r.source === '' || r.source?.startsWith('[') ||
+            /^(?:[a-f0-9]{64}|(?:wait|background|cluster)-[a-f0-9-]{36})\.\d+$/.test(r.requestKey);
+          if (!(r.delegated ?? legacy) && r.source !== 'session-' + r.requestKey) continue;
+          (this.delegated ??= new Set()).add(r.taskId);
+          this.onEvent('delegated', r.taskId);
+        }
+        return;
+      }
       case 'snapshot':
       case 'dshChat':
       case 'dshInteraction':

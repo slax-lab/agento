@@ -222,6 +222,7 @@ export class CodexAccounts {
   answer = this.route(c => c.answer);
   readSessionImage = this.route(c => c.readSessionImage);
   readFile = this.route(c => c.readFile);
+  namedWorkspaces = this.route(c => c.namedWorkspaces);
   projectFolders = this.route(c => c.projectFolders);
   directory = this.route(c => c.directory);
   workspaceDiff = this.route(c => c.workspaceDiff);

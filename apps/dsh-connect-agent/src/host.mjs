@@ -24,6 +24,9 @@ export function apply(ctx) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const b = new Board(join(dir, 'board.sqlite'));
   const agent = () => ctx.get('agentConnect')?.sharedAgent;
+  ctx.inject(['agentConnect'], scope => {
+    scope.agentConnect.recordDelegated?.(b.generatedSessions());
+  });
   migrateInbox(b);
   const start = (id) => new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal), id);
   const bots = new Map(b.shares().map(({ id }) => [id, start(id)]));

@@ -213,6 +213,8 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     if (signal?.aborted || current !== revision) return;
     const previous = state.getSnapshot();
     state.set(view);
+    if (previous && enabled(previous,'hideDelegated') !== enabled(view,'hideDelegated'))
+      await ctx.sessions.refresh?.();
     const layout = nativeView();
     if (!layout) return;
     const { actions } = layout;

@@ -5,7 +5,7 @@ import { projectName, ranked } from './rank.mjs';
 export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
   const list = ctx.sessionController.list.bind(ctx.sessionController);
   const routes = ctx.get('agentConnect')?.session.routes;
-  const { items } = await (routes?.list ? routes.list(list, {}, signal) : list({}, signal));
+  const { items } = await (routes?.list ? routes.list(list, {}, signal, true) : list({}, signal));
   signal.throwIfAborted();
   const excluded = new Set(ctx.workspaceRegistry.archivedSessionIds);
   for (const { sid } of b.q(

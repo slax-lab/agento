@@ -139,9 +139,26 @@ export class SessionSource {
     return deviceProjects(this.rows, new Map(this.index.devices.map((d) => [d.id, d])));
   }
   archives = new RemoteArchives(this);
-  *listed() {
-    yield* this.rows;
-    yield* this.archives.rows;
+  delegated = new Set();
+  hidden(id) {
+    return this.delegated.has(id) && enabled(this.preferences?.state, 'hideDelegated');
+  }
+  recordDelegated(ids) {
+    if (this.disposed) return;
+    const changed = new Map();
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id || this.delegated.has(id)) continue;
+      this.delegated.add(id);
+      if (this.rows.has(id) || this.archives.rows.has(id)) changed.set(id, undefined);
+    }
+    if (enabled(this.preferences?.state, 'hideDelegated') && changed.size) {
+      this.announceRows(changed);
+      this.invalidateGroups();
+    }
+  }
+  *listed(includeDelegated=false) {
+    for (const rows of [this.rows,this.archives.rows])
+      for (const pair of rows) if (includeDelegated || !this.hidden(pair[0])) yield pair;
   }
   groupListeners = new Set();
   index = empty();
@@ -165,7 +182,7 @@ export class SessionSource {
   // owner filtering still apply. A removal-only change has no surviving row.
   announceRows(changes) {
     if (!changes.size || this.disposed) return;
-    const lookup = id => (this.rows.get(id) ?? this.archives.rows.get(id))?.summary;
+    const lookup = id => !this.hidden(id) && (this.rows.get(id) ?? this.archives.rows.get(id))?.summary;
     if (changes.size > 3) {
       for (const id of changes.keys()) {
         const summary = lookup(id);
@@ -264,6 +281,7 @@ export class SessionSource {
     const { projections } = row.summary;
     // Mark this notification only. Future catalog updates must not keep
     // reopening a session that was rewound earlier.
+    if (this.hidden(id)) return;
     const live = this.threads.get(id)?.live;
     this.ctx.emit('api-session/added', {
       ...row.summary, projections: { ...projections, values: {
@@ -328,7 +346,7 @@ export class SessionSource {
         current.summary = { ...current.summary, projections: {
           ...projections, values: { ...projections.values, title },
         } };
-        this.ctx.emit('api-session/added', current.summary);
+        if (!this.hidden(id)) this.ctx.emit('api-session/added', current.summary);
       }
       return { title, seq: this.publishProjection(id, [{ key: 'title', val: title }]) };
     } catch (error) {
@@ -441,7 +459,7 @@ export class SessionSource {
     this.publishProjection(id, [{ key: 'title', val: title }]);
     const { projections } = entry.summary;
     entry.summary = { ...entry.summary, projections: { ...projections, values: { ...projections.values, title } } };
-    this.ctx.emit('api-session/added', entry.summary);
+    if (!this.hidden(id)) this.ctx.emit('api-session/added', entry.summary);
   }
   deviceCode(key) {
     return sessionId(key).slice(prefix.length, prefix.length + 12);
@@ -462,6 +480,7 @@ export class SessionSource {
           this.installed = data.installed;
           this.fullAccess = data.fullAccess;
         }
+        if (kind === 'delegated') this.recordDelegated([sessionId(data)]);
         if (kind === 'login') this.login = data;
         if (kind === 'snapshot' && !this.recovering) this.updateIndex(data);
         if (kind === 'dshReady' && !this.recovering) {
@@ -666,6 +685,7 @@ export class SessionSource {
     this.recovery?.check();
     this.notifyIndex();
     if (this.archives.reconcile(devices, changes)) changed = true;
+    for (const id of changes.keys()) if (this.hidden(id)) changes.delete(id);
     this.announceRows(changes);
     for (const id of this.queues.keys()) {
       if (!next.has(id)) this.queues.delete(id);
@@ -1085,26 +1105,26 @@ export function apply(ctx) {
         : original(request, ...args);
     };
   const routes = {
-    async list(original, request, signal) {
-      const [local] = await Promise.all([original(request, signal), source.waitForIndex(undefined, signal)]);
+    async list(original, request, signal, includeDelegated=false) {
+      const [local] = await Promise.all([original(request, signal), source.waitForIndex(undefined, signal), source.preferences.ready]);
       source.localIds = new Set(local.items.map((s) => s.sessionId));
       source.localUpdated = new Map(local.items.map((s) => [s.sessionId, s.updatedAt]));
       source.invalidateGroups();
       return {
-        items: [...local.items, ...Array.from(source.listed(), ([, v]) => v.summary)].sort(
+        items: [...local.items.filter(s => includeDelegated || !source.hidden(s.sessionId)), ...Array.from(source.listed(includeDelegated), ([, v]) => v.summary)].sort(
           (a, b) => b.updatedAt - a.updatedAt,
         ),
       };
     },
     async search(original, request, signal) {
-      const [local] = await Promise.all([original(request, signal), source.waitForIndex(undefined, signal)]),
+      const [local] = await Promise.all([original(request, signal), source.waitForIndex(undefined, signal), source.preferences.ready]),
         query = request.query.trim().toLowerCase();
       const extra = Array.from(source.listed(), ([, v]) => v).filter(
         ({ row }) => query && [row.title, row.cwd, row.preview].some((v) => v?.toLowerCase().includes(query)),
       );
       return {
         items: [
-          ...local.items,
+          ...local.items.filter(s=>!source.hidden(s.sessionId)),
           ...extra.map(({ row, summary }) => ({
             sessionId: summary.sessionId,
             snippet: row.preview || row.title,
@@ -1175,6 +1195,7 @@ export function apply(ctx) {
     unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
+    recordDelegated: ids => source.recordDelegated(ids),
     nativeRoots: source.nativeRoots,
     sharedAgent: sharedAgent(source),
     terminalOwner: id => terminalOwner(ctx,source,id),

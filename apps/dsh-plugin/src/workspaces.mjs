@@ -44,7 +44,7 @@ export function deviceProjects(rows, devices) {
 
 export function projectFeed(source, nativeItems) {
   const rows = Object.fromEntries(
-    [...source.localIds].map((id) => [id, { updatedAt: source.localUpdated?.get(id) || 0 }]),
+    [...source.localIds].filter(id=>!source.hidden?.(id)).map((id) => [id, { updatedAt: source.localUpdated?.get(id) || 0 }]),
   );
   for (const [id, entry] of source.listed?.() ?? source.rows)
     rows[id] = {
@@ -52,7 +52,10 @@ export function projectFeed(source, nativeItems) {
       cwd: entry.row.cwd,
       updatedAt: entry.summary.updatedAt,
     };
-  return projectSidebar(nativeItems, rows, source.preferences?.state);
+  const visible = source.delegated?.size ? nativeItems.map(w => ({
+    ...w, sessionIds:w.sessionIds.filter(id=>!source.hidden(id)),
+  })) : nativeItems;
+  return projectSidebar(visible, rows, source.preferences?.state);
 }
 
 // Merge DSH's workspace feed and device-project changes into the stock workspace picker.

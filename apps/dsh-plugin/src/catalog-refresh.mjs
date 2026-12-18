@@ -23,7 +23,8 @@ export function watchCatalog(ctx) {
     }, 32);
   };
   ctx.remote.$on('api-session/added', s => {
-    if (s.sessionId.startsWith('agent-connect-') && s.projections?.values?.agentConnectBatch) schedule();
+    if (s.sessionId.startsWith('session-kanban-') ||
+      (s.sessionId.startsWith('agent-connect-') && s.projections?.values?.agentConnectBatch)) schedule();
   });
   ctx.remote.$on('api-session/removed', id => {
     if (id.startsWith('agent-connect-')) schedule();

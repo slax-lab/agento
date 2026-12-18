@@ -24,7 +24,7 @@ const sessionActions = new Set([
   'archive',
   'fork',
 ]);
-const settings = new Set(['access', 'accessSave', 'kimiSetup', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'permissionOptions', 'projectFolders']);
+const settings = new Set(['access', 'accessSave', 'kimiSetup', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options', 'permissionOptions', 'projectFolders', 'namedWorkspaces']);
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 

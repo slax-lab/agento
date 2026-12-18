@@ -1,4 +1,4 @@
-import { workspaceRoots } from '@agento/core/project-folders';
+import { workspaceRoots, workspaceName } from '@agento/core/project-folders';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
 import { QuotaStore } from '@agento/core/quota';
@@ -611,7 +611,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
       const model = firstSend?.model ?? (a.model == null ? undefined : required(a.model, 'model', 200));
       const effort = firstSend?.effort ?? (a.effort == null ? undefined : required(a.effort, 'effort', 100));
       if (effort && !model) throw Error('推理强度需要对应的模型');
-      const input = { deviceId, cwd, prompt, model, effort, ...(firstSend?.workspaceRoots && {workspaceRoots:firstSend.workspaceRoots}), permission: firstSend?.permission };
+      const input = { deviceId, cwd, prompt, model, effort, ...(firstSend?.workspaceName && {workspaceName:firstSend.workspaceName,workspaceId:firstSend.workspaceId}), ...(firstSend?.workspaceRoots && {workspaceRoots:firstSend.workspaceRoots}), permission: firstSend?.permission };
       let deduplicator = tasks.get(source); if (!deduplicator) { deduplicator = new TaskDeduplicator(); tasks.set(source, deduplicator); }
       return deduplicator.run(requestKey, input, async () => {
         const previous = dispatchJournal.previous(source, requestKey, input);
@@ -620,7 +620,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
         const d = hub.device(deviceId);
-        const record = { id: base.uuid(), requestKey, source, ...input, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
+        const record = { id: base.uuid(), requestKey, source, ...input, delegated:!firstSend, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         let created = false;
         try {
@@ -635,7 +635,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
             await persistDispatch();
             return {taskId:row.id,conversationId:row.id,deviceId,accepted:true};
           }
-          const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission,additionalDirs:firstSend?.workspaceRoots?.slice(1)});
+          const row = await createConversation({deviceId,cwd,model,dispatch,workspaceName:firstSend?.workspaceName,workspaceId:firstSend?.workspaceId,permission:firstSend?.permission,additionalDirs:firstSend?.workspaceRoots?.slice(1)});
           created = true;
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
@@ -703,6 +703,12 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
 async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
       const options: CreateOptions = p.model ? { model: required(p.model, 'model', 200) } : {};
+      if (p.workspaceName !== undefined) {
+        if (!clients[d.provider].namedWorkspaces) throw Error('该 Agent 不支持命名工作区');
+        options.workspaceName = workspaceName(p.workspaceName);
+        if (p.workspaceId !== undefined) options.workspaceId = required(p.workspaceId,'workspaceId',512);
+        p.cwd = workspaceRoots(p.cwd,[])[0];
+      }
       if (p.additionalDirs?.length) {
         if (!['kimi','codex','codex-local','claude'].includes(d.provider) && !(clients[d.provider] instanceof ACPClient))
           throw Error('该 Agent 不支持多项目工作区');

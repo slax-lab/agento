@@ -162,6 +162,7 @@ test('native assignment binds one session, selects requested model, tracks compl
   await assert.rejects(launch(ctx, b, v));
   assert.equal(count, 1);
   assert.equal(model, 'test');
+  assert.deepEqual(b.generatedSessions(), ['session-test']);
   await track(ctx, b, b.card(1), new AbortController().signal);
   assert.equal(b.active().length, 0);
   assert.equal(b.card(1).stage, 'review');

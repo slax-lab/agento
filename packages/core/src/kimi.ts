@@ -1,6 +1,6 @@
 import { kimiServer, kimiTool } from './kimi-mcp';
 import { kimiActions, kimiNative, kimiProfile, profileChange, type NativeRequest } from './session-native';
-import { projectPath, projectFolders, confirmRoots } from './project-folders';
+import { projectPath, projectFolders, confirmRoots, matchWorkspace, namedWorkspace, workspaceName, type NamedWorkspace } from './project-folders';
 import { codexWindow, retainCodexText, superseded } from './codex-history';
 import { fileBytes, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
@@ -475,16 +475,34 @@ export class KimiClient {
     };
     return !!(fields('/api/v1/workspaces')?.additional_dirs && fields('/api/v1/sessions')?.workspace_id);
   }
-  private async workspace(device: string, root: string, dirs: string[]) {
+  async namedWorkspaces(device:string) {
     if (!await this.multiProject(device)) throw Error('该 Kimi 版本不支持多项目工作区');
+    const { items } = await this.request(this.path(device, '/api/v1/workspaces'));
+    const rows: NamedWorkspace[] = [];
+    for (const w of items) {
+      if (w.kind !== 'managed') continue;
+      try { rows.push(namedWorkspace(w.id,w.name,[w.root,...(w.additional_dirs || [])])); }
+      catch { /* Skip unsupported workspace types. */ }
+    }
+    return rows;
+  }
+  private async workspace(device: string, root: string, dirs: string[], name?:string, id?:string) {
+    if (name) {
+      const match = matchWorkspace(await this.namedWorkspaces(device), name, [root,...dirs], id);
+      if (match) return match.id;
+    }
     const url = this.path(device, '/api/v1/workspaces');
-    const { items } = await this.request(url);
-    const existing = items.find((w: any) => w.root === root && w.kind === 'managed' &&
-      JSON.stringify(w.additional_dirs || []) === JSON.stringify(dirs));
-    const ws = existing ?? await this.request(url, {
-      root, additional_dirs: dirs, name: root.split('/').pop(), idempotency_key: this.io.uuid(),
+    if (!name) {
+      if (!await this.multiProject(device)) throw Error('该 Kimi 版本不支持多项目工作区');
+      const { items } = await this.request(url);
+      const existing = items.find((w: any) => w.id && w.root === root && w.kind === 'managed' &&
+        JSON.stringify(w.additional_dirs || []) === JSON.stringify(dirs));
+      if (existing) return existing.id as string;
+    }
+    const ws = await this.request(url, {
+      root, additional_dirs: dirs, name: name || root.split('/').pop()?.slice(0,100), idempotency_key: this.io.uuid(),
     });
-    if (!ws.id || ws.root !== root) throw Error('Kimi 工作区创建失败');
+    if (!ws.id || ws.root !== root || (name && ws.name !== name)) throw Error('Kimi 工作区创建失败');
     confirmRoots(dirs, ws.additional_dirs || []);
     return ws.id as string;
   }
@@ -580,12 +598,13 @@ export class KimiClient {
       throw Error('Kimi 未确认新的 worktree，未发送任务');
     return current as Session;
   }
-  async createSession(device: string, cwd: string, options?: { model?: string; permission?: string; workspaceRoots?: string[] }) {
+  async createSession(device: string, cwd: string, options?: import('./agent').CreateOptions) {
     const config: { model?: string; permission_mode?: string } = {};
     if (options?.model) config.model = options.model;
     if (options?.permission && kimiProfile(await this.schema(device), '/api/v1/sessions')
       .permission_mode?.enum?.includes(options.permission)) config.permission_mode = options.permission;
-    const ws = options?.workspaceRoots && await this.workspace(device, cwd, options.workspaceRoots.slice(1));
+    const ws = (options?.workspaceRoots || options?.workspaceName) && await this.workspace(device, cwd,
+      options.workspaceRoots?.slice(1) || [], options.workspaceName && workspaceName(options.workspaceName), options.workspaceId);
     const session = await this.request(this.path(device, '/api/v1/sessions'), {
       ...(ws && {workspace_id:ws}), metadata: { cwd }, ...(Object.keys(config).length && { agent_config: config }),
     });
