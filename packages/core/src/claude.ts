@@ -17,6 +17,8 @@ type State = { children: SDKSubagents; session: Session; turns: Turn[]; running:
 export class ClaudeClient implements ChatAgent {
   private states = new Map<string, State>();
   private managing = new Set<string>();
+  private directories = new Map<string, string[]>();
+  rememberProjects(id: string, roots: string[]) { this.directories.set(id,roots.slice(1)); }
   private lastUsage = new Map<string, { usage: any; model: string; total?: number }>();
   constructor(private io: ClaudeIO) {}
   private readonly name = 'Claude Code';
@@ -27,7 +29,7 @@ export class ClaudeClient implements ChatAgent {
   private state(id: string) { const s = this.states.get(id); if (!s) throw new Error(this.name + ' 会话不存在，请刷新'); return s; }
   private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { children: new SDKSubagents(), session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: claudePermissions, images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
   async sessions(_device: string, cursor?: string) { const rows = await this.io.sessions(); for (const row of rows) this.add(row); const at = Number(cursor) || 0; return { items: rows.slice(at, at + 50), has_more: rows.length > at + 50, next_page_token: rows.length > at + 50 ? String(at + 50) : undefined }; }
-  async deviceOptions(): Promise<DeviceOptions> { return { permissions: claudePermissions, actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, dispatch: true }; }
+  async deviceOptions(): Promise<DeviceOptions> { return { permissions: claudePermissions, actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, multiProject: true, dispatch: true }; }
   async sessionAction(_device: string, id: string, action: SessionAction) {
     if (!this.io.manage || (action !== 'archive' && action !== 'delete')) throw new Error(this.name + ' 未提供此会话操作');
     const s = this.state(id);
@@ -38,11 +40,11 @@ export class ClaudeClient implements ChatAgent {
       if (s.running) throw new Error('请先停止当前任务，再管理此会话');
       clearTimeout(s.snapshotTimer); s.process?.close(); s.process = undefined;
       if (!s.fresh) await this.io.manage(id, action);
-      this.states.delete(id); this.lastUsage.delete(id);
+      this.states.delete(id); this.lastUsage.delete(id); this.directories.delete(id);
     } finally { this.managing.delete(id); }
   }
   configureDispatch(session: string, servers: MCPServer[]) { const s = this.states.get(session) || this.add({ id: session, title: this.name + ' 对话', updated_at: '' }); s.mcpServers = servers; }
-  async createSession(_device: string, cwd: string, options?: CreateOptions) { const s = this.add({ id: this.io.uuid(), cwd, title: '新对话', updated_at: new Date().toISOString() }, true); s.mcpServers = options?.mcpServers || []; return s.session; }
+  async createSession(_device: string, cwd: string, options?: CreateOptions) { const s = this.add({ id: this.io.uuid(), cwd, title: '新对话', updated_at: new Date().toISOString() }, true); s.mcpServers = options?.mcpServers || []; if (options?.workspaceRoots) this.rememberProjects(s.session.id,options.workspaceRoots); return s.session; }
   private emit(s: State, frame: Frame) { for (const f of s.listeners) f({ session_id: s.session.id, agent_id: 'main', ...frame }); }
   private snapshot(s: State) { this.emit(s, { type: 'turns', turns: [...s.turns, ...(s.running ? [{ turn_id: 'run:' + s.session.id, ordinal: s.turns.length, status: 'running', items: [] }] : [])], has_more: false }); }
   private control(s: State, request: any): Promise<any> { const id = this.io.uuid(); return new Promise((resolve, reject) => { const timer = setTimeout(() => { s.controls.delete(id); reject(new Error(this.name + ' 控制请求超时')); }, 60000); s.controls.set(id, { resolve, reject, timer }); void s.process!.write({ type: 'control_request', request_id: id, request }).catch(reject); }); }
@@ -52,7 +54,7 @@ export class ClaudeClient implements ChatAgent {
     s.start = (async () => {
       if (!s.turns.length && !s.fresh) for (const row of await this.io.history(s.session.id)) this.appendMessage(s, row);
       if (!await this.io.available()) throw new Error('本机 Agent 未启用');
-      const process = await this.io.process(s.session.cwd || '/', [s.fresh ? '--session-id' : '--resume', s.session.id, ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
+      const process = await this.io.process(s.session.cwd || '/', [s.fresh ? '--session-id' : '--resume', s.session.id, ...(this.directories.get(s.session.id)?.length ? ['--add-dir', ...this.directories.get(s.session.id)!] : []), ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
       process.onMessage = m => this.message(s, m);
       process.onClose = message => { s.process = undefined; s.running = false; for (const p of s.controls.values()) { clearTimeout(p.timer); p.reject(new Error(message)); }; s.controls.clear(); for (const f of s.status) f(message); };
       const result = await this.control(s, { subtype: 'initialize', hooks: null });

@@ -17,6 +17,7 @@ export async function catalog(ctx) {
     presets: presets.map(({ id, name }) => ({ id, name: typeof name === 'string' ? name : id })),
     projects: workspaces(ctx),
     remote: !!ctx.get('agentConnect'),
+    nativeRoots: !!ctx.get('agentConnect')?.nativeRoots?.supported(),
     multiProject: !!ctx.get('agentConnect')?.sharedAgent?.multiProject,
   };
 }
@@ -31,9 +32,7 @@ export async function launch(ctx, b, v) {
   }
   const { deviceId, cwd, workspaceId, model, provider, preset } = selection;
   const projects =
-    !existing && deviceId && selection.additionalDirs?.length
-      ? { additionalDirs: selection.additionalDirs }
-      : {};
+    !existing && selection.additionalDirs?.length ? { additionalDirs: selection.additionalDirs } : {};
   if (projects.additionalDirs && !ctx.get('agentConnect')?.sharedAgent?.multiProject)
     throw Error('请更新 Agento 连接以使用多项目工作区');
   const controller = ctx.sessionController;
@@ -41,6 +40,8 @@ export async function launch(ctx, b, v) {
     if (!ctx.get('agentConnect') || !clean(cwd, 4096).startsWith('/'))
       throw Error('请选择在线设备与远程项目');
   } else if (!existing) {
+    if (projects.additionalDirs && !ctx.get('agentConnect')?.nativeRoots?.supported())
+      throw Error('请更新 Agento 连接以使用 DSH 多项目工作区');
     if (!ctx.workspaceRegistry.get(workspaceId)) throw Error('请选择本机工作区');
     if (model) {
       if (!(await ctx.llm.isModelInCatalog(provider, model))) throw Error('该模型不可用');
@@ -109,6 +110,8 @@ export async function launch(ctx, b, v) {
     }
     const agent = ctx.agents.get(sessionId);
     if (!agent) throw Error('无法取得新会话');
+    if (projects.additionalDirs)
+      await ctx.get('agentConnect').nativeRoots.save(sessionId, c.run.cwd, projects.additionalDirs);
 
     b.tx(() => {
       const fresh = b.card(c.id);

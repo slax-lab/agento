@@ -49,8 +49,8 @@ test('Kimi exposes only prompt capabilities present in the connected host schema
 test('Claude stream snapshots preserve running state and never auto-approve tools', async () => {
   const { ClaudeClient } = await import('../src/claude'); const writes: any[] = []; let serial = 0;
   const transport: ProcessTransport = { close: () => {}, write: async m => { writes.push(m); if (m.type === 'control_request') queueMicrotask(() => transport.onMessage?.({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { commands: [{ name: 'review', description: 'Review' }], models: [] } } })); } };
-  const client = new ClaudeClient({ available: async () => true, uuid: () => String(++serial), sessions: async () => [], history: async () => [], process: async () => transport });
-  const session = await client.createSession('local', '/tmp'), pool = new ConversationPool(() => {}), entry = pool.open('s', client, 'local', session.id, '/tmp');
+  const client = new ClaudeClient({ available: async () => true, uuid: () => String(++serial), sessions: async () => [], history: async () => [], process: async (_cwd, args) => { assert.deepEqual(args.slice(-3), ['--add-dir', '/b', '/c']); return transport; } });
+  const session = await client.createSession('local', '/tmp', {workspaceRoots: ['/tmp', '/b', '/c']}), pool = new ConversationPool(() => {}), entry = pool.open('s', client, 'local', session.id, '/tmp');
   await pool.ready(entry); await client.send('local', session.id, 'hello', 'message');
   transport.onMessage?.({ type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: 'working' }] } });
   assert.equal(entry.conversation.turns.some(t => t.status === 'running'), true);

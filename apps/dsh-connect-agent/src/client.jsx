@@ -542,6 +542,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
     [project, choose] = useState(c.target?.deviceId ? c.target.cwd : c.target?.workspaceId || ''),
     [model, select] = useState(''),
     [models, setModels] = useState([]),
+    [acpRoots, setAcpRoots] = useState(false),
     [additionalDirs, setDirs] = useState([]),
     [error, fail] = useState('');
   const device = devices.find((d) => d.id === target);
@@ -571,7 +572,10 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
     if (target)
       remote('tools', { action: 'options', deviceId: target, modelsOnly: true })
         .then((data) => {
-          if (valid) setModels(data.models || []);
+          if (valid) {
+            setModels(data.models || []);
+            setAcpRoots(!!data.multiProject);
+          }
         })
         .catch((e) => {
           if (valid) fail(e.message);
@@ -637,6 +641,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
           setDirs([]);
           select('');
           setModels([]);
+          setAcpRoots(false);
           fail('');
         }}
       />
@@ -653,12 +658,15 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
           </select>
         </label>
       )}
-      {device && ['codex', 'codex-local', 'kimi'].includes(device.provider) ? (
+      {device && (device.local || ['codex', 'kimi'].includes(device.provider)) ? (
         <Projects
           key={target}
           device={{ ...device, projects: dirs.map((d) => d.path) }}
           {...{ ctx, rpc }}
-          multiple={info?.multiProject}
+          multiple={
+            info?.multiProject &&
+            (acpRoots || ['codex', 'codex-local', 'kimi', 'claude'].includes(device.provider))
+          }
           paths={project ? [project, ...additionalDirs] : []}
           change={([cwd = '', ...dirs]) => {
             choose(cwd);
@@ -668,7 +676,13 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
       ) : (
         <label>
           工作区
-          <select value={project} onChange={(e) => choose(e.target.value)}>
+          <select
+            value={project}
+            onChange={(e) => {
+              choose(e.target.value);
+              setDirs([]);
+            }}
+          >
             <option disabled value="">
               请选择工作区
             </option>
@@ -680,6 +694,23 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
             ))}
           </select>
         </label>
+      )}
+      {!target && info?.nativeRoots && dirs.some((d) => d.id === project) && (
+        <Projects
+          key={project}
+          fixed
+          device={{
+            id: 'dsh',
+            label: 'DSH · 本机',
+            online: true,
+            local: true,
+            projects: dirs.map((d) => d.path),
+          }}
+          {...{ ctx, rpc }}
+          multiple
+          paths={[dirs.find((d) => d.id === project).path, ...additionalDirs]}
+          change={([, ...extra]) => setDirs(extra)}
+        />
       )}
       <label>
         模型

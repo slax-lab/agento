@@ -110,8 +110,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         for (const fn of listeners) fn();
       },
       async pickLocal(adding=false) {
-        const { deviceId, cwd } = value;
-        if (!deviceId || value.sending) return true;
+        const { deviceId, cwd } = value, nativeCwd = draft.cwd;
+        if ((!deviceId && !adding) || value.sending) return true;
         let path;
         try {
           path = await ctx.uiWorkspace.pickDirectory();
@@ -120,9 +120,9 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           return false;
         }
         if (typeof path === 'string' && path.startsWith('/') && drafts.get(id) === draft &&
-            !value.sending && value.deviceId === deviceId && value.cwd === cwd) {
+            !value.sending && value.deviceId === deviceId && value.cwd === cwd && (deviceId || draft.cwd === nativeCwd)) {
           if (adding) {
-            if (path!=='/' && path!==cwd) draft.select({...value,additionalDirs:[...new Set([...(value.additionalDirs||[]),path])]});
+            if (path!=='/' && path!==(cwd||draft.cwd)) draft.select({...value,...(!deviceId && {nativeCwd:draft.cwd}),additionalDirs:[...new Set([...(!deviceId && value.nativeCwd !== nativeCwd ? [] : value.additionalDirs||[]),path])]});
           } else draft.select({ ...value, cwd: path, manual: false });
         }
         return true;
@@ -244,7 +244,28 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       const id = session.sessionId;
       const draft = drafts.get(id);
       const selection = draft?.get();
-      if (!selection?.deviceId) return original(session, text, ids, mode, signal, accept);
+      if (!selection?.deviceId) {
+        if (!selection?.additionalDirs?.length) return original(session, text, ids, mode, signal, accept);
+        const row = ctx.sessions.list.getSnapshot().byId[id];
+        if (selection.sending) throw Error('正在发送，请稍候');
+        if (!row?.blank || !row.cwd || row.cwd !== selection.nativeCwd) {
+          draft.select({});
+          throw Error('当前工作区已变化，请重新选择附加项目');
+        }
+        draft.select({...selection, sending:true});
+        const configure = additionalDirs => rpc('nativeRoots', {sessionId:id,cwd:row.cwd,additionalDirs});
+        try {
+          await configure(selection.additionalDirs);
+          signal?.throwIfAborted();
+          const result = await original(session,text,ids,mode,signal,accept);
+          draft.select({});
+          return result;
+        } catch (error) {
+          if (ctx.sessions.list.getSnapshot().byId[id]?.blank) await configure([]).catch(()=>{});
+          draft.select(selection);
+          throw error;
+        }
+      }
       if (!ctx.sessions.list.getSnapshot().byId[id]?.blank)
         throw Error('新对话状态已变化，请重新选择 Agent 后再发送');
       if (selection.sending) throw Error('正在发送，请稍候');

@@ -7,7 +7,7 @@ import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mj
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
 // here; a renderer cannot forward arbitrary runtime commands.
 export function registerPreferences(ctx, source) {
-  for (const route of ['tools', 'projects', 'targets', 'dispatch', 'sidebarView', 'connections', 'quota', 'usage'])
+  for (const route of ['tools', 'nativeRoots', 'projects', 'targets', 'dispatch', 'sidebarView', 'connections', 'quota', 'usage'])
     ctx.effect(() =>
       ctx.connection.fetch.register({
         path: '/api/agent-connect/' + route,
@@ -23,6 +23,8 @@ export function registerPreferences(ctx, source) {
             } else if (route === 'targets' && input.action === 'cloudProjects') {
               await source.start();
               value = await source.call('cloudProjects', { deviceId: input.deviceId });
+            } else if (route === 'nativeRoots') {
+              value = await source.nativeRoots.save(input.sessionId, input.cwd, input.additionalDirs);
             } else if (route === 'projects') {
               value = {
                 projects: source.nativeProjects.map(({ workspaceId, path, sessionIds }) => ({
@@ -40,7 +42,9 @@ export function registerPreferences(ctx, source) {
               await source.start();
               value =
                 route === 'targets'
-                  ? { ...draftTargets(source, input.previous), preset: workspaceTarget(source, input.workspace) }
+                  ? { ...draftTargets(source, input.previous),
+                      nativeRoots:source.nativeRoots?.supported() ? ctx.workspaceRegistry.list().map(w=>w.path) : undefined,
+                      preset: workspaceTarget(source, input.workspace) }
                   : await dispatchDraft(ctx, source, input);
             } else if (route === 'sidebarView') {
               await source.preferences.ready;

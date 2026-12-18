@@ -176,7 +176,7 @@ async function studio(p: any): Promise<any> {
   if (action === 'options') {
     const d = hub.device(p.deviceId);
     if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
-    if (p.modelsOnly === true) return { models: await deviceModels(d.id) };
+    if (p.modelsOnly === true && !isACP(d.provider)) return { models: await deviceModels(d.id) };
     const choices = await command('deviceOptions', { id: d.id });
     if (d.provider === 'kimi') return { ...choices, dispatch: dshSettings().kimi.some(k => k.id === d.id && k.enabled) };
     return choices;

@@ -543,20 +543,6 @@
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
-.ac-popover .ac-opt-quiet {
-  position: sticky;
-  bottom: 0;
-  gap: 8px;
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 -1px var(--dsw-alias-border-l2);
-}
-.ac-popover .ac-opt-quiet[data-active] {
-  background: color-mix(in srgb, currentColor 6%, var(--dsw-alias-bg-layer-1));
-}
-.ac-opt-quiet .ac-opt-title {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
 .ac-opt-check {
   display: inline-flex;
   flex: none;
@@ -923,18 +909,59 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
 .ac-fork-path bdi { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .ac-fork-path svg, .ac-fork-path i { flex:none; color:var(--dsw-alias-label-secondary); font-style:normal }
 
+
+.ac-popover .ac-options {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .ac-project-roots {
+  flex: none;
+  min-width: 0;
   padding: 4px 8px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: 130px;
-  overflow: auto;
-  border-bottom: 1px solid var(--dsw-alias-border-primary);
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
-.ac-project-roots .ac-seat {
+.ac-root-head, .ac-browse-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ac-root-head {
+  padding-left: 6px;
   justify-content: space-between;
-  max-width: 100%;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
 }
-.ac-project-roots .ac-seat[aria-pressed='true'] {
+.ac-root-head > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac-root-head .ac-seat {
+  flex: none;
+  font-size: 12px;
+}
+.ac-extra-list {
+  display:flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 3px 0;
+}
+.ac-extra-list .ac-seat {
+  flex: none;
+  max-width: 190px;
+  font-size: 12px;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.ac-browse-foot {
+  flex: none;
+  border: 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  padding: 10px 14px;
+}
+.ac-browse-foot:is(:hover,[data-active]), .ac-root-head .ac-seat[aria-pressed='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
 }

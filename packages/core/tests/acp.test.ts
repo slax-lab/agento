@@ -255,3 +255,21 @@ test('ACP restores user and agent images and allows deletion only when advertise
   await f.client.sessionAction('localhost','s','delete');
   assert.deepEqual(f.by('session/delete')[0].params,{sessionId:'s'});
 });
+
+test('ACP negotiates extra directories before creation, reload and fork',async t=>{
+  const f=fixture(t,undefined,true,false,{name:'Kimi Code',session:{},capabilities:{
+    loadSession:true,sessionCapabilities:{list:{},fork:{},close:{},additionalDirectories:{}}
+  }});
+  const options={workspaceRoots:['/repo','/library','/docs']};
+  assert.equal((await f.client.deviceOptions()).multiProject,true);
+  await f.client.createSession('localhost','/repo',options);
+  await f.client.sessionAction('localhost','fresh','fork');
+  await f.open('copy');
+  for(const op of ['session/new','session/fork','session/load'])
+    assert.deepEqual(f.by(op).at(-1).params.additionalDirectories,['/library','/docs']);
+  const old=fixture(t);
+  await assert.rejects(old.client.createSession('localhost','/repo',options),/未声明/);
+  assert.equal(old.by('session/new').length,0);
+  await old.client.createSession('localhost','/repo');
+  assert.equal('additionalDirectories' in old.by('session/new')[0].params,false);
+});

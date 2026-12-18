@@ -1,5 +1,6 @@
 import { noCapabilities, textAttachments, type AgentCapabilities, type ChatAgent, type CreateOptions,
   type DeviceOptions, type SessionAction, type MCPServer, type ModelOption, type SendOptions } from './agent';
+import { workspaceRoots } from './project-folders';
 import { embeddedImages } from './media';
 import type { HubAdapter } from './hub';
 import type { Frame, Item, Session, Turn } from './kimi';
@@ -83,6 +84,17 @@ export class ACPClient implements ChatAgent, HubAdapter {
   private caps: any;
   private catalog = new Map<string, Session>();
   private states = new Map<string, State>();
+  private directories = new Map<string, string[]>();
+  rememberProjects(id: string, roots: string[]) {
+    if (!this.directories.has(id)) this.directories.set(id, roots.slice(1));
+  }
+  private projects(dirs?: string[]) {
+    if (!dirs?.length) return {};
+    if (!this.caps?.sessionCapabilities?.additionalDirectories)
+      throw Error(this.name + ' 未声明 ACP 多目录能力，未发送任务');
+    if (dirs.some(path => /[*?]/.test(path))) throw Error('附加项目目录不可包含通配符');
+    return {additionalDirectories: dirs};
+  }
   private servers = new Map<string, MCPServer[]>();
   private models: ModelOption[] = [];
   private approvalModes?: typeof kimiModes;
@@ -166,6 +178,11 @@ export class ACPClient implements ChatAgent, HubAdapter {
     const items: Session[] = [];
     for (const r of page.sessions) {
       if (typeof r?.sessionId !== 'string' || !r.sessionId || typeof r.cwd !== 'string' || !r.cwd.startsWith('/')) continue;
+      if (this.caps.sessionCapabilities.additionalDirectories && Array.isArray(r.additionalDirectories)) {
+        try {
+          this.directories.set(r.sessionId, workspaceRoots(r.cwd, r.additionalDirectories).slice(1));
+        } catch { /* Ignore malformed metadata without losing the conversation. */ }
+      }
       const s = this.states.get(r.sessionId);
       const row: Session = { id: r.sessionId, cwd: r.cwd, title: r.title || s?.row.title || '新对话',
         updated_at: r.updatedAt || s?.row.updated_at || '', activity: s?.active ? 'turn' : undefined };
@@ -186,6 +203,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
     if (this.caps.loadSession && this.caps.sessionCapabilities?.fork) actions.push('fork');
     if (this.caps.sessionCapabilities?.delete) actions.push('delete');
     return { models: this.models, permissions: this.approvalModes, actions,
+      ...(this.caps.sessionCapabilities?.additionalDirectories && {multiProject:true}),
       workspace: true, dispatch: !!this.caps.mcpCapabilities?.http };
   }
   async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
@@ -202,16 +220,19 @@ export class ACPClient implements ChatAgent, HubAdapter {
       this.states.delete(session);
       this.catalog.delete(session);
       this.servers.delete(session);
+      this.directories.delete(session);
       return;
     }
     if (action !== 'fork' || !this.caps.loadSession || !this.caps.sessionCapabilities?.fork)
       throw Error('当前本机 Agent 未提供此操作或分叉功能');
-    const result = await rpc.rpc('session/fork', { sessionId: session, cwd: parent.cwd, mcpServers: [] }, 40000)
+    const dirs = this.directories.get(session);
+    const result = await rpc.rpc('session/fork', { sessionId: session, cwd: parent.cwd, ...this.projects(dirs), mcpServers: [] }, 40000)
       .catch(e => { throw Error(e.sessionInUse ? '原会话正由另一个 Kimi Code 窗口使用，请在该窗口中分叉或先释放会话' : diagnostic(e)); });
     const id = result?.sessionId;
     if (typeof id !== 'string' || !id || id === session) throw Error('本机 Agent 没有返回独立的分叉会话');
     const row = { id, cwd: parent.cwd, title: (parent.title || '新对话') + '（分叉）', updated_at: now() };
     this.catalog.set(id, row);
+    if (dirs) this.directories.set(id,dirs);
     // ACP has opened the child but has not replayed its history. Release
     // that handle and let the usual reader load it when DSH opens the row.
     if (this.caps.sessionCapabilities?.close)
@@ -258,11 +279,13 @@ export class ACPClient implements ChatAgent, HubAdapter {
   async createSession(_device: string, cwd: string, options?: CreateOptions): Promise<Session> {
     const rpc = await this.connect();
     const mcpServers = options?.mcpServers || [];
-    const result = await rpc.rpc('session/new', { cwd, mcpServers }, 60000).catch(e => { throw Error(diagnostic(e)); });
+    const dirs = options?.workspaceRoots?.slice(1);
+    const result = await rpc.rpc('session/new', { cwd, ...this.projects(dirs), mcpServers }, 60000).catch(e => { throw Error(diagnostic(e)); });
     if (rpc !== this.rpc || rpc.isClosed) throw Error('本机 Agent 已断开');
     if (typeof result.sessionId !== 'string' || !result.sessionId) throw Error('本机 Agent 没有返回会话 ID');
     const row = { id: result.sessionId, cwd, title: '新对话', updated_at: now() };
     this.catalog.set(row.id, row);
+    if (dirs?.length) this.directories.set(row.id,dirs);
     if (mcpServers.length) this.configureDispatch(row.id, mcpServers);
     const s = this.state(row);
     s.initialModel = options?.model;
@@ -300,7 +323,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
       s.config = [];
       s.capabilities = noCapabilities();
       const result = await rpc.rpc('session/load', { sessionId: id, cwd: s.row.cwd,
-        mcpServers: this.servers.get(id) || [] }, 40000);
+        ...this.projects(this.directories.get(id)), mcpServers: this.servers.get(id) || [] }, 40000);
       if (rpc !== this.rpc || rpc.isClosed) throw Error('本机 Agent 已断开');
       for (const turn of s.turns) turn.status = 'ended';
       this.configure(s, result);
@@ -564,6 +587,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
     for (const s of this.states.values()) clearTimeout(s.closing);
     this.states.clear();
     this.servers.clear();
+    this.directories.clear();
     this.commands.clear();
     this.catalog.clear();
     this.models = [];

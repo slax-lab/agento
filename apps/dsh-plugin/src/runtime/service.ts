@@ -257,11 +257,21 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
   void deviceOptions(device.id).catch(() => {});
 }, () => { if (warmingEnabled) void hub.refresh(); },
 (device, connected) => { if (warmingEnabled) hub.deviceLink(device.id, connected); });
+function restoreProjects(key: string) {
+  const roots = preferences.projectRoots?.[key];
+  if (!roots) return;
+  const row = hub.session(key), client = clients[row.provider];
+  if (client instanceof ACPClient || client instanceof ClaudeClient) {
+    if (row.cwd !== roots[0]) throw Error('会话主目录已变化，请重新确认项目');
+    client.rememberProjects(row.remoteId, workspaceRoots(row.cwd!,roots.slice(1)));
+  }
+}
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');
   if (d.status !== 'online' && !offlineReadable(s.provider)) throw new Error('设备离线，请确认 Agent 正在运行');
   const client = clients[s.provider];
+  restoreProjects(key);
   if (client instanceof ACPClient) {
     client.remember({ id: s.remoteId, title: s.title, cwd: s.cwd, updated_at: s.updatedAt });
   }
@@ -694,7 +704,8 @@ async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
       const options: CreateOptions = p.model ? { model: required(p.model, 'model', 200) } : {};
       if (p.additionalDirs?.length) {
-        if (!['kimi','codex','codex-local'].includes(d.provider)) throw Error('该 Agent 不支持多项目工作区');
+        if (!['kimi','codex','codex-local','claude'].includes(d.provider) && !(clients[d.provider] instanceof ACPClient))
+          throw Error('该 Agent 不支持多项目工作区');
         options.workspaceRoots = workspaceRoots(p.cwd,p.additionalDirs);
         p.cwd = options.workspaceRoots[0];
       }
@@ -765,13 +776,19 @@ async function command(method: string, p: any) {
         value ??= await client.lastCompletedTurn(d.remoteId, row.remoteId);
         if (!value) throw Error('还没有已结束的轮次可以分叉');
       }
+      if (action === 'fork') restoreProjects(row.id);
       const result = await client.sessionAction(d.remoteId, row.remoteId, action, value);
       if (action === 'fork') {
         if (!result?.id || result.id === row.remoteId) throw Error('Agent 没有返回独立的新对话');
         const current = hub.findDevice(row.deviceId);
         if (!current || current.access !== 'ready') throw Error('设备状态已改变，请刷新列表查看分叉结果');
-        return hub.upsert(current, { ...result, cwd: result.cwd || row.cwd, title: result.title || row.title,
+        const child = hub.upsert(current, { ...result, cwd: result.cwd || row.cwd, title: result.title || row.title,
           updated_at: result.updated_at || new Date().toISOString() });
+        if (client instanceof ACPClient && preferences.projectRoots?.[row.id] && row.cwd === child.cwd) {
+          preferences.projectRoots[child.id] = preferences.projectRoots[row.id];
+          await platformCall('preferencesSave',preferences);
+        }
+        return child;
       }
       if (action === 'delete' && preferences.projectRoots?.[row.id]) {
         delete preferences.projectRoots[row.id];

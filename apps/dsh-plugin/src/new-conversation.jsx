@@ -48,9 +48,10 @@ function projectRows(device, query) {
 }
 
 function ProjectPopover({ anchor, device, selection, onPick, onClose, toggle }) {
-  const [adding, setAdding] = useState(false);
+  const native = device.provider === 'dsh';
+  const [adding, setAdding] = useState(native);
   const dirs = selection.additionalDirs || [];
-  const multi = !!selection.cwd && !selection.manual && ['codex','codex-local','kimi'].includes(device.provider);
+  const multi = !!selection.cwd && !selection.manual && device.multiProject;
   function select(choice) {
     if (adding && !choice.manual && !choice.browse) return toggle(choice.cwd);
     return onPick(choice, adding);
@@ -82,7 +83,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose, toggle }) 
       const below = window.innerHeight - r.bottom - 16,
         above = r.top - 16,
         down = below >= 280 || below >= above;
-      const maxHeight = Math.max(180, Math.min(420, down ? below : above));
+      const maxHeight = Math.min(420, Math.max(180, down ? below : above), window.innerHeight - 16);
       setPlace({ left, width, maxHeight, ...(down ? { top: r.bottom + 6 } : { bottom: window.innerHeight - r.top + 6 }) });
     };
     measure();
@@ -137,16 +138,22 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose, toggle }) 
         />
       </label>
       {multi && <div className="ac-project-roots">
-        <button type="button" className="ac-seat" aria-pressed={adding} onClick={() => setAdding(!adding)}>
-          <span>{adding ? '✓ 完成添加' : '＋ 添加项目'} · 主目录 {leaf(selection.cwd)}</span>
-        </button>
+        <div className="ac-root-head">
+          <span title={selection.cwd}>主目录 · {leaf(selection.cwd)}</span>
+          <button type="button" className="ac-seat" aria-pressed={adding} onClick={() => native ? onClose() : setAdding(!adding)}>
+            {adding ? '完成添加' : '＋ 添加项目'}
+          </button>
+        </div>
+        {!!dirs.length && <div className="ac-extra-list">
         {dirs.map(path => <button key={path} type="button" title={path} className="ac-seat" aria-label={'移除 '+leaf(path)} onClick={() => toggle(path)}>
           <span>{leaf(path)} · {tilde(parent(path))}</span> ×
         </button>)}
+        </div>}
       </div>}
       {hint && <small className="ac-muted" role="status">{hint}</small>}
       <div className="ac-options" role="listbox" aria-label="项目">
         {rows.map((row, i) => {
+          if (row.quiet) return null;
           const picked = !row.choice.manual && !selection.manual && (row.choice.cwd === selection.cwd || dirs.includes(row.choice.cwd));
           return (
             <div
@@ -173,6 +180,8 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose, toggle }) 
         })}
         {!hint && !rows.length && <div className="ac-opt-empty">{device.provider === 'cursor' ? '请输入 GitHub owner/repo' : '没有匹配的项目，可以粘贴绝对路径'}</div>}
       </div>
+      {rows.at(-1)?.quiet && <button type="button" className="ac-browse-foot" data-active={active === rows.length-1 ? '' : undefined}
+        onClick={()=>select(rows.at(-1).choice)}><IconFolderCloseRegular size={15}/>{rows.at(-1).title}</button>}
     </div>
   );
 }
@@ -247,6 +256,10 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
     void draft.loadCatalog(picked);
   }, [deviceId, draft, picked]);
   const remote = !!selection.deviceId;
+  const native = !remote && !!catalog?.nativeRoots && !!draft.cwd;
+  const multiProject = picked && (['codex','codex-local','kimi','claude'].includes(picked.provider) ||
+    (draft.catalog?.id === picked.id && draft.catalog.choices?.multiProject));
+  const extras = !remote && selection.nativeCwd !== draft.cwd ? [] : selection.additionalDirs || [];
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);
   // Choosing an Agent also chooses where it last worked; the project seat changes it.
@@ -280,6 +293,10 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   }
   function toggle(path) {
     const current = draft.get();
+    if (native && !current.deviceId && !current.sending && path && path!=='/' && path!==draft.cwd) {
+      draft.select({...current,nativeCwd:draft.cwd,additionalDirs:extras.includes(path)?extras.filter(p=>p!==path):[...extras,path]});
+      return;
+    }
     if (!path || path === '/' || current.deviceId !== picked?.id || current.sending || current.cwd === path) return;
     const dirs = current.additionalDirs || [];
     draft.select({...current, additionalDirs:dirs.includes(path) ? dirs.filter(p=>p!==path) : [...dirs,path]});
@@ -335,6 +352,14 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         items={agentItems}
         onSelect={chooseAgent}
       />
+      {native && <button type="button" ref={projectSeat} className="ac-seat" disabled={selection.sending}
+        aria-label="附加项目" aria-haspopup="dialog" aria-expanded={menu==='native'} onClick={()=>setMenu(menu==='native'?'':'native')}>
+        {extras.length?'＋'+extras.length+' 个项目':'＋ 添加项目'}
+      </button>}
+      {native && menu==='native' && <ProjectPopover anchor={projectSeat}
+        device={{provider:'dsh',id:'dsh',local:true,label:'本机',agent:'DSH',projects:catalog.nativeRoots,multiProject:true}}
+        selection={{cwd:draft.cwd,additionalDirs:extras}} toggle={toggle} onClose={close}
+        onPick={async()=>{close();if (!pickLocal || !await pickLocal(true)) setError('可在搜索栏粘贴项目绝对路径')}}/>}
       {remote && picked && !['hermes-web','openclaw'].includes(picked.provider) && (
         <button
           ref={projectSeat}
@@ -361,9 +386,9 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         onSelect={id => { close(); if (id.startsWith('project:')) {
             const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]}, d);
           } else open(id); }}/>}
-      {(error || draft.catalog?.error) && remote && <small role="alert">{error || draft.catalog.error}</small>}
+      {(error || draft.catalog?.error) && <small role="alert">{error || draft.catalog.error}</small>}
       {menu === 'project' && picked && (
-        <ProjectPopover key={picked.id} anchor={projectSeat} device={picked} selection={selection} toggle={toggle} onPick={chooseProject} onClose={close} />
+        <ProjectPopover key={picked.id} anchor={projectSeat} device={{...picked,multiProject}} selection={selection} toggle={toggle} onPick={chooseProject} onClose={close} />
       )}
       {menu === 'folders' && canBrowse(picked) && (
         <ProjectPicker key={picked.id} device={picked} browse={browse} initial={folderStart}

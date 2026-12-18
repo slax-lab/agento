@@ -92,10 +92,10 @@ function Path({ path }) {
   );
 }
 
-export function Projects({ device, rpc, ctx, paths, change, multiple }) {
+export function Projects({ device, rpc, ctx, paths, change, multiple, fixed = false }) {
   const [open, show] = useState(false);
   const ready = device && online(device);
-  const multi = multiple && ['codex', 'codex-local', 'kimi'].includes(device?.provider);
+  const multi = !!multiple;
   return (
     <section className="kb-projects">
       <div className="kb-line">
@@ -128,22 +128,26 @@ export function Projects({ device, rpc, ctx, paths, change, multiple }) {
               {i === 0 ? (
                 <small>主目录</small>
               ) : (
+                !fixed && (
+                  <button
+                    disabled={!ready}
+                    title="设为主目录"
+                    aria-label={'设为主目录 ' + basename(path)}
+                    onClick={() => change([path, ...paths.filter((p) => p !== path)])}
+                  >
+                    <ArrowUpToLine size={15} />
+                  </button>
+                )
+              )}
+              {(!fixed || i > 0) && (
                 <button
-                  disabled={!ready}
-                  title="设为主目录"
-                  aria-label={'设为主目录 ' + basename(path)}
-                  onClick={() => change([path, ...paths.filter((p) => p !== path)])}
+                  title="移除项目"
+                  aria-label={'移除 ' + basename(path)}
+                  onClick={() => change(paths.filter((p) => p !== path))}
                 >
-                  <ArrowUpToLine size={15} />
+                  <X size={15} />
                 </button>
               )}
-              <button
-                title="移除项目"
-                aria-label={'移除 ' + basename(path)}
-                onClick={() => change(paths.filter((p) => p !== path))}
-              >
-                <X size={15} />
-              </button>
             </div>
           ))}
         </div>
@@ -151,7 +155,7 @@ export function Projects({ device, rpc, ctx, paths, change, multiple }) {
       {open && ready && (
         <Picker
           key={device.id}
-          {...{ device, ctx, rpc, multi, paths }}
+          {...{ device, ctx, rpc, multi, paths, fixed }}
           close={() => show(false)}
           commit={(next) => {
             change(next);
@@ -163,7 +167,7 @@ export function Projects({ device, rpc, ctx, paths, change, multiple }) {
   );
 }
 
-function Picker({ device, ctx, rpc, multi, paths, close, commit }) {
+function Picker({ device, ctx, rpc, multi, paths, fixed, close, commit }) {
   const modal = useRef(null);
   const [chosen, set] = useState(paths),
     [filter, search] = useState(''),
@@ -202,7 +206,9 @@ function Picker({ device, ctx, rpc, multi, paths, close, commit }) {
     go(path === null ? null : { path });
   };
   const toggle = (p) =>
-    set((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : multi ? [...prev, p] : [p]));
+    fixed && p === paths[0]
+      ? undefined
+      : set((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : multi ? [...prev, p] : [p]));
   const rows = (
     location
       ? (data?.folders || [])
@@ -297,7 +303,7 @@ function Picker({ device, ctx, rpc, multi, paths, close, commit }) {
             <button
               aria-pressed={chosen.includes(p)}
               onClick={() => toggle(p)}
-              disabled={!chosen.includes(p) && chosen.length >= 65}
+              disabled={(fixed && paths[0] === p) || (!chosen.includes(p) && chosen.length >= 65)}
             >
               <Folder size={17} />
               {location ? <span>{basename(p)}</span> : <Path path={p} />}
@@ -314,12 +320,12 @@ function Picker({ device, ctx, rpc, multi, paths, close, commit }) {
       </div>
       <div className="kb-selected">
         {chosen.map((p, i) => (
-          <button key={p} title={p} onClick={() => toggle(p)}>
+          <button key={p} title={p} disabled={fixed && i === 0} onClick={() => toggle(p)}>
             <span>
               {!i ? '主 · ' : ''}
               {basename(p)}
             </span>
-            <X size={13} />
+            {(!fixed || i !== 0) && <X size={13} />}
           </button>
         ))}
       </div>

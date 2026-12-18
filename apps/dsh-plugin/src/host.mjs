@@ -1,3 +1,4 @@
+import { nativeProjects } from './native-projects.mjs';
 import { sharedAgent } from './shared-agent.mjs';
 import { enabled } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
@@ -1030,6 +1031,7 @@ export class SessionSource {
 
 export function apply(ctx) {
   const source = new SessionSource(ctx);
+  source.nativeRoots = nativeProjects(ctx);
   source.access = new SessionAccess(ctx.storage);
   source.access.ready.then(() => { if (source.access.failed) ctx.logger.warn('无法载入会话权限设置'); });
   ctx.effect(() => () => source.access.close());
@@ -1173,6 +1175,7 @@ export function apply(ctx) {
     unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
+    nativeRoots: source.nativeRoots,
     sharedAgent: sharedAgent(source),
     terminalOwner: id => terminalOwner(ctx,source,id),
     changes: {
