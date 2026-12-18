@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, FolderOpen, ShieldCheck, Bot } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, FolderOpen, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
 import { botReplies } from './permissions.mjs';
 const permissions = {
@@ -46,12 +46,19 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
     replyDone: botReplies(entry.bot, true).replyDone ?? true,
   }));
   const [loading, setLoading] = useState(true);
+  const [revision, refresh] = useState(0);
+  const [deviceError, deviceFail] = useState('');
   const [devices, list] = useState([]),
-    [caps, load] = useState(),
-    [error, fail] = useState(''),
+    [result, load] = useState(),
     [folder, browse] = useState();
   const patch = (x) => setDraft((old) => ({ ...old, ...x }));
   const device = devices.find((d) => d.id === v.deviceId);
+  const ready = !!device?.online && !device.reconnecting;
+  const query = useMemo(
+    () => (ready && v.cwd ? { deviceId: v.deviceId, cwd: v.cwd, revision } : null),
+    [ready, v.deviceId, v.cwd, revision],
+  );
+  const { caps, error } = result?.query === query ? result : {};
   const missingSkill = !!(
     caps &&
     v.skill &&
@@ -63,8 +70,6 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
   const pick = (cwd) => {
     patch({ cwd, model: '', skill: '', path: '' });
     browse(null);
-    fail('');
-    load(null);
   };
   const member = (i, x) => patch({ members: v.members.map((m, j) => (j === i ? { ...m, ...x } : m)) });
   const open = (path) =>
@@ -78,35 +83,52 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
       ),
     );
   useEffect(() => {
-    let valid = true;
-    rpc('sharedDevices')
-      .then((rows) => {
+    let valid = true,
+      timer;
+    let attempts = 0;
+    async function read(force) {
+      let pending = true;
+      try {
+        const rows = await rpc('sharedDevices', { refresh: force });
+        if (!valid) return;
+        list(rows);
+        deviceFail('');
+        pending =
+          !rows.some((d) => d.provider === 'codex' || d.provider === 'codex-local') ||
+          rows.some((d) => !d.online || d.reconnecting);
+      } catch (e) {
         if (valid) {
-          list(rows);
-          setLoading(false);
+          list([]);
+          deviceFail(e.message);
         }
-      })
-      .catch((e) => {
-        if (valid) fail(e.message);
-      });
+      } finally {
+        if (valid) {
+          setLoading(false);
+          const interval = pending && attempts++ < 10 ? 1500 : 8000;
+          timer = setTimeout(() => read(false), interval);
+        }
+      }
+    }
+    read(revision > 0);
     return () => {
       valid = false;
+      clearTimeout(timer);
     };
-  }, [rpc]);
+  }, [rpc, revision]);
   useEffect(() => {
-    if (!device || !v.cwd) return;
+    if (!query) return;
     let valid = true;
-    rpc('sharedOptions', { deviceId: device.id, cwd: v.cwd })
+    rpc('sharedOptions', { deviceId: query.deviceId, cwd: query.cwd })
       .then((x) => {
-        if (valid) load(x);
+        if (valid) load({ query, caps: x });
       })
       .catch((e) => {
-        if (valid) fail(e.message);
+        if (valid) load({ query, error: e.message });
       });
     return () => {
       valid = false;
     };
-  }, [device, v.cwd, rpc]);
+  }, [query, rpc]);
   const save = () =>
     run(async () => {
       await rpc('sharing', {
@@ -144,7 +166,19 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
             pending={pending}
             select={(profile) => patch({ profile })}
           />
-          <h3>运行环境</h3>
+          <div className="kb-line kb-source-heading">
+            <h3>运行环境</h3>
+            <button
+              disabled={loading}
+              onClick={() => {
+                setLoading(true);
+                refresh((n) => n + 1);
+              }}
+            >
+              <RefreshCw size={14} />
+              刷新设备
+            </button>
+          </div>
           <div className="kb-pair">
             <label>
               Agent 与设备
@@ -153,14 +187,26 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                 onChange={(e) => {
                   pick('');
                   patch({ deviceId: e.target.value });
-                  fail('');
                 }}
               >
                 <option value="">选择已连接的机器</option>
+                {v.deviceId && !device && (
+                  <option value={v.deviceId} disabled>
+                    {v.label || '原设备'} · 等待连接
+                  </option>
+                )}
                 {devices.map((d) => (
-                  <option key={d.id} value={d.id} disabled={!d.online || d.reconnecting}>
+                  <option key={d.id} value={d.id} disabled={d.pairingRequired}>
                     {d.label}
-                    {!d.online ? ' · 离线' : ''}
+                    {d.pairingRequired
+                      ? ' · 需配对'
+                      : d.verifying
+                        ? ' · 验证中'
+                        : d.reconnecting
+                          ? ' · 重连中'
+                          : !d.online
+                            ? ' · 离线'
+                            : ''}
                   </option>
                 ))}
               </select>
@@ -168,13 +214,13 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
             <label>
               工作区
               <div className="kb-line">
-                <select disabled={!device} value={v.cwd || ''} onChange={(e) => pick(e.target.value)}>
+                <select disabled={!ready} value={v.cwd || ''} onChange={(e) => pick(e.target.value)}>
                   <option value="">选择项目</option>
                   {[...new Set([...(device?.projects || []), v.cwd].filter(Boolean))].map((x) => (
                     <option key={x}>{x}</option>
                   ))}
                 </select>
-                {device && !device.local && (
+                {ready && !device.local && (
                   <button
                     title="浏览设备目录"
                     aria-label="浏览设备目录"
@@ -186,7 +232,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
               </div>
             </label>
           </div>
-          {folder && (
+          {ready && folder && (
             <div className="kb-group">
               <div className="kb-line">
                 <button onClick={() => open(folder.parent || folder.path.replace(/\/[^/]+$/, '') || '/')}>
@@ -234,7 +280,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                   })
                 }
               >
-                <option value="">{device && v.cwd && !caps && !error ? '正在读取…' : '不使用 Skill'}</option>
+                <option value="">{ready && v.cwd && !caps && !error ? '正在读取…' : '不使用 Skill'}</option>
                 {missingSkill && (
                   <option disabled value={v.skill}>
                     {v.skill} · 请重新选择
@@ -253,9 +299,21 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
               </select>
             </label>
           </div>
+          {deviceError && <small role="alert">{deviceError}</small>}
+          {!loading && !deviceError && devices.length > 0 && (!device || !ready) && (
+            <small role="status">
+              {device?.pairingRequired || (!device && devices.some((d) => d.pairingRequired))
+                ? '请在 Agento 连接中完成 Codex 配对。'
+                : v.deviceId
+                  ? '等待设备就绪，连接后自动加载工作区和模型。'
+                  : !devices.some((d) => d.provider === 'codex' || d.provider === 'codex-local')
+                    ? '还未发现 Codex，请在 Agento 连接中启用本机 Codex 或配对远程设备。'
+                    : ''}
+            </small>
+          )}
           {error && <small role="alert">{error}</small>}
           {!error && loading && <small>正在读取设备…</small>}
-          {!error && !loading && !devices.length && (
+          {!deviceError && !error && !loading && !devices.length && (
             <small>请在 Agento 中启用 Codex 或 Kimi Code 并连接设备。</small>
           )}
           <small>
@@ -380,7 +438,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                 label="流式回复"
                 value={v.stream}
                 onChange={(stream) => patch({ stream })}
-                hint="群内更新同一张卡片，私聊直接更新富文本。"
+                hint="群聊和私聊在同一张回复卡片上逐步显示答案。需飞书「创建与更新卡片」权限。"
               />
 
               <Toggle
@@ -433,7 +491,8 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
             removing ||
             busy ||
             (!!v.enabled &&
-              (!caps ||
+              (!ready ||
+                !caps ||
                 !caps.models.some((m) => m.id === v.model) ||
                 (!caps.worktree && (execute || !caps.sessionOnly)) ||
                 missingSkill ||

@@ -103,7 +103,7 @@ export function apply(ctx) {
       case 'failed':
         return fail(b, v.id, v.key);
       case 'sharedDevices':
-        return (await isolatedAgent(agent()).devices()).map((d) =>
+        return (await isolatedAgent(agent()).devices(v.refresh === true)).map((d) =>
           d.local
             ? {
                 ...d,

@@ -395,6 +395,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
     if (!allowed('chat')) return denied;
 
     const question = answerOnly ? history.pending : input;
+    output.thinking();
     const answer = await isolatedAgent(agent()).ask({
       config: cfg,
       previous: prior?.sessionId,

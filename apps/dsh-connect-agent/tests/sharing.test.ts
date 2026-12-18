@@ -430,7 +430,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(sent.length, 0);
   assert.equal(requests.length, 0);
   await send('私聊');
-  assert.deepEqual(JSON.parse(replies[0]).zh_cn.content[0][0], { tag: 'md', text: 'reply 1' });
+  assert.deepEqual(JSON.parse(replies[0]).body.elements[0], { tag: 'markdown', content: 'reply 1' });
   const first = await post('你好');
   await route(first);
   await Promise.all(jobs);

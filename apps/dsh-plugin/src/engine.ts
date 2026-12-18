@@ -683,6 +683,7 @@ const commands = new Set([
   'quotas',
   'tokenStats',
   'refresh',
+  'resumeConnections',
   'more',
   'create',
   'sessionAction',

@@ -155,7 +155,7 @@ test('write access and per-card approval are independent, stale stages and exter
   assert.equal(item(), undefined);
   assert.equal(posts.length, 1);
 });
-test('reaction and streaming edit a single card or DM, then remove only our reaction', async () => {
+test('both chat types fall back to one editable card without CardKit and remove only our reaction', async () => {
   for (const group of [true, false]) {
     const calls: string[][] = [];
     const output = botReply({
@@ -176,20 +176,16 @@ test('reaction and streaming edit a single card or DM, then remove only our reac
     await output.finish('完整回答');
     assert.deepEqual(
       calls.map((a) => a[1]),
-      ['POST', '+messages-reply', group ? 'PATCH' : 'PUT', 'DELETE'],
+      ['POST', 'POST', '+messages-reply', 'PATCH', 'DELETE'],
     );
     assert.match(calls[0].at(-1)!, /OnIt/);
-    assert.ok(calls[1].includes(group ? 'interactive' : 'post'));
-    assert.match(calls[2][2], /om_response$/);
-    assert.match(calls[2].at(-1)!, /完整回答/);
-    const payload = JSON.parse(calls[2].at(-1)!);
+    assert.ok(calls[2].includes('interactive'));
+    assert.match(calls[3][2], /om_response$/);
+    assert.match(calls[3].at(-1)!, /完整回答/);
+    const payload = JSON.parse(calls[3].at(-1)!);
     const content = JSON.parse(payload.content);
-    if (group) assert.deepEqual(content.body.elements, [{ tag: 'markdown', content: '完整回答' }]);
-    else {
-      assert.equal(payload.msg_type, 'post');
-      assert.deepEqual(content.zh_cn.content, [[{ tag: 'md', text: '完整回答' }]]);
-    }
-    assert.match(calls[3][2], /om_request\/reactions\/ack$/);
+    assert.deepEqual(content.body.elements, [{ tag: 'markdown', content: '完整回答' }]);
+    assert.match(calls[4][2], /om_request\/reactions\/ack$/);
   }
 });
 test('a denied reaction or edit does not lose the final answer or bypass revocation', async () => {
@@ -238,11 +234,69 @@ test('Markdown formatting survives first reply and streamed edits without enabli
     });
     output.partial(md);
     await output.finish(md + '\n<at id=all></at> ![x](/etc/test)');
-    const first = JSON.parse(calls[0].at(-1)!);
-    const last = JSON.parse(JSON.parse(calls[1].at(-1)!).content);
-    const read = (x: any) => (group ? x.body.elements[0].content : x.zh_cn.content[0][0].text);
+    const first = JSON.parse(calls[1].at(-1)!);
+    const last = JSON.parse(JSON.parse(calls[2].at(-1)!).content);
+    const read = (x: any) => x.body.elements[0].content;
     assert.equal(read(first), md);
     assert.ok(read(last).startsWith(md));
     assert.doesNotMatch(read(last), /<at |(?<!\\)!\[/);
   }
+});
+
+test('CardKit uses one card per chat, serializes snapshots and closes even if the last text is unchanged', async () => {
+  for (const chat_type of ['p2p', 'group']) {
+    const calls: string[][] = [];
+    const out = botReply({
+      cfg: { reaction: false, name: '值班助手' },
+      m: { message_id: 'om_q', chat_type },
+      status: {},
+      current: () => {},
+      check: async () => {},
+      invoke: async (a: string[]) => {
+        calls.push(a);
+        if (a[1] === 'POST') return { card_id: '7382333444455566677' };
+        if (a[0] === 'im') return { message_id: 'om_a' };
+      },
+    });
+    await out.start();
+    out.partial('开头');
+    out.partial('开头 最初');
+    out.partial('开头 **进展**');
+    await new Promise((resolve) => setTimeout(resolve, 440));
+    await out.finish('开头 **进展**');
+    const payload = (i: number) => JSON.parse(calls[i].at(-1)!);
+    assert.deepEqual(
+      calls.map((c) => c[1]),
+      ['POST', '+messages-reply', 'PUT', 'PATCH'],
+    );
+    assert.equal(calls[0][2], '/open-apis/cardkit/v1/cards');
+    const card = JSON.parse(payload(0).data);
+    assert.equal(card.header.title.content, '值班助手');
+    assert.equal(card.config.streaming_mode, true);
+    assert.equal(card.body.elements[0].element_id, 'answer');
+    assert.deepEqual(payload(1), { type: 'card', data: { card_id: '7382333444455566677' } });
+    assert.match(calls[2][2], /7382333444455566677\/elements\/answer\/content$/);
+    assert.equal(payload(2).content, '开头 **进展**');
+    assert.equal(payload(2).sequence, 1);
+    assert.match(calls[3][2], /7382333444455566677\/settings$/);
+    assert.equal(payload(3).sequence, 2);
+    assert.equal(JSON.parse(payload(3).settings).config.streaming_mode, false);
+  }
+});
+test('disabled streaming never creates an entity and still sends an interactive private reply', async () => {
+  const calls: string[][] = [];
+  const out = botReply({
+    cfg: { stream: false, reaction: false },
+    m: { message_id: 'om_q', chat_type: 'p2p' },
+    status: {},
+    current: () => {},
+    check: async () => {},
+    invoke: async (a: string[]) => calls.push(a),
+  });
+  out.thinking();
+  out.partial('hidden');
+  await out.finish('answer');
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes('interactive'));
+  assert.doesNotMatch(calls[0].at(-1)!, /hidden/);
 });

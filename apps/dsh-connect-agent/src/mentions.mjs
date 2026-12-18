@@ -76,7 +76,7 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
 // Use structured message bodies even for partial edits. Passing raw Markdown
 // to the CLI would let it resolve images/paths on the bot host. Do not let
 // generated Feishu tags mention real members or inject interactive actions.
-function markdown(text) {
+export function markdown(text) {
   return text
     .replace(
       /<(?=\s*\/?\s*(?:at|a|img|action|button|person|link|mention|media|file|card|select|input|date_picker)\b)/gi,
@@ -86,25 +86,19 @@ function markdown(text) {
     .replace(/\]\(\s*(?:javascript|file|data|vbscript|lark|feishu):/gi, '](blocked-');
 }
 
-export function privatePost(text) {
-  return [
-    '--msg-type',
-    'post',
-    '--content',
-    JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: markdown(text) }]] } }),
-  ];
+export function replyCard(text, title = 'Agento', streaming = false) {
+  return {
+    schema: '2.0',
+    config: {
+      update_multi: true,
+      ...(streaming && { streaming_mode: true, summary: { content: '正在回复…' } }),
+    },
+    header: { template: 'blue', title: { tag: 'plain_text', content: title } },
+    body: {
+      elements: [{ tag: 'markdown', content: markdown(text), ...(streaming && { element_id: 'answer' }) }],
+    },
+  };
 }
-
-export function groupCard(text, title = 'Agento') {
-  return [
-    '--msg-type',
-    'interactive',
-    '--content',
-    JSON.stringify({
-      schema: '2.0',
-      config: { update_multi: true },
-      header: { template: 'blue', title: { tag: 'plain_text', content: title } },
-      body: { elements: [{ tag: 'markdown', content: markdown(text) }] },
-    }),
-  ];
+export function groupCard(text, title) {
+  return ['--msg-type', 'interactive', '--content', JSON.stringify(replyCard(text, title))];
 }

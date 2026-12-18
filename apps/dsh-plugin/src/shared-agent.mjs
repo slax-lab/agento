@@ -19,9 +19,25 @@ function skillFor(caps, config, cwd) {
 
 // Host-only. There is no renderer route to resume arbitrary conversations or run commands.
 export function sharedAgent(source) {
-  async function devices() {
+  async function devices(refresh = false) {
     await source.start();
-    return draftTargets(source).devices.filter((d) => isCodex(d.provider) || d.provider === 'kimi');
+    if (refresh) await source.call('resumeConnections');
+    // Startup returns the cached index before pairing checks have finished.
+    // Expose names for discovery, never project paths from unverified hosts.
+    const rows = draftTargets(source).devices.filter((d) => isCodex(d.provider) || d.provider === 'kimi');
+    for (const d of source.index.devices) {
+      if (d.provider !== 'codex' || d.access === 'ready') continue;
+      rows.push({
+        id: d.id,
+        provider: 'codex',
+        label: 'Codex · ' + d.name,
+        online: false,
+        projects: [],
+        pairingRequired: d.access === 'pairing-required',
+        verifying: d.access === 'unknown',
+      });
+    }
+    return rows;
   }
   async function options({ deviceId, cwd }, includeSkills = true, resume = undefined) {
     const device = (await devices()).find((d) => d.id === deviceId && d.online && !d.reconnecting);
@@ -156,6 +172,7 @@ export function sharedAgent(source) {
         (!i.phase || i.phase === 'final_answer') &&
         i.text?.trim();
       let waiting = false;
+      let snapshot = '';
       while (!thread.closed) {
         check();
         const state = conversation();
@@ -173,8 +190,11 @@ export function sharedAgent(source) {
         );
         if (partial && !pending && turn?.status === 'running' && !turn.error) {
           const item = turn.items.at(-1);
-          if (reply(item) && (item.phase === 'final_answer' || (!item.phase && item.status === 'running')))
-            partial(item.text.trim());
+          if (reply(item) && (item.phase === 'final_answer' || (!item.phase && item.status === 'running'))) {
+            const text = item.text.trim();
+            if (text !== snapshot) partial(text);
+            snapshot = text;
+          }
         }
         if (
           turn &&
@@ -191,7 +211,7 @@ export function sharedAgent(source) {
           if (!answer) throw Error('没有可转发的最终回复');
           return answer.text.trim();
         }
-        await delay(600, undefined, { signal });
+        await delay(partial && !pending ? 300 : 600, undefined, { signal });
       }
       throw Error('共享会话已断开');
     } finally {

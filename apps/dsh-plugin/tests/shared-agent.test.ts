@@ -299,3 +299,31 @@ test('streams only matching reply text, never tools, reasoning, questions or com
   assert.equal(await ask({ partial: (s: string) => frames.push(s) }), 'answer');
   assert.deepEqual(frames, ['正在回答']);
 });
+test('shared picker tracks Codex discovery and never offers a cached project before pairing', async () => {
+  const { source, device, created } = setup();
+  const share = sharedAgent(source);
+  source.index.sessions.push({ deviceId: 'd', cwd: '/private/project' } as never);
+  device.access = 'unknown';
+  const cached = (await share.devices())[0];
+  assert.equal(cached.online, false);
+  assert.deepEqual(cached.projects, []);
+  let nudges = 0;
+  const call = source.call;
+  source.call = async (op, p) => {
+    if (op === 'resumeConnections') {
+      nudges++;
+      device.access = 'ready';
+      return;
+    }
+    return call(op, p);
+  };
+  device.access = 'pairing-required';
+  assert.equal((await share.devices())[0].pairingRequired, true);
+  await assert.rejects(share.options(config), /连接/);
+  const ready = (await share.devices(true))[0];
+  assert.equal(nudges, 1);
+  assert.equal(ready.online, true);
+  assert.deepEqual(ready.projects, ['/private/project']);
+  assert.equal((await share.options(config)).models[0].id, 'm');
+  assert.equal(created.length, 0);
+});
