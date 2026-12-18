@@ -109,7 +109,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         value = { ...value };
         for (const fn of listeners) fn();
       },
-      async pickLocal() {
+      async pickLocal(adding=false) {
         const { deviceId, cwd } = value;
         if (!deviceId || value.sending) return true;
         let path;
@@ -120,8 +120,11 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
           return false;
         }
         if (typeof path === 'string' && path.startsWith('/') && drafts.get(id) === draft &&
-            !value.sending && value.deviceId === deviceId && value.cwd === cwd)
-          draft.select({ ...value, cwd: path, manual: false });
+            !value.sending && value.deviceId === deviceId && value.cwd === cwd) {
+          if (adding) {
+            if (path!=='/' && path!==cwd) draft.select({...value,additionalDirs:[...new Set([...(value.additionalDirs||[]),path])]});
+          } else draft.select({ ...value, cwd: path, manual: false });
+        }
         return true;
       },
       select(next, device) {
@@ -129,7 +132,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
         const changed = next.deviceId !== value.deviceId;
         if (changed) draft.catalog = draft.entry = draft.device = undefined;
         // Never carry an explicit grant over to a different device or project.
-        if ((changed || next.cwd !== value.cwd) && next.permission) next = { ...next, permission: undefined };
+        if ((changed || next.cwd !== value.cwd) && next.additionalDirs) next = {...next, additionalDirs: undefined};
+        if ((changed || next.cwd !== value.cwd || next.additionalDirs !== value.additionalDirs) && next.permission) next = { ...next, permission: undefined };
         value = next;
         if (changed) place(id, device);
         if (device) void draft.loadCatalog(device);
@@ -246,7 +250,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       if (selection.sending) throw Error('正在发送，请稍候');
       if (!selection.cwd) throw Error('请先选择该 Agent 上的项目');
       const { model, effort, permission } = selection;
-      const intent = JSON.stringify([selection.deviceId, selection.cwd, model, effort, permission, text, ids]);
+      const intent = JSON.stringify([selection.deviceId, selection.cwd, selection.additionalDirs, model, effort, permission, text, ids]);
       if (draft.intent !== intent) {
         draft.intent = intent;
         draft.requestKey = crypto.randomUUID();
@@ -262,6 +266,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
             text,
             deviceId: selection.deviceId,
             cwd: selection.cwd,
+            ...(selection.additionalDirs?.length && {additionalDirs:selection.additionalDirs}),
             ...(model && { model, ...(effort && { effort }) }), ...(permission && { permission }),
             attachments,
           },

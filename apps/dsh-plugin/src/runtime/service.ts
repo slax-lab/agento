@@ -1,3 +1,4 @@
+import { workspaceRoots } from '@agento/core/project-folders';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
 import { QuotaStore } from '@agento/core/quota';
@@ -600,7 +601,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
       const model = firstSend?.model ?? (a.model == null ? undefined : required(a.model, 'model', 200));
       const effort = firstSend?.effort ?? (a.effort == null ? undefined : required(a.effort, 'effort', 100));
       if (effort && !model) throw Error('推理强度需要对应的模型');
-      const input = { deviceId, cwd, prompt, model, effort, permission: firstSend?.permission };
+      const input = { deviceId, cwd, prompt, model, effort, ...(firstSend?.workspaceRoots && {workspaceRoots:firstSend.workspaceRoots}), permission: firstSend?.permission };
       let deduplicator = tasks.get(source); if (!deduplicator) { deduplicator = new TaskDeduplicator(); tasks.set(source, deduplicator); }
       return deduplicator.run(requestKey, input, async () => {
         const previous = dispatchJournal.previous(source, requestKey, input);
@@ -614,7 +615,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         let created = false;
         try {
           const cloud = clients[d.provider];
-          if (cloud instanceof CloudAgent && (firstSend?.attachments?.length || dispatch || firstSend?.permission))
+          if (cloud instanceof CloudAgent && (firstSend?.workspaceRoots || firstSend?.attachments?.length || dispatch || firstSend?.permission))
             throw Error('云端连接目前仅支持文本消息');
           if (d.provider === 'cursor' && cloud instanceof CloudAgent) {
             const session = await cloud.launch(d.remoteId, cwd, prompt, model);
@@ -624,7 +625,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
             await persistDispatch();
             return {taskId:row.id,conversationId:row.id,deviceId,accepted:true};
           }
-          const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission});
+          const row = await createConversation({deviceId,cwd,model,dispatch,permission:firstSend?.permission,additionalDirs:firstSend?.workspaceRoots?.slice(1)});
           created = true;
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
             cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
@@ -692,6 +693,11 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
 async function createConversation(p: any) {
       const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
       const options: CreateOptions = p.model ? { model: required(p.model, 'model', 200) } : {};
+      if (p.additionalDirs?.length) {
+        if (!['kimi','codex','codex-local'].includes(d.provider)) throw Error('该 Agent 不支持多项目工作区');
+        options.workspaceRoots = workspaceRoots(p.cwd,p.additionalDirs);
+        p.cwd = options.workspaceRoots[0];
+      }
       if (p.permission) {
         const permissions = await permissionsFor(d.id, p.cwd);
         if (!permissions.some(item => item.id === p.permission)) throw Error('当前 Agent 不支持所选权限');
@@ -706,6 +712,10 @@ async function createConversation(p: any) {
         else throw Error('远程设备无法使用本机 MCP');
       }
       const s = await clients[d.provider].createSession(d.remoteId, p.cwd, options), item = hub.upsert(d, s);
+      if (options.workspaceRoots && d.provider !== 'kimi') {
+        preferences.projectRoots = {...preferences.projectRoots, [item.id]: options.workspaceRoots};
+        await platformCall('preferencesSave', preferences);
+      }
       if (p.dispatch && d.provider !== 'kimi') {
         if (!options.remoteTools) await platformCall('dispatchBind', { source: dispatchScope, conversation: item.id });
         preferences.dispatchSessions = { ...preferences.dispatchSessions, [item.id]: { provider: d.provider, session: s.id, remoteTools: options.remoteTools } };
@@ -762,6 +772,10 @@ async function command(method: string, p: any) {
         if (!current || current.access !== 'ready') throw Error('设备状态已改变，请刷新列表查看分叉结果');
         return hub.upsert(current, { ...result, cwd: result.cwd || row.cwd, title: result.title || row.title,
           updated_at: result.updated_at || new Date().toISOString() });
+      }
+      if (action === 'delete' && preferences.projectRoots?.[row.id]) {
+        delete preferences.projectRoots[row.id];
+        await platformCall('preferencesSave', preferences);
       }
       if (action === 'archive' || action === 'delete') { pool.close(row.id); hub.remove(row.id); void platformCall('conversationCacheRemove', { keys: [row.id] }).catch(() => {}); }
       else if (action === 'rename') {
@@ -950,7 +964,13 @@ async function command(method: string, p: any) {
     }
     case 'create': return createConversation(p);
     case 'send': {
-      const entry = await pool.ready(open(p.key)), options: SendOptions = p.options || {};
+      const entry = await pool.ready(open(p.key)), options: SendOptions = {...p.options};
+      const roots = preferences.projectRoots?.[p.key];
+      if (roots) {
+        if (roots[0] !== hub.session(p.key).cwd || (options.workspaceRoots && JSON.stringify(roots) !== JSON.stringify(options.workspaceRoots)))
+          throw Error('会话工作区已变化，请重新确认');
+        options.workspaceRoots = workspaceRoots(roots[0], roots.slice(1));
+      } else if (options.workspaceRoots && hub.session(p.key).provider !== 'kimi') throw Error('未找到工作区配置');
       if (options.goal && !entry.capabilities.goal || options.plan != null && !entry.capabilities.plan ||
         options.swarm != null && !entry.capabilities.swarm || options.tower != null && !entry.capabilities.tower ||
         options.mode && !entry.capabilities.modes.some(m => m.id === options.mode) || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');

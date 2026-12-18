@@ -103,14 +103,13 @@ export function apply(ctx) {
       case 'failed':
         return fail(b, v.id, v.key);
       case 'sharedDevices':
-        return (await isolatedAgent(agent()).devices(v.refresh === true)).map((d) =>
-          d.local
-            ? {
-                ...d,
-                projects: [...new Set([...d.projects, ...ctx.workspaceRegistry.list().map((w) => w.path)])],
-              }
-            : d,
-        );
+        return (await isolatedAgent(agent()).devices(v.refresh === true)).map((d) => ({
+          ...d,
+          multiProject: !!agent()?.multiProject,
+          ...(d.local && {
+            projects: [...new Set([...d.projects, ...ctx.workspaceRegistry.list().map((w) => w.path)])],
+          }),
+        }));
       case 'sharedOptions':
         return isolatedAgent(agent()).options(v);
       case 'assignShared':

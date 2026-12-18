@@ -1,5 +1,6 @@
+import { AgentDevice, Projects } from './workspace.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, FolderOpen, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
 import { botReplies } from './permissions.mjs';
 const permissions = {
@@ -27,7 +28,7 @@ function Rights({ allow, change, worktree }) {
   );
 }
 
-export function Sharing({ rpc, run, close, Toggle, entry }) {
+export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
   const fresh = entry.id === 'new';
   const [busy, pending] = useState(false);
   const [removing, remove] = useState(false);
@@ -49,8 +50,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
   const [revision, refresh] = useState(0);
   const [deviceError, deviceFail] = useState('');
   const [devices, list] = useState([]),
-    [result, load] = useState(),
-    [folder, browse] = useState();
+    [result, load] = useState();
   const patch = (x) => setDraft((old) => ({ ...old, ...x }));
   const device = devices.find((d) => d.id === v.deviceId);
   const ready = !!device?.online && !device.reconnecting;
@@ -59,6 +59,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
     [ready, v.deviceId, v.cwd, revision],
   );
   const { caps, error } = result?.query === query ? result : {};
+  const worktree = caps?.worktree && (!v.additionalDirs?.length || caps.multiWorktree !== false);
   const missingSkill = !!(
     caps &&
     v.skill &&
@@ -67,21 +68,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
   );
   const execute = v.defaults.includes('execute') || v.members.some((m) => m.allow.includes('execute'));
   const kimi = device?.provider === 'kimi';
-  const pick = (cwd) => {
-    patch({ cwd, model: '', skill: '', path: '' });
-    browse(null);
-  };
   const member = (i, x) => patch({ members: v.members.map((m, j) => (j === i ? { ...m, ...x } : m)) });
-  const open = (path) =>
-    run(async () =>
-      browse(
-        await rpc(
-          'projectFolders',
-          { action: 'projectFolders', deviceId: v.deviceId, path },
-          'agent-connect/tools',
-        ),
-      ),
-    );
   useEffect(() => {
     let valid = true,
       timer;
@@ -134,7 +121,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
       await rpc('sharing', {
         ...v,
         shareId: entry.id,
-        sessionOnly: !!caps?.sessionOnly && (!caps.worktree || v.sessionOnly),
+        sessionOnly: !!caps?.sessionOnly && (!worktree || v.sessionOnly),
       });
       close();
     });
@@ -185,78 +172,25 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
               刷新设备
             </button>
           </div>
-          <div className="kb-pair">
-            <label>
-              Agent 与设备
-              <select
-                value={v.deviceId || ''}
-                onChange={(e) => {
-                  pick('');
-                  patch({ deviceId: e.target.value });
-                }}
-              >
-                <option value="">选择已连接的机器</option>
-                {v.deviceId && !device && (
-                  <option value={v.deviceId} disabled>
-                    {v.label || '原设备'} · 等待连接
-                  </option>
-                )}
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id} disabled={d.pairingRequired}>
-                    {d.label}
-                    {d.pairingRequired
-                      ? ' · 需配对'
-                      : d.verifying
-                        ? ' · 验证中'
-                        : d.reconnecting
-                          ? ' · 重连中'
-                          : !d.online
-                            ? ' · 离线'
-                            : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              工作区
-              <div className="kb-line">
-                <select disabled={!ready} value={v.cwd || ''} onChange={(e) => pick(e.target.value)}>
-                  <option value="">选择项目</option>
-                  {[...new Set([...(device?.projects || []), v.cwd].filter(Boolean))].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-                {ready && !device.local && (
-                  <button
-                    title="浏览设备目录"
-                    aria-label="浏览设备目录"
-                    onClick={() => open(v.cwd || undefined)}
-                  >
-                    <FolderOpen size={16} />
-                  </button>
-                )}
-              </div>
-            </label>
-          </div>
-          {ready && folder && (
-            <div className="kb-group">
-              <div className="kb-line">
-                <button onClick={() => open(folder.parent || folder.path.replace(/\/[^/]+$/, '') || '/')}>
-                  上一级
-                </button>
-                <small>{folder.path}</small>
-                <button disabled={folder.path === '/'} onClick={() => pick(folder.path)}>
-                  使用此目录
-                </button>
-              </div>
-              <div className="kb-folders">
-                {folder.folders.map((x) => (
-                  <button key={x} onClick={() => open(folder.path.replace(/\/$/, '') + '/' + x)}>
-                    {x}
-                  </button>
-                ))}
-              </div>
-            </div>
+          <AgentDevice
+            devices={devices}
+            value={v.deviceId}
+            missing={v.label}
+            change={(deviceId) =>
+              patch({ deviceId, cwd: '', additionalDirs: [], model: '', skill: '', path: '' })
+            }
+          />
+          <Projects
+            key={v.deviceId}
+            {...{ device, rpc, ctx }}
+            paths={v.cwd ? [v.cwd, ...(v.additionalDirs || [])] : []}
+            multiple={caps?.multiProject ?? device?.multiProject}
+            change={([cwd = '', ...additionalDirs]) =>
+              patch({ cwd, additionalDirs, ...(cwd !== v.cwd && { skill: '', path: '' }) })
+            }
+          />
+          {v.additionalDirs?.length > 0 && caps && !caps.multiProject && (
+            <p role="alert">该设备需要更新才能使用多项目工作区</p>
           )}
           <div className="kb-pair">
             <label>
@@ -328,10 +262,10 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
           </small>
           {caps &&
             (caps.sessionOnly ? (
-              caps.worktree ? (
+              worktree ? (
                 <Toggle
                   label="聊天时使用独立工作目录"
-                  hint="默认读取所选目录。开启后，每个新对话另建 Git worktree，仅适用于 Git 仓库。"
+                  hint="默认读取所选目录。开启后，为每个项目分别创建独立 worktree。所有项目都需要是 Git 仓库。"
                   value={!v.sessionOnly}
                   onChange={(on) => patch({ sessionOnly: !on })}
                 />
@@ -342,9 +276,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                 </small>
               )
             ) : (
-              !caps.worktree && (
-                <small role="alert">更新 Agento 连接至 0.4.100 即可在当前目录独立聊天。</small>
-              )
+              !worktree && <small role="alert">更新 Agento 连接至 0.4.100 即可在当前目录独立聊天。</small>
             ))}
           <label className="kb-prompt">
             <span>
@@ -370,11 +302,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                   ? '适用于所有可联系此机器人的人，个人例外除外。'
                   : '仅允许下方单独授权的成员使用。'}
               </small>
-              <Rights
-                allow={v.defaults}
-                change={(defaults) => patch({ defaults })}
-                worktree={caps?.worktree}
-              />
+              <Rights allow={v.defaults} change={(defaults) => patch({ defaults })} worktree={worktree} />
             </div>
           </div>
           <div className="kb-line kb-exceptions">
@@ -411,11 +339,7 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
                       <Trash2 size={15} />
                     </button>
                   </div>
-                  <Rights
-                    allow={m.allow}
-                    change={(allow) => member(i, { allow })}
-                    worktree={caps?.worktree}
-                  />
+                  <Rights allow={m.allow} change={(allow) => member(i, { allow })} worktree={worktree} />
                   {!m.allow.length && <small>此人不可使用共享 Agent</small>}
                 </div>
               ))}
@@ -499,8 +423,9 @@ export function Sharing({ rpc, run, close, Toggle, entry }) {
             (!!v.enabled &&
               (!ready ||
                 !caps ||
+                (v.additionalDirs?.length > 0 && !caps.multiProject) ||
                 !caps.models.some((m) => m.id === v.model) ||
-                (!caps.worktree && (execute || !caps.sessionOnly)) ||
+                (!worktree && (execute || !caps.sessionOnly)) ||
                 missingSkill ||
                 (!v.defaults.length && !v.members.some((m) => m.allow.length))))
           }

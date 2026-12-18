@@ -585,3 +585,22 @@ test('new and resumed Codex conversations set both sandbox and approval before p
   }
   await assert.rejects(f.client.createSession('localhost', '/repo', { permission: 'auto' }), /权限/);
 });
+
+test('multi-project roots reach the Codex runtime and additional write grants never leak to the next thread',async()=>{
+  const roots=['/work/app','/work/lib'];
+  const f=local({
+    'thread/start':(p:any)=>({thread:{id:'new',cwd:p.cwd},runtimeWorkspaceRoots:p.runtimeWorkspaceRoots}),
+    'thread/resume':(p:any)=>({thread:{id:p.threadId},runtimeWorkspaceRoots:p.runtimeWorkspaceRoots}),
+    'turn/start':()=>({turn:{id:'turn'}}),'thread/unsubscribe':()=>({}),
+  });
+  await f.client.createSession('localhost',roots[0],{workspaceRoots:roots});
+  for(const id of ['new','other'])
+    await f.client.send('localhost',id,'hi','id',{permission:'workspace-write',...(id==='new'&&{workspaceRoots:roots})});
+  const turns=f.calls.filter(c=>c.method==='turn/start').map(c=>c.params);
+  assert.deepEqual(turns[0].runtimeWorkspaceRoots,roots);
+  assert.deepEqual(turns[0].sandboxPolicy.writableRoots,[roots[1]]);
+  assert.deepEqual(turns[1].sandboxPolicy.writableRoots,[]);
+  const old=local({'thread/start':()=>({thread:{id:'old'}}),'thread/unsubscribe':()=>({})});
+  await assert.rejects(old.client.createSession('localhost',roots[0],{workspaceRoots:roots}),/未确认/);
+  assert.equal(old.calls.at(-1)?.method,'thread/unsubscribe');
+});

@@ -922,3 +922,19 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
 }
 .ac-fork-path bdi { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .ac-fork-path svg, .ac-fork-path i { flex:none; color:var(--dsw-alias-label-secondary); font-style:normal }
+
+.ac-project-roots {
+  padding: 4px 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 130px;
+  overflow: auto;
+  border-bottom: 1px solid var(--dsw-alias-border-primary);
+}
+.ac-project-roots .ac-seat {
+  justify-content: space-between;
+  max-width: 100%;
+}
+.ac-project-roots .ac-seat[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}

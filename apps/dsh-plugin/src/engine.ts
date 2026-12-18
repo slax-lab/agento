@@ -1,3 +1,4 @@
+import { workspaceRoots } from '@agento/core/project-folders';
 import {
   phoneBridge,
   aiTool,
@@ -390,7 +391,23 @@ async function dispatch(method: string, params: any) {
       return row.remoteId;
     };
     if (method === 'newWorktree') {
+      if (params.additionalDirs?.length) {
+        const roots = workspaceRoots(cwd, params.additionalDirs);
+        if (codex) {
+          const trees: string[] = [];
+          for (const path of roots) trees.push(await api.newWorktree(device.remoteId, path));
+          return {cwd: trees[0], additionalDirs: trees.slice(1)};
+        }
+        const {session,additionalDirs} = await (client as KimiClient).createWorkspaceCheckouts(device.remoteId, roots, params.model);
+        if (hub.device(deviceId).access !== 'ready') throw Error('设备已断开');
+        return {row:hub.upsert(device, session), cwd:session.cwd || session.metadata?.cwd, additionalDirs};
+      }
       if (codex) return { cwd: await api.newWorktree(device.remoteId, cwd) };
+      if (await (client as KimiClient).workspaceGit(device.remoteId)) {
+        const {session} = await (client as KimiClient).createWorkspaceCheckouts(device.remoteId, [cwd], params.model);
+        if (hub.device(deviceId).access !== 'ready') throw Error('设备已断开');
+        return {row:hub.upsert(device,session), cwd:session.cwd || session.metadata?.cwd};
+      }
       const session = await (client as KimiClient).createWorktreeSession(device.remoteId, cwd, reference(), params.model);
       if (hub.device(deviceId).access !== 'ready') throw Error('设备已断开');
       return { row: hub.upsert(device, session), cwd: session.cwd || session.metadata?.cwd };
@@ -405,6 +422,11 @@ async function dispatch(method: string, params: any) {
       const row = hub.session(params.resume.key);
       if (row.deviceId !== deviceId || row.cwd !== params.resume.cwd || !row.cwd)
         throw Error('共享会话工作区已变化');
+      if (params.resume.additionalDirs?.length) {
+        const dirs = workspaceRoots(row.cwd, params.resume.additionalDirs).slice(1);
+        if (!codex) await (client as KimiClient).checkWorkspace(device.remoteId, row.remoteId, cwd, dirs, row.cwd !== cwd);
+        else if (row.cwd !== cwd) for (const path of dirs) await api.checkExtraTree(device.remoteId, path);
+      }
       if (row.cwd === cwd) return;
       await (codex ? api : client as KimiClient).checkWorktree(device.remoteId, row.remoteId, row.cwd);
     };
@@ -413,7 +435,9 @@ async function dispatch(method: string, params: any) {
       params.includeSkills === false ? [] : skills().catch(() => []), verify(),
     ]);
     const worktree = codex || await (client as KimiClient).canCreateWorktree(device.remoteId).catch(() => false);
-    return { models, permissions, worktree, skills: list.map(({ name, path }: {name:string;path?:string}) => ({name,path})) };
+    const multiProject = codex || await (client as KimiClient).multiProject(device.remoteId).catch(() => false);
+    const multiWorktree = codex || await (client as KimiClient).workspaceGit(device.remoteId, true).catch(() => false);
+    return { models, permissions, worktree, multiProject, multiWorktree, skills: list.map(({ name, path }: {name:string;path?:string}) => ({name,path})) };
   }
   if (method === 'codexFile') {
     const row = hub.session(params.key), device = hub.device(row.deviceId);
@@ -456,6 +480,7 @@ async function dispatch(method: string, params: any) {
       true,
       params.source,
       {
+        ...(params.additionalDirs?.length && {workspaceRoots:workspaceRoots(params.cwd, params.additionalDirs)}),
         attachments: params.attachments,
         mediaId: params.mediaId,
         model: params.model,

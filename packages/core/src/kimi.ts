@@ -1,6 +1,6 @@
 import { kimiServer, kimiTool } from './kimi-mcp';
 import { kimiActions, kimiNative, kimiProfile, profileChange, type NativeRequest } from './session-native';
-import { projectPath, projectFolders } from './project-folders';
+import { projectPath, projectFolders, confirmRoots } from './project-folders';
 import { codexWindow, retainCodexText, superseded } from './codex-history';
 import { fileBytes, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
@@ -467,17 +467,90 @@ export class KimiClient {
       signal.removeEventListener('abort', cancel);
     }
   }
+  async multiProject(device: string) {
+    const api = await this.schema(device);
+    const fields = (path: string) => {
+      const body = api.paths?.[path]?.post?.requestBody?.content?.['application/json']?.schema;
+      return (body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()] : body)?.properties;
+    };
+    return !!(fields('/api/v1/workspaces')?.additional_dirs && fields('/api/v1/sessions')?.workspace_id);
+  }
+  private async workspace(device: string, root: string, dirs: string[]) {
+    if (!await this.multiProject(device)) throw Error('该 Kimi 版本不支持多项目工作区');
+    const url = this.path(device, '/api/v1/workspaces');
+    const { items } = await this.request(url);
+    const existing = items.find((w: any) => w.root === root && w.kind === 'managed' &&
+      JSON.stringify(w.additional_dirs || []) === JSON.stringify(dirs));
+    const ws = existing ?? await this.request(url, {
+      root, additional_dirs: dirs, name: root.split('/').pop(), idempotency_key: this.io.uuid(),
+    });
+    if (!ws.id || ws.root !== root) throw Error('Kimi 工作区创建失败');
+    confirmRoots(dirs, ws.additional_dirs || []);
+    return ws.id as string;
+  }
+  async checkWorkspace(device: string, session: string, root: string, dirs: string[], isolated: boolean) {
+    const current = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session)));
+    const {items} = await this.request(this.path(device, '/api/v1/workspaces'));
+    const ws = items.find((w: any) => w.id === current.workspace_id);
+    if (!ws || ws.root !== root) throw Error('共享工作区已变化，请开启新对话');
+    confirmRoots(dirs, ws.additional_dirs);
+    if (isolated) {
+      const trees = await this.request(this.path(device, '/api/v1/worktrees'));
+      if (!dirs.every(path => trees.items.some((t: any) => t.path === path && t.origin === 'product' && !t.missing)))
+        throw Error('附加 worktree 已变化，请开启新对话');
+    }
+  }
+  async workspaceGit(device: string, multiple = false) {
+    const {paths} = await this.schema(device);
+    return !!paths?.['/api/v1/workspaces/{workspace_id}/git/branches']?.get &&
+      (!multiple || !!(paths['/api/v1/worktrees']?.get && paths['/api/v1/sessions/{session_id}:delete']?.post)) &&
+      await this.multiProject(device);
+  }
+  async createWorkspaceCheckouts(device: string, roots: string[], model: string) {
+    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
+      throw Error('该 Kimi 版本不支持独立工作区');
+    if (!await this.workspaceGit(device, roots.length > 1)) throw Error('该 Kimi 版本未提供多项目独立检出接口');
+    const repos = await Promise.all(roots.map(async root => {
+      const id = await this.workspace(device, root, []);
+      const git = await this.request(this.path(device, '/api/v1/workspaces/' + encodeURIComponent(id) + '/git/branches'));
+      if (!git.is_repo || !git.head_branch || git.head_branch === 'HEAD') throw Error('请选择有本地分支的 Git 仓库：' + root);
+      return {root,id,branch:git.head_branch};
+    }));
+    // Kimi provisions each checkout through a session. Remove the empty helper
+    // only, keeping the checkout for the main managed workspace.
+    const additionalDirs: string[] = [];
+    for (const {id,root,branch} of repos.slice(1)) {
+      const helper = await this.checkout(device, root, model, branch, undefined, id);
+      const result = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(helper.id) + ':delete'),
+        { remove_worktree: false, delete_branch: false });
+      if (!result.deleted) throw Error('Kimi 未确认清理临时会话');
+      additionalDirs.push((helper.cwd || helper.metadata?.cwd)!);
+    }
+    const {root,branch} = repos[0];
+    const id = await this.workspace(device, root, additionalDirs);
+    const session = await this.checkout(device, root, model, branch, undefined, id);
+    await this.checkWorkspace(device, session.id, root, additionalDirs, true);
+    return {session, additionalDirs};
+  }
   async canCreateWorktree(device: string) {
     const api = await this.schema(device);
     const body = api.paths?.['/api/v1/sessions']?.post?.requestBody?.content?.['application/json']?.schema;
     const schema = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()] : body;
-    return !!schema?.properties?.worktree && !!api.paths?.['/api/v1/sessions/{session_id}/fs:git_status']?.post;
+    return !!schema?.properties?.worktree && (!!api.paths?.['/api/v1/sessions/{session_id}/fs:git_status']?.post ||
+      await this.workspaceGit(device));
+  }
+  private async matchesTree(device: string, tree: any, cwd: string) {
+    if (!tree?.path || !tree.branch) return false;
+    // macOS can canonicalize /tmp to /private/tmp. Ask the remote inventory
+    // instead of guessing whether two paths refer to the same checkout.
+    const {items} = await this.request(this.path(device, '/api/v1/worktrees'));
+    return items.some((t: any) => t.path === cwd && t.branch === tree.branch && t.origin === 'product' && !t.missing);
   }
   async checkWorktree(device: string, session: string, cwd: string) {
     const current = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session)));
     const tree = current?.worktree;
     if (current?.id !== session || (current.cwd || current.metadata?.cwd) !== cwd ||
-        tree?.path !== cwd || tree.missing || tree.setup?.status !== 'ready')
+        (tree?.path !== cwd && !await this.matchesTree(device, tree, cwd)) || tree.missing || tree.setup?.status !== 'ready')
       throw Error('原共享 worktree 已变化，请开启新对话');
   }
   async createWorktreeSession(device: string, cwd: string, reference: string, model: string) {
@@ -485,9 +558,13 @@ export class KimiClient {
       throw Error('当前 Kimi 不支持独立 worktree 或手动审批');
     const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     const { branch } = await this.request(url(reference) + '/fs:git_status', { root: cwd, include_pull_request: false });
+    return this.checkout(device, cwd, model, branch, reference);
+  }
+  private async checkout(device: string, cwd: string, model: string, branch: string, reference?: string, workspaceId?: string) {
+    const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     if (typeof branch !== 'string' || !branch || branch === 'HEAD') throw Error('请先选择有本地分支的工作区');
     const created = await this.request(this.path(device, '/api/v1/sessions'), {
-      workspace_root: cwd, metadata: { cwd }, agent_config: { model, permission_mode: 'manual' },
+      ...(workspaceId ? {workspace_id: workspaceId} : {workspace_root: cwd}), metadata: { cwd }, agent_config: { model, permission_mode: 'manual' },
       worktree: { source_branch: branch, include_local_changes: false, use_remote: false },
     });
     if (!created?.id || created.id === reference) throw Error('Kimi 没有创建新会话');
@@ -498,19 +575,23 @@ export class KimiClient {
       current = await this.request(url(created.id));
     }
     const path = current.cwd || current.metadata?.cwd;
-    if (current.id !== created.id || current.worktree?.setup?.status !== 'ready' || !path?.startsWith('/') ||
-        path === cwd || current.worktree.path !== path || current.worktree.missing)
+    if ((workspaceId && current.workspace_id !== workspaceId) || current.id !== created.id || current.worktree?.setup?.status !== 'ready' || !path?.startsWith('/') ||
+        path === cwd || (current.worktree.path !== path && !await this.matchesTree(device, current.worktree, path)) || current.worktree.missing)
       throw Error('Kimi 未确认新的 worktree，未发送任务');
     return current as Session;
   }
-  async createSession(device: string, cwd: string, options?: { model?: string; permission?: string }) {
+  async createSession(device: string, cwd: string, options?: { model?: string; permission?: string; workspaceRoots?: string[] }) {
     const config: { model?: string; permission_mode?: string } = {};
     if (options?.model) config.model = options.model;
     if (options?.permission && kimiProfile(await this.schema(device), '/api/v1/sessions')
       .permission_mode?.enum?.includes(options.permission)) config.permission_mode = options.permission;
-    return this.request<Session>(this.path(device, '/api/v1/sessions'), {
-      metadata: { cwd }, ...(Object.keys(config).length && { agent_config: config }),
+    const ws = options?.workspaceRoots && await this.workspace(device, cwd, options.workspaceRoots.slice(1));
+    const session = await this.request(this.path(device, '/api/v1/sessions'), {
+      ...(ws && {workspace_id:ws}), metadata: { cwd }, ...(Object.keys(config).length && { agent_config: config }),
     });
+    if (ws && (session.workspace_id !== ws || (session.cwd || session.metadata?.cwd) !== cwd))
+      throw Error('Kimi 未确认多项目工作区，未发送消息');
+    return session as Session;
   }
   private async promptContent(device: string, text: string, options?: SendOptions) {
     const files = options?.attachments || [];

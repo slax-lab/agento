@@ -1544,3 +1544,191 @@
   padding: 3px;
   border: 0;
 }
+
+/* Device selection and native multi-project roots */
+.kb .kb-env label > span,
+.kb .kb-search-path {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.kb .kb-env label > span > svg,
+.kb .kb-search-path > svg {
+  position: absolute;
+  left: 11px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.kb dialog .kb-env select,
+.kb dialog .kb-search-path input {
+  padding-left: 35px;
+}
+.kb .kb-projects > .kb-line {
+  justify-content: space-between;
+  font-size: 13px;
+  margin-bottom: 7px;
+}
+.kb .kb-projects > .kb-line button {
+  border: 0;
+  color: var(--accent);
+  padding: 3px 5px;
+}
+.kb .kb-projects button.kb-choose {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 9px 11px;
+  color: var(--muted);
+}
+.kb .kb-choose svg:last-child,
+.kb .kb-picker .kb-line > button:last-child:not(.kb-major),
+.kb .kb-confirm small {
+  margin-left: auto;
+}
+.kb .kb-roots {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+  max-height: 226px;
+}
+.kb .kb-roots > div,
+.kb .kb-dir-list > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px 8px 13px;
+}
+.kb .kb-roots > div + div {
+  border-top: 1px solid var(--line);
+}
+.kb .kb-roots > div > svg,
+.kb .kb-dir-list button > svg:first-child {
+  color: var(--accent);
+}
+.kb .kb-path {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: grid;
+  line-height: 1.5;
+}
+.kb .kb-path strong {
+  font-size: 14px;
+  font-weight: 520;
+}
+.kb .kb-path small,
+.kb .kb-roots small,
+.kb .kb-picker small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.kb .kb-path > *,
+.kb .kb-picker :is(span, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb .kb-roots button,
+.kb dialog.kb-picker button:not(.kb-major) {
+  border-color: transparent;
+  color: var(--muted);
+  padding: 5px 7px;
+}
+.kb .kb-roots button:hover,
+.kb dialog.kb-picker button:not(.kb-major):hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.kb dialog.kb-picker[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(540px, 100vw - 28px);
+  padding: 20px;
+  max-height: 86dvh;
+}
+.kb dialog.kb-picker .kb-line {
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.kb dialog.kb-picker .kb-line button {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.kb .kb-picker .kb-here span {
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+  font-size: 13px;
+}
+.kb .kb-dir-list {
+  height: min(32vh, 320px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.kb .kb-dir-list p {
+  text-align: center;
+  color: var(--muted);
+  padding: 25px 0;
+}
+.kb .kb-dir-list > div {
+  padding: 1px;
+  gap: 0;
+  border-radius: 8px;
+}
+.kb .kb-dir-list > div:hover {
+  background: var(--low);
+}
+.kb .kb-dir-list > div[data-picked='true'] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.kb dialog.kb-picker .kb-dir-list button:first-child {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 10px;
+  color: var(--fg);
+  min-height: 36px;
+  background: none;
+}
+.kb .kb-dir-list button:first-child svg:last-child {
+  margin-left: auto;
+  color: var(--muted);
+}
+.kb .kb-dir-list [data-picked='true'] button:first-child svg:last-child {
+  color: var(--accent);
+}
+.kb .kb-dir-list button + button {
+  width: 36px;
+  height: 36px;
+}
+.kb .kb-selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 80px;
+  overflow: auto;
+}
+.kb .kb-selected:empty {
+  display: none;
+}
+.kb dialog.kb-picker .kb-selected button {
+  background: var(--low);
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: 100%;
+}
+.kb .kb-picker .kb-confirm {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+}
+.kb .kb-picker .kb-confirm small {
+  margin: 0 auto 0 0;
+}
+.kb dialog.kb-picker button.kb-major {
+  padding: 7px 14px;
+}
+.kb dialog.kb-picker .kb-line button[aria-pressed='true'] {
+  background: var(--low);
+  color: var(--fg);
+}

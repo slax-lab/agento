@@ -521,3 +521,17 @@ test('same directory permits separate sessions but never cross-member reuse, eve
   assert.equal(b.q('select * from shared_chats').length, 2);
   assert.equal(b.q('select * from shared_checkouts').length, 0);
 });
+
+test('changing a shared workspace changes the channel binding and needs a compatible bridge',async(t)=>{
+  const b=new Board(':memory:');
+  t.after(()=>b.db.close());
+  b.set('feishu',fs);
+  const agent={isolatedChat:true,validate:async()=>({device:{label:'test'}})};
+  const input={...cfg,additionalDirs:['/library']};
+  await assert.rejects(configure(b,input,agent),/更新/);
+  const bridge={...agent,multiProject:true};
+  const first=await configure(b,input,bridge);
+  const second=await configure(b,{...input,additionalDirs:['/other']},bridge);
+  assert.deepEqual(first.additionalDirs,['/library']);
+  assert.notEqual(first.binding,second.binding);
+});

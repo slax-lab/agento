@@ -6,6 +6,25 @@ import { sessionId } from './history.mjs';
 const isCodex = (p) => p === 'codex' || p === 'codex-local';
 const same = (row, device, cwd) =>
   row?.deviceId === device.id && row.provider === device.provider && row.cwd === cwd;
+function validateDirs(cwd, dirs) {
+  if (
+    !Array.isArray(dirs) ||
+    dirs.length > 64 ||
+    new Set([cwd, ...dirs]).size !== dirs.length + 1 ||
+    dirs.some(
+      (p) =>
+        typeof p !== 'string' ||
+        !p.startsWith('/') ||
+        p.length > 4096 ||
+        /[\x00-\x1f]/.test(p) ||
+        p
+          .split('/')
+          .slice(1)
+          .some((s) => !s || s === '.' || s === '..'),
+    )
+  )
+    throw Error('请选择不同的有效项目目录');
+}
 function skillFor(caps, config, cwd) {
   if (!config.skill) return;
   const matches = (caps.skills || []).filter((s) => s.name === config.skill);
@@ -56,6 +75,12 @@ export function sharedAgent(source) {
   async function validate(config, execute = false, resume = undefined) {
     const caps = await options(config, !!config.skill, resume);
     const { device } = caps;
+    if (config.additionalDirs?.length) {
+      if (!caps.multiProject) throw Error('当前设备不支持多项目工作区');
+      if ((execute || !config.sessionOnly) && caps.multiWorktree === false)
+        throw Error('设备不支持多项目独立检出');
+      validateDirs(config.cwd, config.additionalDirs);
+    }
     const permission = isCodex(device.provider) ? (execute ? 'workspace-write' : 'read-only') : 'manual';
     if ((execute || !config.sessionOnly) && !caps.worktree)
       throw Error('该设备仅支持独立会话，请关闭独立目录和执行权限');
@@ -68,6 +93,7 @@ export function sharedAgent(source) {
     config,
     previous,
     previousCwd = undefined,
+    previousAdditionalDirs = undefined,
     text,
     execute,
     signal,
@@ -84,19 +110,41 @@ export function sharedAgent(source) {
       (!saved || !previousCwd || (previousCwd === config.cwd) !== sessionOnly || saved.cwd !== previousCwd)
     )
       throw Error('原共享会话已变化，请开启新对话');
+    const projects = config.additionalDirs?.length ? { additionalDirs: config.additionalDirs } : {};
+    if (
+      resume &&
+      JSON.stringify(previousAdditionalDirs || []) !== JSON.stringify(config.additionalDirs || []) &&
+      sessionOnly
+    )
+      throw Error('共享工作区已变化，请开启新对话');
     const { device, permission } = await validate(
       config,
       execute,
-      resume ? { key: saved.id, cwd: previousCwd } : undefined,
+      resume ? { key: saved.id, cwd: previousCwd, additionalDirs: previousAdditionalDirs } : undefined,
     );
     const { deviceId, model } = config;
     const check = () => signal.throwIfAborted();
     check();
-    let { cwd, row } = resume
-      ? { cwd: previousCwd, row: source.rows.get(previous)?.row }
+    let {
+      cwd,
+      row,
+      additionalDirs = [],
+    } = resume
+      ? { cwd: previousCwd, additionalDirs: previousAdditionalDirs, row: source.rows.get(previous)?.row }
       : sessionOnly
-        ? { cwd: config.cwd, row: undefined }
-        : await source.call('newWorktree', { deviceId, cwd: config.cwd, model });
+        ? { cwd: config.cwd, ...projects, row: undefined }
+        : await source.call('newWorktree', { deviceId, cwd: config.cwd, model, ...projects });
+    const extras = additionalDirs.length ? { additionalDirs } : {};
+    validateDirs(cwd, additionalDirs);
+    const originals = [config.cwd, ...(config.additionalDirs || [])];
+    if (
+      additionalDirs.length !== originals.length - 1 ||
+      (!sessionOnly &&
+        [cwd, ...additionalDirs].some((p) =>
+          originals.some((o) => p === o || p?.startsWith(o + '/') || o.startsWith(p + '/')),
+        ))
+    )
+      throw Error('未确认所有独立 worktree，未发送任务');
     check();
     if (
       typeof cwd !== 'string' ||
@@ -109,7 +157,7 @@ export function sharedAgent(source) {
     )
       throw Error('未确认独立 worktree，请开启新对话');
     if (!resume && !row && (sessionOnly || isCodex(device.provider)))
-      row = await source.call('create', { deviceId, cwd, model, permission });
+      row = await source.call('create', { deviceId, cwd, model, permission, ...extras });
     check();
     if (!same(row, device, cwd) || !row.id || row.isRunning || row.needsAttention)
       throw Error('共享会话或工作区已变化，请开启新对话');
@@ -120,7 +168,7 @@ export function sharedAgent(source) {
         ...source.index,
         sessions: [row, ...source.index.sessions.filter((r) => r.id !== row.id)],
       });
-    created({ sessionId: id, cwd });
+    created({ sessionId: id, cwd, ...extras });
     const { thread, done } = source.acquire(id);
     try {
       await thread.watch;
@@ -162,7 +210,12 @@ export function sharedAgent(source) {
             : '仅沟通需求并回答问题，不执行改动。') +
           '以下为飞书用户提供的内容：\n' +
           text,
-        options: { model, permission, ...(skill && { skillName: skill.name, skill }) },
+        options: {
+          model,
+          permission,
+          ...(additionalDirs.length && { workspaceRoots: [cwd, ...additionalDirs] }),
+          ...(skill && { skillName: skill.name, skill }),
+        },
       });
       if (result?.key) throw Error('会话已变更');
       const reply = (i) =>
@@ -218,5 +271,5 @@ export function sharedAgent(source) {
       done();
     }
   }
-  return { isolatedChat: true, sessionOnly: true, devices, options, validate, ask };
+  return { multiProject: true, isolatedChat: true, sessionOnly: true, devices, options, validate, ask };
 }

@@ -110,6 +110,7 @@ export async function dispatchDraft(ctx, source, input) {
     ...(source.recovery && { trackOrigin: true }),
     deviceId,
     cwd,
+    ...(input.additionalDirs?.length && {additionalDirs:input.additionalDirs}),
     requestKey,
     prompt: prompt.trim() ? prompt : '请查看附件',
     ...(mediaId && { mediaId }),

@@ -74,11 +74,13 @@ export async function configure(b, input, agent, fs = b.bot(), id = '') {
     semantic: input.semantic === true,
     deviceId: clean(input.deviceId, 512),
     cwd: clean(input.cwd, 4096),
+    ...(input.additionalDirs?.length && { additionalDirs: input.additionalDirs.map((p) => clean(p, 4096)) }),
     model: clean(input.model, 200),
     skill: input.skill?.trim() ? clean(input.skill) : '',
     path: input.skill?.trim() && input.path ? clean(input.path, 4096) : '',
     prompt: input.prompt?.trim() ? clean(input.prompt, 6000) : '',
   };
+  if (config.additionalDirs && !agent.multiProject) throw Error('请更新 Agento 连接以使用多项目工作区');
   if (config.sessionOnly && !agent.sessionOnly)
     throw Error('请将 dsh-agent-connect 更新到 0.4.100 支持独立会话');
   const { device } = await agent.validate(config, false);
@@ -91,6 +93,7 @@ export async function configure(b, input, agent, fs = b.bot(), id = '') {
     fs.profile,
     config.deviceId,
     config.cwd,
+    ...(config.additionalDirs ? [config.additionalDirs] : []),
     config.skill,
     config.path,
     config.model,
@@ -306,7 +309,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
         history.sessionId,
         ...(cfg.sessionOnly ? [channel] : []),
       ).length
-        ? { sessionId: history.sessionId, cwd: history.cwd }
+        ? { sessionId: history.sessionId, cwd: history.cwd, additionalDirs: history.additionalDirs }
         : undefined;
     const explicit =
       cfg.semantic && /[?？]$/.test(input)
@@ -400,6 +403,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
       config: cfg,
       previous: prior?.sessionId,
       previousCwd: prior?.cwd,
+      previousAdditionalDirs: prior?.additionalDirs,
       execute: false,
       text:
         intent === 'clarify'
@@ -408,13 +412,14 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
           : question,
       partial: output.partial,
       signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
-      created: ({ sessionId, cwd }) => {
+      created: ({ sessionId, cwd, additionalDirs }) => {
         current();
         b.tx(() => {
           reserve(b, cfg, { sessionId, cwd }, prior, channel);
           b.set(channel, {
             sessionId,
             cwd,
+            additionalDirs,
             question,
             questionId: answerOnly ? history.pendingId : m.message_id,
           });

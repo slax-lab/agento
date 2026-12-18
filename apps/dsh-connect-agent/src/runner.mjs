@@ -17,6 +17,7 @@ export async function catalog(ctx) {
     presets: presets.map(({ id, name }) => ({ id, name: typeof name === 'string' ? name : id })),
     projects: workspaces(ctx),
     remote: !!ctx.get('agentConnect'),
+    multiProject: !!ctx.get('agentConnect')?.sharedAgent?.multiProject,
   };
 }
 export async function launch(ctx, b, v) {
@@ -29,6 +30,12 @@ export async function launch(ctx, b, v) {
     selection = resolveTarget(await destinations(ctx, b), card.target);
   }
   const { deviceId, cwd, workspaceId, model, provider, preset } = selection;
+  const projects =
+    !existing && deviceId && selection.additionalDirs?.length
+      ? { additionalDirs: selection.additionalDirs }
+      : {};
+  if (projects.additionalDirs && !ctx.get('agentConnect')?.sharedAgent?.multiProject)
+    throw Error('请更新 Agento 连接以使用多项目工作区');
   const controller = ctx.sessionController;
   if (!existing && deviceId) {
     if (!ctx.get('agentConnect') || !clean(cwd, 4096).startsWith('/'))
@@ -52,6 +59,7 @@ export async function launch(ctx, b, v) {
     c.run = {
       ...(existing && { sessionId: existing, continued: true }),
       key,
+      ...projects,
       deviceId,
       cwd: existing || deviceId ? cwd : ctx.workspaceRegistry.get(workspaceId).path,
       model,
@@ -89,7 +97,15 @@ export async function launch(ctx, b, v) {
     });
     if (deviceId) {
       // Agento's existing dispatch endpoint requires a real, blank native draft.
-      return { draftId: sessionId, deviceId, requestKey: key, text: prompt, cwd, model: model || undefined };
+      return {
+        draftId: sessionId,
+        ...projects,
+        deviceId,
+        requestKey: key,
+        text: prompt,
+        cwd,
+        model: model || undefined,
+      };
     }
     const agent = ctx.agents.get(sessionId);
     if (!agent) throw Error('无法取得新会话');

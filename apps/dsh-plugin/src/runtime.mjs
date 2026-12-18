@@ -28,7 +28,9 @@ export class PluginRuntime {
           this.pending.delete(cancel);
           reject(Error('操作超时，请先检查当前状态'));
         },
-        method === 'verify' ? 705000 : 105000,
+        method === 'verify' ? 705000 :
+          method === 'newWorktree' && Array.isArray(params.additionalDirs)
+            ? 105000 + Math.min(params.additionalDirs.length, 64) * 85000 : 105000,
       );
       this.engine
         .call(method, params)

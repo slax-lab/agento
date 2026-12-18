@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CodexClient } from '../src/codex';
 import { KimiClient } from '../src/kimi';
-import { projectFolders, projectPath } from '../src/project-folders';
+import { projectFolders, projectPath, workspaceRoots } from '../src/project-folders';
 
 test('folder picker normalizes paths, filters malformed child names, and bounds large replies', () => {
   const names = ['.', '..', '', 'bad/name', null, 'demo', 'demo', '中文 空格'];
@@ -55,4 +55,34 @@ test('Kimi uses fs:browse on the chosen device and trusts only the confirmed dir
     '/devices/a%2Fb/api/v1/fs:browse',
     '/devices/a%2Fb/api/v1/fs:browse?path=' + encodeURIComponent('/工作 区/A&B'),
   ]);
+});
+
+test('workspace directories reject duplicates, relative paths, filesystem root and excess entries',()=>{
+  assert.deepEqual(workspaceRoots('/code/a',['/docs/b/']),['/code/a','/docs/b']);
+  for(const dirs of [['/code//a/'],['/'],['../secrets'],['/a/../b'],Array.from({length:65},(_,i)=>'/'+i)])
+    assert.throws(()=>workspaceRoots('/code/a',dirs));
+});
+
+test('Kimi creates or reuses an exact native workspace and refuses to drop additional directories',async()=>{
+  const c=new KimiClient({uuid:()=> 'key'} as any);
+  const options={workspaceRoots:['/code','/docs']};
+  const items:any[]=[];
+  let created=0;
+  Object.assign(c,{multiProject:async()=>true, request:async(url:string,body:any)=>{
+    if(url.endsWith('/workspaces')){
+      if(!body)return {items};
+      const ws={id:'w',kind:'managed',root:body.root,additional_dirs:body.additional_dirs};
+      items.push(ws);
+      return ws;
+    }
+    assert.equal(body.workspace_id,'w');
+    created++;
+    return {id:'s',workspace_id:'w',cwd:'/code'};
+  }});
+  for(let i=0;i<2;i++) await c.createSession('dev','/code',options);
+  assert.equal(items.length,1);
+  assert.deepEqual(items[0].additional_dirs,['/docs']);
+  Object.assign(c,{multiProject:async()=>false});
+  await assert.rejects(c.createSession('dev','/code',options),/不支持/);
+  assert.equal(created,2);
 });

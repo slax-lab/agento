@@ -7,11 +7,11 @@ export type Skill = { name: string; description: string; path?: string };
 export type ModelOption = { isDefault?: boolean; id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
 export type AgentCapabilities = { mode?: string; permissions?: { id: string; name: string; detail?: string }[]; images: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; swarm?: boolean; tower?: boolean; goalControl?: boolean; nativeQueue?: boolean; nativeActions?: string[]; review?: boolean; steer?: boolean; rollback?: boolean; workspaceFiles?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
 export const noCapabilities = (): AgentCapabilities => ({ images: false, files: false, skills: [], modes: [], models: [], goal: false, plan: false });
-export type SendOptions = { replyTurnId?: string; mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean; swarm?: boolean; tower?: boolean };
+export type SendOptions = { workspaceRoots?: string[]; replyTurnId?: string; mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean; swarm?: boolean; tower?: boolean };
 export type SessionAction = 'archive' | 'delete' | 'fork' | 'rename';
 export type ReviewTarget = { type: 'uncommittedChanges' } | { type: 'baseBranch'; branch: string } | { type: 'commit'; sha: string; title?: string } | { type: 'custom'; instructions: string };
 export type MCPServer = { name: string; type: 'http'; url: string; headers: { name: string; value: string }[] };
-export type CreateOptions = { permission?: string; model?: string; remoteTools?: boolean; mcpServers?: MCPServer[] };
+export type CreateOptions = { workspaceRoots?: string[]; permission?: string; model?: string; remoteTools?: boolean; mcpServers?: MCPServer[] };
 export type DeviceOptions = { permissions?: AgentCapabilities['permissions']; actions: SessionAction[]; models: ModelOption[]; defaults?: { model?: string; effort?: string; permission?: string }; workspace: boolean; dispatch: boolean; note?: string };
 export const dispatchInstructions = 'You are the lead Agent. Only on an explicit user @Agent or named agent mention, use the agent-connect MCP agent_connect tool. Discover targets, request one task per job using its exact device and project, and wait for the result or report background status. Never forward secrets or unrelated messages.';
 export interface ChatAgent {

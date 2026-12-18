@@ -19,3 +19,16 @@ export function projectFolders(path: string, names: unknown[]): ProjectFolders {
   }
   return { path: projectPath(path), folders: [...folders].sort(compare).slice(0, 2000), truncated: folders.size > 2000 };
 }
+
+export function workspaceRoots(cwd: string, additional: unknown): string[] {
+  if (!Array.isArray(additional) || additional.length > 64) throw Error('最多添加 64 个附加项目');
+  const roots = [cwd, ...additional].map(projectPath);
+  if (roots.includes('/') || new Set(roots).size !== roots.length) throw Error('请选择不同的项目目录，不能使用根目录');
+  return roots;
+}
+
+export function confirmRoots(expected: string[], actual: unknown) {
+  if (!Array.isArray(actual) || actual.length !== expected.length ||
+      actual.some((path, i) => path !== expected[i]))
+    throw Error('设备未确认全部工作区目录，未发送消息');
+}

@@ -327,3 +327,45 @@ test('shared picker tracks Codex discovery and never offers a cached project bef
   assert.equal((await share.options(config)).models[0].id, 'm');
   assert.equal(created.length, 0);
 });
+
+test('multi-project execution uses only fresh checkouts and fails closed on partial results', async () => {
+  for (const extra of ['/tmp/new-b', '/tmp/b', undefined]) {
+    const {ask,source,sent,created} = setup();
+    const call = source.call;
+    source.call = async (op,p) => {
+      if(op==='newWorktree') {
+        assert.deepEqual(p.additionalDirs,['/tmp/b']);
+        return {cwd:'/tmp/new',additionalDirs:extra?[extra]:[]};
+      }
+      const result=await call(op,p);
+      if(op==='sharingOptions') result.multiProject=true;
+      return result;
+    };
+    const result=ask({config:{...config,additionalDirs:['/tmp/b']},execute:true});
+    if(extra==='/tmp/new-b'){
+      await result;
+      assert.deepEqual(created[0].additionalDirs,[extra]);
+      assert.deepEqual(sent[0].options.workspaceRoots,['/tmp/new',extra]);
+    } else {
+      await assert.rejects(result,/worktree/);
+      assert.equal(sent.length,0);
+      assert.equal(created.length,0);
+    }
+  }
+});
+
+test('multi-project read only shares cannot silently downgrade or resume with different directories', async () => {
+  const {ask,source,sent,created}=setup();
+  const cfg={...config,additionalDirs:['/tmp/docs'],sessionOnly:true};
+  await assert.rejects(ask({config:cfg}),/多项目/);
+  const call=source.call;
+  source.call=async(op,p)=>{
+    const result=await call(op,p);
+    if(op==='sharingOptions') result.multiProject=true;
+    return result;
+  };
+  await ask({config:cfg});
+  assert.deepEqual(created[0].additionalDirs,cfg.additionalDirs);
+  await assert.rejects(ask({config:cfg,previous:sessionId('new'),previousCwd:cfg.cwd,previousAdditionalDirs:['/tmp/b']}),/变化/);
+  assert.equal(sent.length,1);
+});

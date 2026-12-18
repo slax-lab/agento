@@ -3,7 +3,7 @@ import { codexAccess, codexPermission, codexPermissions } from './codex-permissi
 import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
 import { codexNative, type NativeRequest } from './session-native';
-import { projectPath, projectFolders } from './project-folders';
+import { projectPath, projectFolders, confirmRoots } from './project-folders';
 import { replayCodexEvents } from './codex-history';
 import { remoteTool } from './remote-tools';
 import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
@@ -722,6 +722,12 @@ export class CodexClient {
     if (thread?.id !== session || path !== cwd || !dir.isDirectory || dir.isSymlink || !file.isFile || file.isSymlink)
       throw Error('原共享 worktree 已变化，请开启新对话');
   }
+  async checkExtraTree(device: string, cwd: string) {
+    const stream = await this.stream(device);
+    const dir = await stream.rpc('fs/getMetadata', {path:cwd});
+    const git = await stream.rpc('fs/getMetadata', {path:cwd + '/.git'});
+    if (!dir.isDirectory || dir.isSymlink || !git.isFile || git.isSymlink) throw Error('附加 worktree 已变化');
+  }
   async newWorktree(device: string, cwd: string) {
     return newCheckout(await this.stream(device), cwd, this.io.uuid());
   }
@@ -766,22 +772,31 @@ export class CodexClient {
   async createSession(device: string, cwd: string, options?: CreateOptions) {
     const stream = await this.stream(device);
     if (options?.mcpServers?.length && !this.local) throw new Error('远程 Codex 无法访问本机调度 MCP，请选择本机主 Agent');
+    const roots = options?.workspaceRoots;
     const result = await stream.rpc('thread/start', {
+      ...(roots && {runtimeWorkspaceRoots: roots}),
       cwd, ...(options?.model ? { model: options.model } : {}),
       ...this.threadConfig(options?.mcpServers),
       ...codexAccess(options?.permission, 'thread'),
       ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
+    if (roots) {
+      try { confirmRoots(roots, result.runtimeWorkspaceRoots ?? result.thread.environments?.[0]?.runtimeWorkspaceRoots); }
+      catch (err) {
+        await stream.rpc('thread/unsubscribe', {threadId: result.thread.id}).catch(() => {});
+        throw err;
+      }
+    }
     this.rememberHistoryMode(this.threadKey(device, result.thread.id), result.thread);
     this.subscriptionsFor(device)?.created(stream, result.thread.id, true);
     if (options?.mcpServers) this.configureDispatch(result.thread.id, options.mcpServers); this.freshThreads.set(this.threadKey(device, result.thread.id), stream); if (result.model || result.thread.model) this.threadModels.set(this.threadKey(device, result.thread.id), result.model || result.thread.model);
     this.startedSettings.set(this.threadKey(device, result.thread.id), { model: result.model || result.thread.model, effort: result.reasoningEffort ?? undefined, permission: codexPermission(result.approvalPolicy, result.sandbox) });
     return codexSession(result.thread);
   }
-  private resume(stream: AppStream, threadId: string, permission?: string) {
+  private resume(stream: AppStream, threadId: string, permission?: string, roots?: string[]) {
     const servers = this.dispatchConfigs.get(threadId);
-    return stream.rpc('thread/resume', { threadId, excludeTurns: true, ...this.threadConfig(servers), ...codexAccess(permission, 'thread') });
+    return stream.rpc('thread/resume', { threadId, ...(roots && {runtimeWorkspaceRoots: roots}), excludeTurns: true, ...this.threadConfig(servers), ...codexAccess(permission, 'thread') });
   }
   async send(device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
     const stream = await this.stream(device);
@@ -790,7 +805,8 @@ export class CodexClient {
     if (!subscriptions) return write();
     return subscriptions.send(stream, threadId, async () => {
       try {
-        const settings = await this.resume(stream, threadId, options?.permission);
+        const settings = await this.resume(stream, threadId, options?.permission, options?.workspaceRoots);
+        if (options?.workspaceRoots) confirmRoots(options.workspaceRoots, settings.runtimeWorkspaceRoots ?? settings.thread?.environments?.[0]?.runtimeWorkspaceRoots);
         if (settings.model) {
           this.threadModels.set(this.threadKey(device, threadId), settings.model);
           this.settingsWatchers.get(this.threadKey(device, threadId))?.({ model: settings.model, effort: settings.reasoningEffort });
@@ -816,6 +832,10 @@ export class CodexClient {
     if (options?.model) extra.model = options.model;
     if (options?.effort) extra.effort = options.effort;
     Object.assign(extra, codexAccess(options?.permission, 'turn'));
+    if (options?.workspaceRoots) {
+      extra.runtimeWorkspaceRoots = options.workspaceRoots;
+      if (extra.sandboxPolicy?.type === 'workspaceWrite') extra.sandboxPolicy = {...extra.sandboxPolicy, writableRoots: options.workspaceRoots.slice(1)};
+    }
     if (options?.plan != null || options?.mode) {
       const models = await this.listModels(stream), model = options.model || this.threadModels.get(this.threadKey(device, threadId)) || models.find(m => m.isDefault)?.id || models[0]?.id;
       if (!model) throw new Error('无法确定计划模式使用的模型');

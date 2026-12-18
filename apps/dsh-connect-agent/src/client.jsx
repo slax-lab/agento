@@ -1,3 +1,4 @@
+import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
@@ -514,7 +515,7 @@ function FeishuSettings({ data, run, close, initial }) {
     </>
   );
 }
-function Assignment({ c, run, close }) {
+function Assignment({ ctx, c, run, close }) {
   const [useExisting, toggle] = useState(!!c.target?.sessionId);
   const [options, change] = useState({ supplement: '', includeComments: true });
   const handoff = <Handoff {...{ c, options, change, Toggle }} />;
@@ -532,16 +533,16 @@ function Assignment({ c, run, close }) {
         other={() => toggle(false)}
       />
     );
-  return <NewAssignment {...{ c, run, close, handoff, options }} />;
+  return <NewAssignment {...{ ctx, c, run, close, handoff, options }} />;
 }
-function NewAssignment({ c, run, close, handoff, options }) {
+function NewAssignment({ ctx, c, run, close, handoff, options }) {
   const [info, load] = useState(),
     [devices, list] = useState([]),
     [target, pick] = useState(c.target?.deviceId || ''),
     [project, choose] = useState(c.target?.deviceId ? c.target.cwd : c.target?.workspaceId || ''),
     [model, select] = useState(''),
     [models, setModels] = useState([]),
-    [folder, browse] = useState(),
+    [additionalDirs, setDirs] = useState([]),
     [error, fail] = useState('');
   const device = devices.find((d) => d.id === target);
   const current = target ? models : info?.models || [];
@@ -588,8 +589,6 @@ function NewAssignment({ c, run, close, handoff, options }) {
       : target
         ? []
         : info?.projects || [];
-  const open = (path) =>
-    run(async () => browse(await remote('tools', { action: 'projectFolders', deviceId: target, path })));
   async function launch() {
     const m = current[Number(model)];
     const label = device?.label || info.presets.find((p) => p.id === preset)?.name || 'DSH';
@@ -601,6 +600,7 @@ function NewAssignment({ c, run, close, handoff, options }) {
       deviceId: target,
       workspaceId: project,
       cwd: project,
+      ...(additionalDirs.length && { additionalDirs }),
       preset,
       model: model ? m.id : '',
       provider: model ? m.provider : '',
@@ -626,33 +626,20 @@ function NewAssignment({ c, run, close, handoff, options }) {
       <p>
         K-{c.id} · {c.title}
       </p>
-      <label>
-        执行设备与 Agent
-        <select
-          value={target}
-          onChange={(e) => {
-            pick(e.target.value);
-            choose('');
-            select('');
-            setModels([]);
-            browse(null);
-            fail('');
-          }}
-        >
-          <option value="">DSH · 本机</option>
-          {target && !device && (
-            <option value={target} disabled>
-              {c.target.label} · 暂不可用
-            </option>
-          )}
-          {devices.map((d) => (
-            <option value={d.id} key={d.id} disabled={!d.online || d.reconnecting}>
-              {d.label}
-              {!d.online || d.reconnecting ? ' · 离线' : ''}
-            </option>
-          ))}
-        </select>
-      </label>
+      <AgentDevice
+        native
+        devices={devices}
+        value={target}
+        missing={c.target?.label}
+        change={(id) => {
+          pick(id);
+          choose('');
+          setDirs([]);
+          select('');
+          setModels([]);
+          fail('');
+        }}
+      />
       {!device && !!info?.presets.length && (
         <label>
           Agent 预设
@@ -666,47 +653,33 @@ function NewAssignment({ c, run, close, handoff, options }) {
           </select>
         </label>
       )}
-      <label>
-        工作区
-        <select value={project} onChange={(e) => choose(e.target.value)}>
-          <option disabled value="">
-            请选择工作区
-          </option>
-          {project && !dirs.some((d) => d.id === project) && <option value={project}>{project}</option>}
-          {dirs.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.path}
+      {device && ['codex', 'codex-local', 'kimi'].includes(device.provider) ? (
+        <Projects
+          key={target}
+          device={{ ...device, projects: dirs.map((d) => d.path) }}
+          {...{ ctx, rpc }}
+          multiple={info?.multiProject}
+          paths={project ? [project, ...additionalDirs] : []}
+          change={([cwd = '', ...dirs]) => {
+            choose(cwd);
+            setDirs(dirs);
+          }}
+        />
+      ) : (
+        <label>
+          工作区
+          <select value={project} onChange={(e) => choose(e.target.value)}>
+            <option disabled value="">
+              请选择工作区
             </option>
-          ))}
-        </select>
-      </label>
-      {device && !device.local && ['codex', 'kimi'].includes(device.provider) && (
-        <button onClick={() => open(project || undefined)}>浏览远程目录</button>
-      )}
-      {folder && (
-        <div className="kb-group">
-          <small>{folder.path}</small>
-          <div className="kb-line">
-            <button onClick={() => open(folder.parent || folder.path.replace(/\/[^/]+$/, '') || '/')}>
-              上一级
-            </button>
-            <button
-              onClick={() => {
-                choose(folder.path);
-                browse(null);
-              }}
-            >
-              使用此目录
-            </button>
-          </div>
-          <div className="kb-folders">
-            {folder.folders.map((f) => (
-              <button key={f} onClick={() => open(folder.path.replace(/\/$/, '') + '/' + f)}>
-                {f}
-              </button>
+            {project && !dirs.some((d) => d.id === project) && <option value={project}>{project}</option>}
+            {dirs.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.path}
+              </option>
             ))}
-          </div>
-        </div>
+          </select>
+        </label>
       )}
       <label>
         模型
@@ -727,7 +700,6 @@ function NewAssignment({ c, run, close, handoff, options }) {
           disabled={
             !project ||
             !info ||
-            !!folder ||
             c.run?.live ||
             (target ? !device?.online || device.reconnecting : !dirs.some((d) => d.id === project))
           }
@@ -756,7 +728,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
   }, [v.id, rev]);
   const changed = !!c && c.rev !== v.rev;
   if (assign && !c) return <p>正在读取任务…</p>;
-  if (assign && c) return <Assignment c={c} run={run} close={close} />;
+  if (assign && c) return <Assignment ctx={ctx} c={c} run={run} close={close} />;
   const s = c?.source;
   const task = linkedTask(c);
   const linked =
@@ -1476,7 +1448,7 @@ function Panel({ ctx }) {
           {banner}
           <fieldset disabled={busy}>
             {typeof detail === 'string' ? (
-              <Settings initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
+              <Settings ctx={ctx} initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
             ) : (
               <Detail
                 settings={(page, card) => {
