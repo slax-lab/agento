@@ -1,7 +1,7 @@
 export interface AppStream {
   codexHome?: string;
   platformOs?: string;
-  rpc(method: string, params: any, timeout?: number): Promise<any>;
+  rpc(method: string, params: any, timeout?: number, issued?: (id: string | number) => void): Promise<any>;
   respond(id: string | number, result: any): void;
   subscribe(fn: (message: any) => void): () => void;
   subscribeClose(fn: (error: Error) => void): () => void;
@@ -30,9 +30,10 @@ export class StdioRPC implements AppStream {
     };
     transport.onClose = message => this.finish(new Error(message));
   }
-  rpc(method: string, params: any, timeout = 30000): Promise<any> {
+  rpc(method: string, params: any, timeout = 30000, issued?: (id: string | number) => void): Promise<any> {
     if (this.isClosed) return Promise.reject(new Error('本机 Agent 连接已关闭'));
     const id = ++this.next;
+    issued?.(id);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} 超时，请检查本机 Agent`)); }, timeout);
       this.pending.set(id, { resolve, reject, timer });

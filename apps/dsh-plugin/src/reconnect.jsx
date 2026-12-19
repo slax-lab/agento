@@ -1,5 +1,5 @@
 import { enabled } from './enhancements.mjs';
-import React, { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { blockComposer, reconnectReason } from './reconnect.mjs';
 
 function Notice({ id, blocks, reason }) {
@@ -13,29 +13,48 @@ function empty(input) {
     !state.occurrences.length && !state.queue?.length;
 }
 
-function Prediction({ input, store }) {
+// Mount only in DSH's empty-editor placeholder. Lexical keeps ownership of
+// the editable text, selection and undo stack until Tab accepts the hint.
+function InlineSuggestion({ matched: { suggestion, input, store, dismiss } }) {
+  const hint = useRef(null);
+  useLayoutEffect(() => {
+    const editor = input.editor?.getRootElement();
+    if (!editor || !editor.parentElement?.contains(hint.current)) return;
+    function onKey(event) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+          event.altKey || event.ctrlKey || event.shiftKey || event.metaKey ||
+          editor.hasAttribute('data-composer-composing') || !editor.isContentEditable ||
+          editor.getAttribute('aria-expanded') === 'true' || store.getSnapshot() !== suggestion ||
+          !empty(input) || !hint.current?.getClientRects().length) return;
+      if (event.key !== 'Tab' && event.key !== 'Escape') return;
+      if (event.key === 'Tab' && !input.actions.insertText(suggestion.text, input.actions.captureInsertion())) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss(suggestion.turnId);
+    }
+    editor.addEventListener('keydown', onKey, true);
+    return () => editor.removeEventListener('keydown', onKey, true);
+  }, [input, suggestion, store, dismiss]);
+  return <span ref={hint} className="ac-prediction"><span>{suggestion.text}</span><kbd>Tab</kbd></span>;
+}
+
+function Prediction({ input, store, state, id, slots }) {
   const suggestion = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [dismissed, dismiss] = useState();
   const available = useSyncExternalStore(input.state.subscribe, () => empty(input));
-  if (!available || !suggestion || dismissed === suggestion.turnId) return null;
-  const hide = () => dismiss(suggestion.turnId);
-  const accept = () => {
-    if (store.getSnapshot() !== suggestion || !empty(input)) return;
-    if (input.actions.insertText(suggestion.text, input.actions.captureInsertion())) {
-      hide();
-      input.focus();
-    }
-  };
-  return <div className="ac-prediction">
-    <button type="button" title={suggestion.text} onClick={accept}>
-      <span aria-hidden="true">↳</span><span>{suggestion.text}</span>
-    </button>
-    <button type="button" aria-label="忽略建议" onClick={hide}>×</button>
-  </div>;
+  const active = useSyncExternalStore(state.subscribe, () => enabled(state.getSnapshot(), suggestion?.option));
+  useEffect(() => {
+    if (!suggestion || !available || !active || dismissed === suggestion.turnId) return;
+    const name = 'conversation.input.placeholder';
+    return slots.inject(name, () => slots.register({
+      name,
+      select: ({ sessionId }) => sessionId === id ? { suggestion, input, store, dismiss } : null,
+    }, InlineSuggestion));
+  }, [input, store, slots, id, active, suggestion, available, dismissed]);
+  return null;
 }
 
 function ChatNotice({ chat, composerFacade, state, ...props }) {
-  const suggest = useSyncExternalStore(state.subscribe, () => enabled(state.getSnapshot(), 'prediction'));
   const { link } = chat;
   const reason = useSyncExternalStore(link.subscribe, link.getSnapshot);
   // The session-added notification can be lost while DSH reconnects.
@@ -54,7 +73,7 @@ function ChatNotice({ chat, composerFacade, state, ...props }) {
   }, [chat, link, reason]);
   return <>
     <Notice {...props} reason={reason} />
-    {suggest && !reason && composerFacade && <Prediction key={props.id} store={chat.prediction} input={composerFacade} />}
+    {!reason && composerFacade && <Prediction key={props.id} state={state} slots={props.slots} id={props.id} store={chat.prediction} input={composerFacade} />}
   </>;
 }
 

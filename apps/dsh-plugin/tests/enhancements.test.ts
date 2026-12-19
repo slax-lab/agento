@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { configure, enabled, sections, visibleView } from '../src/enhancements.mjs';
+import { configure, enabled, predictionKey, savedFeatures, sections, visibleView } from '../src/enhancements.mjs';
 import { SidebarPreferences } from '../src/sidebar-view.mjs';
 import { runTool } from '../src/studio.mjs';
 import { phoneAction } from '../src/phone-actions.mjs';
@@ -17,11 +17,12 @@ function storage() {
   return { backend: { get: () => ({ kv: { open: async () => unit } }) } };
 }
 
-test('only automatic titles are opt-in and bad feature edits are rejected', () => {
+test('native titles have no switch and bad feature edits are rejected', () => {
   const keys = sections.flatMap(([, rows]: any) => rows.map(([key]: string[]) => key));
   assert.equal(keys.length, new Set(keys).size);
+  assert.ok(!keys.includes('autoTitle'));
   for (const key of keys) {
-    assert.equal(enabled({}, key), key !== 'autoTitle');
+    assert.equal(enabled({}, key), true);
     const changed = configure({}, key, !enabled({}, key));
     assert.notEqual(enabled(changed, key), enabled({}, key));
     assert.deepEqual(configure(changed, key, enabled({}, key)), {});
@@ -67,4 +68,12 @@ test('disabled operations reject stale requests before contacting agents', async
   bindDesktop({ effect:(fn:any)=>fn(), connection:{ fetch:{ register:(r:any)=>routes.set(r.path,r.fetch) } } },source);
   const reply = await routes.get('/api/agent-connect/saveAttachment')(new Request('http://localhost/?sessionId=s'));
   assert.equal(reply.status,404);
+});
+
+test('migrate disabled suggestions and opt back into each provider independently', () => {
+  const old = {features:savedFeatures({prediction:false, autoTitle:true})};
+  assert.deepEqual(old.features, {codexPrediction:false, kimiPrediction:false});
+  const next = configure(old, 'codexPrediction', true);
+  for (const provider of ['codex','codex-local']) assert.equal(enabled(next, predictionKey(provider)), true);
+  for (const provider of ['kimi','kimi-local','deepseek']) assert.equal(enabled(next, predictionKey(provider)), false);
 });

@@ -241,6 +241,20 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   );
 }
 
+function KimiPredictionStatus({ deviceId }) {
+  const q = useRequest('connections', { action:'kimiPredictionStatus', deviceId });
+  if (q.error) return <Line title="输入建议" detail={q.error}><Refresh busy={q.busy} label="重新检查输入建议" onClick={() => q.load()} /></Line>;
+  if (!q.data || q.data === 'unknown') return null;
+  const checked = q.data === 'enabled' || q.data.endsWith('-on');
+  const detail = q.data.startsWith('env-') ? '由主机环境变量 KIMI_CODE_EXPERIMENTAL_PROMPT_PREDICTION 控制。' :
+    q.data.startsWith('fixed-') ? '主机没有提供可修改的预测配置。' :
+    '影响这台主机同一配置下的所有 Kimi Code 会话。只想停用本插件的请求，请在「Agento 增强」中关闭。';
+  return <Line title="主机输入预测" detail={detail}>
+    <Switch label="Kimi Code 主机输入预测" checked={checked}
+      disabled={q.busy || q.data.includes('-')} onChange={() => q.load({enable: !checked})} />
+  </Line>;
+}
+
 function DeviceRows({ devices, pair, disabled, connections }) {
   const [selected, select] = useState(null);
   return <>
@@ -251,13 +265,16 @@ function DeviceRows({ devices, pair, disabled, connections }) {
       const text = pending ? '待配对' : d.reconnecting ? '重连中' : online ? '在线' :
         d.status === 'offline' ? '离线' : '待核验';
       return (
-        <Line key={d.id} icon={IconGlobeOutlineRegular} title={d.name}>
+        <React.Fragment key={d.id}>
+        <Line icon={IconGlobeOutlineRegular} title={d.name}>
           {pending && pair ?
             <Button {...btn} disabled={disabled} onClick={() => pair(d)}>配对</Button> :
             <Indicator tone={online ? 'on' : !ready ? 'wait' : ''}>{text}</Indicator>}
           {d.status === 'offline' && !d.reconnecting && !d.local &&
             <Button size="sm" variant="ghost" disabled={disabled || connections.busy} onClick={() => select(d)}>移除</Button>}
         </Line>
+        {online && d.provider === 'kimi' && <KimiPredictionStatus deviceId={d.id} />}
+        </React.Fragment>
       );
     })}
     {selected && <RemoveDevice device={selected} close={() => select(null)} refresh={connections.load} />}

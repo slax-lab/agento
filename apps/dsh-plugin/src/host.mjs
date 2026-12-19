@@ -1,6 +1,6 @@
 import { nativeProjects } from './native-projects.mjs';
 import { sharedAgent } from './shared-agent.mjs';
-import { enabled } from './enhancements.mjs';
+import { enabled, predictionKey } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
 import { installSessionEndpoints } from './session-endpoints.mjs';
@@ -793,8 +793,9 @@ export class SessionSource {
   }
   watchThread(thread) {
     thread.watchFailed = false;
+    const option = predictionKey(thread.history.row.provider);
     const watch = this.call('watch', { key: thread.history.row.id,
-      ...(!enabled(this.preferences?.state, 'prediction') && { prediction: false }) });
+      ...(option && !enabled(this.preferences?.state, option) && { prediction: false }) });
     thread.watch = watch;
     void watch.catch(() => { if (thread.watch === watch) thread.watchFailed = true; });
   }

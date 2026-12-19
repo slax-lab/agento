@@ -1,4 +1,4 @@
-import { featureScope } from './enhancements.mjs';
+import { featureScope, predictionKey } from './enhancements.mjs';
 import { extend, recoverModelSeat } from './service-extension.mjs';
 import { ReconnectDock } from './reconnect.jsx';
 import { reconnectReason } from './reconnect.mjs';
@@ -303,7 +303,7 @@ export function apply(ctx) {
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
           if (prediction.getSnapshot()?.turnId !== f.prediction?.turnId)
-            prediction.set(f.prediction ?? null);
+            prediction.set(f.prediction ? { ...f.prediction, option: predictionKey(f.origin?.provider ?? f.access?.provider) } : null);
           entry.canLead = f.canLead;
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
@@ -639,7 +639,7 @@ export function apply(ctx) {
       inject: id => {
         const list = ctx.sessions.list;
         const binding = owned(id) && ctx.sessions.binding(id);
-        return { id, state, blocks: ctx.conversation.blocks, composerFacade: binding ? ctx.conversation.input.for(binding.ctx) : undefined, chat: binding ? attach(binding) : undefined,
+        return { id, state, slots: ctx.slots, blocks: ctx.conversation.blocks, composerFacade: binding ? ctx.conversation.input.for(binding.ctx) : undefined, chat: binding ? attach(binding) : undefined,
           draft: !owned(id) && list.getSnapshot().byId[id]?.blank ? draftOf(id) : undefined };
       },
     }, ReconnectDock),

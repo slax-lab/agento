@@ -1,5 +1,7 @@
 # Codex app-server 能力对照
 
+补充验证（0.4.105，Codex CLI 0.179.0-alpha.5.1）：首轮发送后读取 `thread/read`。名称为空时用同一会话的 `thread/sample` 生成简短标题，写入前再次检查名称，最后调用 `thread/name/set`。输入建议优先使用 `thread/prediction/request` 和 `thread/prediction/updated`。测试版本声明了该请求，实调报告未实现，此时用同一轮的 `thread/sample` 获取建议。显式返回空不触发备用请求。关闭建议后停止发起预测，进行中的采样按请求 ID 尝试取消。桌面端自身的输入预测偏好未在该远程接口开放。
+
 对照对象：codex-cli 0.155.1 的 app-server 协议。我们在 `initialize` 时声明了 `experimentalApi: true`，所以以实验版 schema 为准（`codex app-server generate-json-schema --experimental`）：ClientRequest 164 个，ServerRequest 11 个，ServerNotification 82 个。稳定版 schema 只有 110 个 ClientRequest，里面没有 `thread/rollback`、`collaborationMode/list` 和 review 的 `delivery: detached`，但实验连接仍然接受它们。
 
 代码位置：协议映射在 `packages/core/src/codex.ts`，传输层在 `packages/core/src/codex-stream.ts`，审批通过 `apps/dsh-plugin/src/controls.ts` 和 `apps/dsh-plugin/src/client.jsx` 接入 DSH。

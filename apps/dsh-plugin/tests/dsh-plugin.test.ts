@@ -906,11 +906,6 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
     },
   });
   assert.equal(callLog.length, 1);
-  source.preferences = { state: { features: { autoTitle: true } } };
-  await dispatchDraft(ctx, source, { ...input, requestKey: 'native-title' });
-  assert.deepEqual(callLog.pop(), { method: 'kimiTitle', params: { key: row.id } });
-  assert.equal(callLog.pop().method, 'dshDispatch');
-  source.preferences.state.features.autoTitle = false;
   const mention = '@Codex check this';
   await dispatchDraft(ctx, source, { ...input, text: mention, requestKey: 'mention' });
   const submitted = callLog.pop().params;

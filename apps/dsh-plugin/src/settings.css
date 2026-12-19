@@ -253,6 +253,12 @@
   padding: 0 16px 12px;
   overflow-wrap: anywhere;
 }
+[data-ac-home] > button[data-ac-extras]::after {
+  content: attr(data-ac-extras);
+  flex: none;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
 [data-ac-home] [data-ac-path] { display:contents !important }
 .ac-tools, .ac-tools fieldset, .ac-tools article {
   display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:10px;
@@ -787,7 +793,7 @@
   .ac-folders footer { flex-wrap:wrap }
 }
 
-.ac-prediction, .ac-reconnect {
+.ac-reconnect {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -801,26 +807,21 @@
   line-height: 18px;
   overflow-wrap: anywhere;
 }
-.ac-prediction { gap: 2px; padding: 2px 4px 4px; }
-.ac-prediction button {
-  display: flex;
+.ac-prediction {
+  display: inline-flex;
+  max-width: 100%;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 4px 8px;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
+  gap: 8px;
+  vertical-align: top;
 }
-.ac-prediction button:last-child { flex: none; font-size: 16px; }
-.ac-prediction button:hover, .ac-prediction button:focus-visible {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+.ac-prediction > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ac-prediction kbd {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+  border-radius: 5px;
+  font: 11px/16px var(--dsw-font-family, sans-serif);
 }
-.ac-prediction span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ac-reconnect > span {
   flex: none;
   width: 11px;

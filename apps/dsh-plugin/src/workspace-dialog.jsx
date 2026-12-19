@@ -44,6 +44,7 @@ function Label({ path, name }) {
 export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel, apply }) {
   const native = device.provider === 'dsh',
     remote = !device.local;
+  const heading = native ? '附加目录' : '选择工作区';
   const names = ['codex', 'codex-local', 'kimi'].includes(device.provider);
   const dialog = useRef(null),
     search = useRef(null),
@@ -150,7 +151,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
     <dialog
       ref={dialog}
       className="ac-ws"
-      aria-label="选择工作区"
+      aria-label={heading}
       onCancel={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -162,7 +163,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
       onKeyDown={(e) => e.stopPropagation()}
     >
       <header>
-        <strong>选择工作区</strong>
+        <strong>{heading}</strong>
         <span>
           <img width="16" height="16" src={brandIcon(device.provider)} alt="" />
           {device.label}
@@ -277,7 +278,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
             {!roots.length && <p>先选择一个项目作为主目录。</p>}
             {roots.length === 1 && (
               <p>
-                {native ? '主目录由 DSH 管理，可勾选其他项目。' : '点击项目添加目录，移除主目录可重新选择。'}
+                {native ? '在左侧勾选本次对话可以写入的其他目录。' : '点击项目添加目录，移除主目录可重新选择。'}
               </p>
             )}
           </div>
@@ -292,7 +293,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
                 ? saved
                   ? '使用已有工作区'
                   : '发送时创建或复用同名工作区'
-                : '仅用于本次对话')}
+                : native ? '附加目录仅对本次会话开放写入' : '仅用于本次对话')}
         </small>
         <button onClick={cancel}>取消</button>
         <button
@@ -306,7 +307,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
             }
           }}
         >
-          使用工作区
+          {native ? '确定' : '使用工作区'}
         </button>
       </footer>
       {folder !== null && (

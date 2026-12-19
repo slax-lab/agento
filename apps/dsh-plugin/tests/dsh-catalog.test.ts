@@ -246,3 +246,16 @@ test('applying a named multi-root workspace is atomic and resets previous grants
   assert.equal(f.draft.get().workspaceName,undefined);
   assert.equal(f.draft.get().additionalDirs,undefined);
 });
+
+test('the DSH picker attaches directories only to its native draft and clears them after the first send',async()=>{
+  const calls:any[]=[];
+  const f=fixture(async(method:string,body:any)=>calls.push({method,body}));
+  Object.assign(f.row,{cwd:'/main'});
+  f.draft.cwd='/main';
+  f.draft.applyWorkspace(['/main','/docs']);
+  assert.throws(()=>f.draft.applyWorkspace(['/wrong','/docs']),/主目录/);
+  await f.send();
+  assert.deepEqual(calls,[{method:'nativeRoots',body:{sessionId:'draft',cwd:'/main',additionalDirs:['/docs']}}]);
+  assert.deepEqual(f.native,['hi']);
+  assert.equal(f.draft.get().additionalDirs,undefined);
+});

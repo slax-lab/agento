@@ -1,9 +1,9 @@
 // Keep optional presentation independent of transport, approvals and session identity.
 export const sections = [
   ['对话', [
-    ['autoTitle', 'Kimi Code 自动生成标题', '从 DSH 新建远程对话时，请 Kimi Code 使用原生标题服务。需要 Kimi 托管登录。Codex 与 DSH 的原生标题始终同步。'],
     ['rewind', '撤回消息', '在支持的对话中从指定提问重新开始，包括 DSH 本地对话。'],
-    ['prediction', '输入建议', '对话结束后，在空输入框上方显示 Codex 或远程 Kimi Code 返回的建议。需要主机支持并开启预测，部分轮次没有建议。'],
+    ['codexPrediction', 'Codex 输入建议', '本机和远程 Codex。按 Tab 填入，Esc 忽略。预测接口未实现时会在同一会话额外推理一次。关闭后 Agento 不再请求预测。'],
+    ['kimiPrediction', 'Kimi Code 输入建议', '按 Tab 填入，Esc 忽略。关闭后 Agento 不再请求预测。在「Agento 连接」中还可调整 Kimi 主机的预测设置。'],
     ['stats', '对话用量与速度', '显示 Codex 和 Kimi Code 返回的用量、上下文和生成速度。'],
     ['timeline', '计划时间线', '把 Agent 的计划同步到 DSH 时间线。'],
     ['activity', '执行进度与后台任务', '在输入框和会话面板显示进度、子 Agent 与后台任务。'],
@@ -30,8 +30,14 @@ export const sections = [
     ['usage', 'Token 用量页面', '在设置里显示用量统计，不影响已有记录。'],
   ]],
 ];
-const defaults = Object.fromEntries(sections.flatMap(([, rows]) => rows.map(([id]) => [id, id !== 'autoTitle'])));
+const defaults = Object.fromEntries(sections.flatMap(([, rows]) => rows.map(([id]) => [id, true])));
+export function predictionKey(provider) {
+  if (provider === 'kimi') return 'kimiPrediction';
+  if (provider === 'codex' || provider === 'codex-local') return 'codexPrediction';
+}
 export function savedFeatures(features) {
+  // Preserve the old combined opt-out on upgrade.
+  if (features?.prediction === false) features = { codexPrediction:false, kimiPrediction:false, ...features };
   return Object.fromEntries(Object.entries(features || {}).filter(([key, value]) =>
     Object.hasOwn(defaults, key) && typeof value === 'boolean' && value !== defaults[key]));
 }

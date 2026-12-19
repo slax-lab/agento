@@ -21,6 +21,7 @@ import {
 } from './runtime/service';
 import { init, platformCall, emit } from './runtime/platform';
 import type { CachedConversation } from '@agento/core/conversation-pool';
+import { predictionKey } from './enhancements.mjs';
 import { PromptPrediction } from './prompt-prediction';
 import { ChatSync } from '@agento/transport/sync';
 import { emptyConversation, type Frame, type KimiClient } from '@agento/core/kimi';
@@ -380,7 +381,7 @@ async function studio(p: any): Promise<any> {
 
 // Older pages live in the DSH projection, outside the pool's live window.
 // Retain only the attachment identities from those pages for this watch.
-const watches = new Map<string, { close(): void; suggestions: boolean; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
+const watches = new Map<string, { close(): void; schedule(): void; option?: string; suggestions: boolean; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
 const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
 async function dispatch(method: string, params: any) {
   if (method === 'studio') return studio(params);
@@ -507,18 +508,17 @@ async function dispatch(method: string, params: any) {
       throw new Error('无效的本机 Agent');
     return command('saveSettings', { localAgent: { id: params.id, enabled: params.enabled } });
   }
-  if (method === 'kimiTitle') {
-    const row = hub.session(params.key), device = hub.device(row.deviceId);
-    if (row.provider !== 'kimi' || device.access !== 'ready' || device.status !== 'online') return null;
-    const title = await (clients.kimi as KimiClient).generateTitle(device.remoteId, row.remoteId);
-    // Prefer a rename or a session notification that raced this request.
-    if (title && hub.findSession(row.id)?.title === row.title) hub.setTitle(row.id, title);
-    return null;
+  if (method === 'kimiPredictionStatus') {
+    const d = hub.device(params.deviceId);
+    if (d.provider !== 'kimi' || d.access !== 'ready' || d.status !== 'online' || d.reconnecting)
+      throw Error('请先连接 Kimi Code 设备');
+    return (clients.kimi as KimiClient).promptPredictionStatus(d.remoteId, params.enable);
   }
   if (method === 'predictions') {
     for (const watch of watches.values()) {
+      if (params.key !== watch.option) continue;
       watch.suggestions = params.enabled;
-      if (!params.enabled) watch.prediction.clear();
+      if (!params.enabled) { watch.prediction.clear(); watch.schedule(); }
     }
     return null;
   }
@@ -617,7 +617,7 @@ async function dispatch(method: string, params: any) {
     clearTimeout(timer);
     stop?.();
   };
-  const watch = { close, prediction, suggestions: params.prediction !== false, olderMedia: new Map() };
+  const watch = { close, schedule, prediction, option: predictionKey(row.provider), suggestions: params.prediction !== false, olderMedia: new Map() };
   watches.set(key, watch);
   let lastFeatures = '',
     lastStatus = '',
@@ -699,8 +699,8 @@ async function dispatch(method: string, params: any) {
 
 const commands = new Set([
   'dispatchSetting',
-  'kimiTitle',
   'forkTo',
+  'kimiPredictionStatus',
   'predictions',
   'phoneGroups',
   'boot',

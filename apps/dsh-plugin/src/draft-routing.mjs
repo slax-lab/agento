@@ -139,10 +139,5 @@ export async function dispatchDraft(ctx, source, input) {
   if (input.model) source.selections.set(id, {
     model: input.model, ...(input.effort && { reasoningEffort: input.effort }),
   });
-  // Kimi reads its own session. Never forward the prompt to another model.
-  if (device.provider === 'kimi' && text.trim() && enabled(source.preferences?.state, 'autoTitle'))
-    void source.call('kimiTitle', { key: result.conversationId }).catch(() => {
-      source.ctx.logger?.warn('Kimi Code 暂时无法生成标题，已保留原名称');
-    });
   return { sessionId: id };
 }

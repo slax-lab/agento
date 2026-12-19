@@ -109,8 +109,9 @@ export class CodexRemoteStream {
   private send(message: any) { this.envelope({ type: 'client_message', skip_history: false, message }); }
   notify(method: string, params: unknown) { this.send({ method, params }); }
   respond(id: string | number, result: unknown) { this.send({ id, result }); }
-  rpc<T = any>(method: string, params: unknown, timeout = 45000): Promise<T> {
+  rpc<T = any>(method: string, params: unknown, timeout = 45000, issued?: (id: string | number) => void): Promise<T> {
     const id = `ac-${++this.rpcId}`;
+    issued?.(id);
     return new Promise((resolve, reject) => {
       const started = Date.now();
       const expire = () => {

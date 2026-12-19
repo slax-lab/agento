@@ -52,7 +52,13 @@ Choose **Fork** from the sidebar or a completed reply. Keep the current agent fo
 
 Use **Settings → Agento 增强** to choose which conversation controls, file actions, sidebar features and tools to show. Hiding folders preserves their contents. Use **Agento 连接** for devices and pairing.
 
-Codex supplies its own titles. For new remote Kimi Code chats you can opt in to Kimi's native title service with managed OAuth. Suggestions come from Codex or remote Kimi Code after a live turn and appear only above an empty composer. Click to edit before sending. Either host may return no suggestion. Agento never calls a separate model for titles or suggestions.
+Use the native DSH workspace menu to attach extra directories. A +N badge shows how many are attached.
+
+New chats sync titles automatically and preserve existing names. Remote Kimi Code uses its host's title service with managed OAuth. If Codex returns no name, Agento requests a short inference in the original thread and saves the name there. Old chats are not retitled in bulk.
+
+After a live reply, a suggestion may appear inside an empty composer. Press Tab to insert it for editing or Esc to dismiss it. Turn off prediction requests separately for Codex and remote Kimi Code under Agento Enhancements. If the Codex prediction method is unimplemented, a short inference in the same thread can use additional tokens. Turning off predictions does not affect titles. Agento Connections also exposes the native Kimi switch on supported hosts. It affects all sessions using that host profile.
+
+[Compare client capabilities](docs/client-capabilities.md)
 
 ## Local ACP
 

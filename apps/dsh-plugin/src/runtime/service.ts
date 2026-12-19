@@ -26,7 +26,7 @@ import { CodexAccounts } from '@agento/core/codex-accounts';
 import { CodexClient, type CodexIO } from '@agento/core/codex';
 import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
 import { CloudAgent } from './cloud';
-import { cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
+import { visiblePrompt, cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
 import { alertBody } from '@agento/transport/alerts';
 import { RelayHost } from '@agento/transport/host';
 import { RequestMeter } from '@agento/core/request-governor';
@@ -642,7 +642,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           let conversationId = row.id, origin: string | undefined;
           if (firstSend) {
-            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend,
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, delegated: !dispatch, mentionText: a.mentionText, options: firstSend, initialRequest: true,
               trackOrigin: internal && a.trackOrigin === true }) as {key?:string;origin?:string} | null;
             origin = sent?.origin;
             conversationId = sent?.key || row.id;
@@ -1016,6 +1016,22 @@ async function command(method: string, p: any) {
         pool.close(p.key); hub.remove(p.key);
         const created = hub.upsert(device, result.session);
         return { key: created.id };
+      }
+      // Only the first accepted user send reaches here, inside the task deduplicator.
+      // Do not re-title imported history, forks, delegated jobs or subsequent prompts.
+      const initial = p.initialRequest ? hub.findSession(p.key) : undefined;
+      if (initial) {
+        const row = initial;
+        const prompt = visiblePrompt(text);
+        const provider = row.provider;
+        if (prompt && (provider === 'kimi' || provider === 'codex' || provider === 'codex-local')) {
+          const request = provider === 'kimi'
+            ? remote.kimi.generateTitle(entry.device, entry.session)
+            : (clients[provider] as CodexClient).generateTitle(entry.device, entry.session, result?.turn?.id, prompt);
+          void request.then(title => {
+            if (title && hub.findSession(row.id)?.title === row.title) hub.setTitle(row.id, title);
+          }).catch(() => console.warn('[Agento] Native title unavailable for ' + provider));
+        }
       }
       if (p.trackOrigin && (result?.turn?.id || result?.prompt_id))
         return {origin:result.turn?.id || result.prompt_id};

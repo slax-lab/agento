@@ -19,8 +19,8 @@
 | `POST /api/v1/sessions` | 新建会话 | 支持 | `createSession()` | 只传 `metadata.cwd`；未传 `agent_config` |
 | `GET /api/v1/sessions/{id}` | 读取单个会话 | 部分 | `service.ts` 冒烟检查 | 仅诊断使用 |
 | `POST /api/v1/sessions/{id}/profile` | 改标题 / 读 agent 状态 | 支持 | `sessionAction('rename')`、`sessionModel()` | 空 body 只读；也可切换 plan/goal 等，但我们通过 prompts 传 |
-| `POST /api/v1/sessions/{id}/title/generate` | 自动生成标题 | 可选 | `generateTitle()` | 仅新建远程会话，需托管 OAuth，不强制覆盖 |
-| `POST /api/v1/sessions/{id}:predict-prompt` / `:cancel-prompt-prediction` | 输入建议 | 支持 | `predictPrompt()` | 主机需开启实验功能，允许返回空 |
+| `POST /api/v1/sessions/{id}/title/generate` | 自动生成标题 | 默认 | `generateTitle()` | 仅新建远程会话，需托管 OAuth，不强制覆盖 |
+| `POST /api/v1/sessions/{id}:predict-prompt` / `:cancel-prompt-prediction` | 输入建议 | 支持 | `predictPrompt()` | 需主机开启预测，可单独停用插件请求。主机允许返回空 |
 | `GET /api/v1/sessions/{id}/warnings` | 会话警告（如 AGENTS.md 过大） | 未支持 | — | 可后续接到 notice |
 | `POST /api/v1/sessions:archive` / `:restore` | 批量归档 / 恢复 | 未支持 | — | 我们只做单个归档 |
 | `POST /api/v1/sessions/{id}:archive` | 归档 | 支持 | `sessionAction('archive')` | |

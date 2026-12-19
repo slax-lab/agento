@@ -448,6 +448,24 @@ export class KimiClient {
       { force: false, source: 'user_prompts' });
     return typeof result?.title === 'string' ? result.title.trim() || null : null;
   }
+  async promptPredictionStatus(device: string, enable?: boolean) {
+    const meta = () => this.request(this.path(device, '/api/v1/meta'));
+    const info = await meta();
+    const state = info?.experimental_flags?.prompt_prediction;
+    if (typeof state !== 'boolean') return 'unknown';
+    const profile = info?.experimental_beta?.profile;
+    const flag = info?.experimental_features?.find((f: any) => f.id === 'prompt_prediction');
+    if (flag?.source === 'env') return state ? 'env-on' : 'env-off';
+    if (!flag || !['cli', 'desktop'].includes(profile)) return state ? 'fixed-on' : 'fixed-off';
+    if (typeof enable !== 'boolean' || state === enable) return state ? 'enabled' : 'disabled';
+    // Update just the selected profile. Never expose other config fields to the UI.
+    await this.request(this.path(device, '/api/v1/config'), {
+      experimental: { [profile]: { prompt_prediction: enable } },
+    });
+    if ((await meta())?.experimental_flags?.prompt_prediction !== enable)
+      throw Error('主机未应用输入预测设置，请检查 Kimi Code 配置');
+    return enable ? 'enabled' : 'disabled';
+  }
   async predictPrompt(device: string, session: string, turn: Turn, signal: AbortSignal) {
     if (!Number.isSafeInteger(turn.turn_number) || turn.turn_number < 0 || signal.aborted) return null;
     const api = await this.schema(device);

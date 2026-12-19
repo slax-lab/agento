@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import { createPortal } from 'react-dom';
+import { Input, Menu, MenuItemButton, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { isACP } from '@agento/core/local-launch';
 import { rpc } from './requests.jsx';
 import { WorkspaceDialog } from './workspace-dialog.jsx';
@@ -203,6 +204,54 @@ function useHeroRow(root, remote) {
   }, [root, remote]);
 }
 
+// DSH owns the primary directory and its creation flow. Its picker has no
+// footer slot. Follow only the open hero chip's CSS anchor (also in search
+// mode), and let the host handle dismissal, focus and keyboard navigation.
+function NativeDirectories({ root, seatRef, count, disabled, edit }) {
+  const [footer, setFooter] = useState(null);
+  useEffect(() => {
+    const chip = root.current?.closest('[data-ac-home]')?.firstElementChild;
+    if (!chip?.matches('button[aria-haspopup="menu"]')) return;
+    seatRef.current = chip;
+    if (count) chip.dataset.acExtras = '+' + count;
+    let frame;
+    function sync() {
+      cancelAnimationFrame(frame);
+      setFooter(null);
+      if (chip.getAttribute('aria-expanded') !== 'true') return;
+      let retries = 12;
+      function find() {
+        const anchor = chip.style.getPropertyValue('anchor-name');
+        const popup = anchor && [...document.querySelectorAll('body > [style*="position-anchor"]')]
+          .find(el => el.style.getPropertyValue('position-anchor') === anchor && !el.hasAttribute('aria-hidden'));
+        const menu = popup && (popup.matches('[role="menu"]') ? popup : popup.querySelector('[role="menu"]'));
+        const sections = menu && menu.querySelectorAll(':scope > [role="presentation"]');
+        if (sections?.length === 2) setFooter(sections[1]);
+        else if (--retries) frame = requestAnimationFrame(find);
+      }
+      frame = requestAnimationFrame(find);
+    }
+    const observer = new MutationObserver(sync);
+    observer.observe(chip, { attributes:true, attributeFilter:['aria-expanded'] });
+    sync();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      delete chip.dataset.acExtras;
+      if (seatRef.current === chip) seatRef.current = null;
+    };
+  }, [root, seatRef, count]);
+  return footer && createPortal(
+    <MenuItemButton icon={<IconFolderCloseRegular size={16} />} disabled={disabled} onSelect={() => {
+      const chip = seatRef.current;
+      if (chip?.getAttribute('aria-expanded') !== 'true') return;
+      chip.click();
+      edit();
+    }}>{count ? '管理附加目录（' + count + '）' : '附加目录…'}</MenuItemButton>,
+    footer,
+  );
+}
+
 export function AgentChoice({ draft, load, open, warm, remember, browse, pickLocal, browseLocal }) {
   const selection = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState('');
@@ -314,11 +363,9 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
         items={agentItems}
         onSelect={chooseAgent}
       />
-      {native && <button type="button" ref={projectSeat} className="ac-seat" disabled={selection.sending}
-        aria-label="附加项目" aria-haspopup="dialog" aria-expanded={menu==='native'} onClick={()=>setMenu(menu==='native'?'':'native')}>
-        {extras.length?'＋'+extras.length+' 个项目':'＋ 添加项目'}
-      </button>}
-      {native && menu==='native' && <WorkspaceDialog
+      {native && <NativeDirectories root={root} seatRef={projectSeat} count={extras.length}
+        disabled={selection.sending} edit={() => setMenu('native')} />}
+      {native && menu==='native' && <WorkspaceDialog key={draft.cwd}
         device={{provider:'dsh',id:'dsh',local:true,label:'DSH · 本机',projects:catalog.nativeRoots}}
         selection={{cwd:draft.cwd,additionalDirs:extras}} apply={apply} cancel={close} browseLocal={browseLocal}/>}
       {remote && picked && !['hermes-web','openclaw'].includes(picked.provider) && (

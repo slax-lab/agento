@@ -20,6 +20,10 @@ export function registerPreferences(ctx, source) {
             if (route === 'tools') {
               await source.start();
               value = await runTool(source, input);
+            } else if (route === 'connections' && input.action === 'kimiPredictionStatus') {
+              await source.start();
+              if (typeof input.deviceId !== 'string') throw Error('请选择 Kimi Code 设备');
+              value = await source.call('kimiPredictionStatus', {deviceId: input.deviceId, enable: typeof input.enable === 'boolean' ? input.enable : undefined});
             } else if (route === 'targets' && input.action === 'cloudProjects') {
               await source.start();
               value = await source.call('cloudProjects', { deviceId: input.deviceId });
@@ -61,7 +65,8 @@ export function registerPreferences(ctx, source) {
                     thread.mirror?.update(thread, { optionsChanged: true, paged: true });
                 }
                 if (input.key === 'dispatch') await source.runtime?.call('dispatchSetting', { enabled: input.enabled });
-                if (input.key === 'prediction') await source.runtime?.call('predictions', { enabled: input.enabled });
+                if (input.key === 'codexPrediction' || input.key === 'kimiPrediction')
+                  await source.runtime?.call('predictions', { key: input.key, enabled: input.enabled });
               } else if (input.action !== undefined) {
                 const id = input.sessionId;
                 if (id !== undefined && !source.localIds.has(id) && !source.rows.has(id) && !source.archives.rows.has(id))
