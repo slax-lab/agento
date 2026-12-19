@@ -1,3 +1,4 @@
+import { validate, claim } from './automation.mjs';
 import { randomUUID } from 'node:crypto';
 import { assignmentText } from './task-context.mjs';
 import { clean } from './store.mjs';
@@ -21,7 +22,7 @@ export async function catalog(ctx) {
     multiProject: !!ctx.get('agentConnect')?.sharedAgent?.multiProject,
   };
 }
-export async function launch(ctx, b, v) {
+export async function launch(ctx, b, v, automaticSignal) {
   const supplement = v.supplement?.trim() ? clean(v.supplement, 6000) : '';
   const existing = v.sessionId;
   let selection = v;
@@ -57,7 +58,13 @@ export async function launch(ctx, b, v) {
       (c.target?.sessionId !== existing || b.active().some((x) => x.run.sessionId === existing))
     )
       throw Error('关联对话已变更或正在执行');
+    if (automaticSignal) {
+      if (b.active().some((other) => other.run.automatic)) throw Error('已有自动任务正在运行');
+      automaticSignal.throwIfAborted();
+      claim(b, c);
+    } else if (c.automation?.pending) throw Error('请先取消自动处理');
     c.run = {
+      automatic: !!automaticSignal,
       ...(existing && { sessionId: existing, continued: true }),
       key,
       ...projects,
@@ -98,10 +105,11 @@ export async function launch(ctx, b, v) {
       sessionId: draftId,
       ...(!deviceId && { workspaceId, agentPreset: preset || undefined }),
     });
-    b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)',sessionId);
+    automaticSignal?.throwIfAborted();
+    b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)', sessionId);
     if (deviceId) {
       // Agento's existing dispatch endpoint requires a real, blank native draft.
-      return {
+      const draft = {
         draftId: sessionId,
         ...projects,
         deviceId,
@@ -110,6 +118,14 @@ export async function launch(ctx, b, v) {
         cwd,
         model: model || undefined,
       };
+      if (!automaticSignal) return draft;
+      automaticSignal.throwIfAborted();
+      const fresh = b.card(c.id);
+      if (fresh.run?.key !== key || !fresh.run.live) throw Error('指派已取消');
+      const result = await ctx.get('agentConnect').dispatchTask(draft);
+      automaticSignal.throwIfAborted();
+      if (!result?.sessionId) throw Error(result?.draftError?.message || '远程未确认');
+      return bind(b, c.id, key, result.sessionId);
     }
     const agent = ctx.agents.get(sessionId);
     if (!agent) throw Error('无法取得新会话');
@@ -123,13 +139,16 @@ export async function launch(ctx, b, v) {
       b.save(fresh);
     });
     if (model) await agent.model.select({ provider, model });
-    await controller.prompt(
+    automaticSignal?.throwIfAborted();
+    const ack = await controller.prompt(
       { sessionId, requestId: key, mode: 'queue', content: [{ type: 'text', text: prompt }] },
       AbortSignal.timeout(30000),
     );
+    automaticSignal?.throwIfAborted();
+    if (ack?.accepted === false || (automaticSignal && !ack?.accepted)) throw Error('对话未确认接收任务');
     return bind(b, c.id, key, sessionId);
   } catch (e) {
-    fail(b, c.id, key);
+    if (!automaticSignal?.aborted) fail(b, c.id, key);
     throw e;
   }
 }
@@ -155,7 +174,7 @@ export function bind(b, id, key, sid) {
         : sid !== c.run.sessionId)
     )
       throw Error('派发记录不匹配');
-    if (!c.run.continued) b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)',sid);
+    if (!c.run.continued) b.run('INSERT OR IGNORE INTO generated_sessions VALUES(?)', sid);
     Object.assign(c.run, { sessionId: sid, status: '已入队' });
     const { deviceId, cwd, label } = c.run;
     c.target = {
@@ -187,8 +206,21 @@ export function progress(records, pending, id, key, continued = false) {
   const end = turn.find((e) => e.type === 'turn/end' || e.type === 'turn/start');
   if (end?.type === 'turn/end') {
     const reason = end.data.reason?.kind;
+    const answer = turn
+      .slice(0, turn.indexOf(end))
+      .filter((e) => e.type === 'assistant/message')
+      .map((e) =>
+        e.data.message?.content
+          ?.filter((p) => p.type === 'text' && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('\n')
+          .trim(),
+      )
+      .filter(Boolean)
+      .at(-1)
+      ?.slice(0, 12000);
     return reason === 'completed'
-      ? { status: '等待验收', stage: 'review' }
+      ? { status: '等待验收', stage: 'review', ...(answer && { answer }) }
       : { status: reason === 'aborted' ? '已中断' : '执行失败', stage: 'todo' };
   }
   if (pending) return { status: '待回答' };
@@ -239,6 +271,7 @@ export async function track(ctx, b, card, signal) {
     const c = b.card(id);
     if (c.run?.key !== run.key || !c.run.live) return;
     c.run.status = result.status;
+    if (result.answer && run.automatic) c.run.result = result.answer;
     c.run.live = !result.stage;
     b.save(c, result.status);
     if (result.stage) b.move(c, result.stage);
@@ -247,4 +280,28 @@ export async function track(ctx, b, card, signal) {
       b.notifyStage(c, 'waiting');
     }
   });
+}
+
+export async function runAutomation(ctx, b, signal) {
+  if (signal.aborted || b.active().some((c) => c.run.automatic)) return;
+  const row = b.q(
+    "SELECT * FROM cards WHERE json_extract(body,'$.automation.pending')=1 ORDER BY id LIMIT 1",
+  )[0];
+  if (!row) return;
+  const card = b.read(row);
+  try {
+    const cfg = validate(b, card);
+    if (cfg.deviceId) {
+      if (!ctx.get('agentConnect')?.dispatchTask) throw Error('请更新 agento');
+    } else if (ctx.workspaceRegistry.get(cfg.workspaceId)?.path !== cfg.cwd) throw Error('工作区已变更');
+    await launch(ctx, b, { ...cfg, id: card.id, rev: card.rev }, signal);
+  } catch (e) {
+    if (signal.aborted) return;
+    b.tx(() => {
+      const c = b.card(card.id);
+      if (!c.automation?.pending || c.rev !== card.rev) return;
+      c.automation = { label: c.automation.label, error: e.message.slice(0, 250) };
+      b.save(c, '自动处理暂停 · ' + c.automation.error);
+    });
+  }
 }

@@ -454,7 +454,7 @@ export async function send(b, cfg, item, invoke, user) {
       throw Error('未授权个人完成回复');
   } else if (s.kind !== 'message' || !canReplyToBot(cfg, s, item.stage)) throw Error('未启用该会话的回执');
   const status = item.stage === 'waiting' ? '需要补充信息' : labels[stages.indexOf(item.stage)];
-  const body = item.stage === 'done' ? '这项任务已完成。' : 'K-' + c.id + ' · ' + status;
+  const body = item.stage === 'done' ? ((!s.shared && c.completionReply) || '这项任务已完成。') : 'K-' + c.id + ' · ' + status;
   await invoke([
     'im',
     '+messages-reply',

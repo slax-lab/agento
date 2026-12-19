@@ -1,3 +1,4 @@
+import { configure } from './automation.mjs';
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
 import { saveShare, removeShare, assertAvailable, invalidateBotReplies } from './shares.mjs';
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 import { Board } from './store.mjs';
 import { Feishu, identity, groups, settings, botSettings } from './feishu.mjs';
 import { destinations, editWithTarget, analyze } from './recommend.mjs';
-import { launch, bind, fail, catalog, track } from './runner.mjs';
+import { launch, bind, fail, catalog, track, runAutomation } from './runner.mjs';
 export const inject = [
   'connection',
   'sessionController',
@@ -44,6 +45,7 @@ export function apply(ctx) {
         if (life.signal.aborted) return;
         await track(ctx, b, c, AbortSignal.any([life.signal, AbortSignal.timeout(12000)]));
       }
+      if (!life.signal.aborted) await runAutomation(ctx,b,life.signal);
     } catch (e) {
       ctx.logger.warn('Kanban: ' + e.message);
     } finally {
@@ -99,6 +101,12 @@ export function apply(ctx) {
         return b.history(v.id);
       case 'catalog':
         return catalog(ctx);
+      case 'addRule':
+      case 'toggleRule':
+      case 'removeRule':
+      case 'queueOne':
+      case 'cancelAuto':
+        return configure(ctx,b,v);
       case 'launch':
         return launch(ctx, b, v);
       case 'bind':

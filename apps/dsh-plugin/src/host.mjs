@@ -1,3 +1,4 @@
+import { dispatchDraft } from './draft-routing.mjs';
 import { nativeProjects } from './native-projects.mjs';
 import { sharedAgent } from './shared-agent.mjs';
 import { enabled, predictionKey } from './enhancements.mjs';
@@ -1207,6 +1208,12 @@ export function apply(ctx) {
     unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
+    async dispatchTask(input) {
+      await source.start();
+      const result = await dispatchDraft(ctx,source,input,true);
+      if (result.sessionId) source.recordDelegated([result.sessionId]);
+      return result;
+    },
     recordDelegated: ids => source.recordDelegated(ids),
     nativeRoots: source.nativeRoots,
     sharedAgent: sharedAgent(source),

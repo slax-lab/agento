@@ -273,3 +273,20 @@ test('ACP negotiates extra directories before creation, reload and fork',async t
   await old.client.createSession('localhost','/repo');
   assert.equal('additionalDirectories' in old.by('session/new')[0].params,false);
 });
+
+test('ACP keeps diff blocks through status-only updates and sends negotiated text resources', async t => {
+  const f=fixture(t,undefined,false,false,{name:'OpenCode',session:{},capabilities:{
+    loadSession:true,sessionCapabilities:{list:{}},promptCapabilities:{embeddedContext:true,audio:true}
+  }});
+  await f.client.sessions('localhost');
+  const entry=await f.open();
+  await f.client.send('localhost','s','edit','m',{attachments:[{id:'1',name:'a b.txt',mime:'text/plain',text:'demo',size:4},{id:'2',name:'voice.wav',mime:'audio/wav',size:1,data:'AA=='}]});
+  assert.deepEqual(f.by('session/prompt')[0].params.prompt,[{type:'text',text:'edit'},
+    {type:'resource',resource:{uri:'attachment://agento/1/a%20b.txt',mimeType:'text/plain',text:'demo'}},{type:'audio',mimeType:'audio/wav',data:'AA=='}]);
+  const diff={type:'diff',path:'/repo/a',oldText:'before',newText:'after'};
+  f.update('s',{sessionUpdate:'tool_call',toolCallId:'x',status:'in_progress',content:[diff]});
+  f.update('s',{sessionUpdate:'tool_call_update',toolCallId:'x',status:'completed'});
+  const item=entry.conversation.turns.at(-1)?.items.at(-1);
+  assert.equal(item?.outcome,'completed');
+  assert.deepEqual(item?.acpDiffs,[diff]);
+});

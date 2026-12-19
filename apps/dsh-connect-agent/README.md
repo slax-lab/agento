@@ -56,3 +56,9 @@ Use a dedicated project and account with trusted members. Workspace write limits
 Enable comment sync in the personal inbox. Existing profiles require reauthorization. Each cycle checks up to 16 tasks, keeping the latest 100 comments per task. Refresh a card to see dates, assignees, attachment names and discussion. Local descriptions remain separate from the source. Preview assignments, optionally include up to 10,000 characters of recent discussion and add one-off instructions. Agent analysis also uses task context.
 
 Grant comment write access, then opt in on individual cards to post predefined stage updates without sending private notes or discussions. Enable reactions and streaming in shared Agent settings with the corresponding bot permissions. Grant **Create and update cards** (`cardkit:card:write`) to stream Markdown into one CardKit card in DMs and group chats. If card creation fails, the bot tries ordinary card edits. With streaming disabled it sends a single final card.
+
+## Automatic assignment
+
+In **Kanban → 自动处理**, select a source, a trusted sender, creator or repository for external sources, an optional keyword and an execution target. Only newly added cards enter the queue. The first enabled match wins. A saved inbox or to-do card without a linked session can also be queued once. Shared bot cards retain their own permission flow. Remote execution requires dsh-agent-connect 0.4.108 or later.
+
+Keep DSH running. The board starts one automatic assignment at a time using the selected Agent's permissions. A matching repository may contain untrusted issue text. Use restricted workspaces and trusted inputs. Review the result before marking the task done. Feishu replies and stage comments use the source permissions and the card's opt-ins. Only an explicitly reviewed reply or a status receipt goes back. GitHub remains read-only.

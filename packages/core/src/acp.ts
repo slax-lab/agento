@@ -269,7 +269,8 @@ export class ACPClient implements ChatAgent, HubAdapter {
     if (permissions?.length) this.approvalModes = permissions;
     s.capabilities = { ...s.capabilities, models, permissions, modes: permissions?.length ? [] : modes,
       mode: mode?.currentValue,
-      images: !!this.caps?.promptCapabilities?.image, files: true };
+      images: !!this.caps?.promptCapabilities?.image, files: true,
+      ...(this.caps?.promptCapabilities?.audio && {audio:true}) };
     this.emit(s, { type: 'capabilities', capabilities: s.capabilities });
     if (model || permissions?.length) this.emit(s, {
       type: 'model', model: model?.currentValue, effort: thinking?.currentValue,
@@ -475,13 +476,17 @@ export class ACPClient implements ChatAgent, HubAdapter {
     } else {
       const id = 'tool:' + u.toolCallId, prev = turn.items.find(i => i.item_id === id);
       const content = Array.isArray(u.content) ? u.content : [];
+      const diffs = content.filter((c:any) => c?.type === 'diff' && typeof c.path === 'string' && c.path &&
+        (c.oldText == null || typeof c.oldText === 'string') && typeof c.newText === 'string');
+      const outcome = u.status ?? prev?.outcome;
       const output = content.map((c: any) => contentText(c.content) || c.newText || '').join('\n');
       const images = embeddedImages({ content: content.map((c: any) => c.content) });
       this.put(s, turn, { type: 'tool_call', item_id: id,
         images: images.length ? images : prev?.images, read_path: (u.kind === 'read' ? u.locations?.[0]?.path : undefined) || prev?.read_path,
         name: u.title || prev?.name || u.kind || '工具',
         input_text: u.rawInput ? JSON.stringify(u.rawInput) : prev?.input_text,
-        output: output || prev?.output, outcome: u.status, status: !s.active || ['completed', 'failed'].includes(u.status) ? 'ended' : 'running' });
+        acpDiffs: diffs.length ? diffs : prev?.acpDiffs,
+        output: output || prev?.output, outcome, status: !s.active || ['completed', 'failed'].includes(outcome) ? 'ended' : 'running' });
     }
   }
   private put(s: State, turn: Turn, item: Item) {
@@ -540,11 +545,16 @@ export class ACPClient implements ChatAgent, HubAdapter {
       const command = options?.skill?.name;
       if (command && !s.capabilities.skills.some(c => c.name === command)) throw Error('此会话不支持该命令');
       const prefix = command && text.trimStart().split(/\s+/)[0] !== '/' + command ? '/' + command + ' ' : '';
-      const body = prefix + text + textAttachments(options);
+      const embed = this.caps?.promptCapabilities?.embeddedContext;
+      const body = prefix + text + (embed ? '' : textAttachments(options));
       const prompt: any[] = body ? [{ type: 'text', text: body }] : [];
       for (const a of options?.attachments || []) {
         if (a.mime.startsWith('image/') && a.data && s.capabilities.images)
           prompt.push({ type: 'image', data: a.data, mimeType: a.mime });
+        else if (a.mime.startsWith('audio/') && a.data && s.capabilities.audio)
+          prompt.push({type:'audio',data:a.data,mimeType:a.mime});
+        else if (embed && a.text != null)
+          prompt.push({ type:'resource', resource:{ uri:'attachment://agento/'+encodeURIComponent(a.id)+'/'+encodeURIComponent(a.name), mimeType:a.mime || 'text/plain', text:a.text } });
         else if (a.text == null) throw Error('本机 Agent 不支持此附件');
       }
       if (!prompt.length) throw Error('请输入消息');

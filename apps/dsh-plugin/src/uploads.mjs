@@ -30,8 +30,13 @@ function decodeText(data) {
   return text;
 }
 
-const portable = (provider) => ['codex', 'codex-local', 'kimi'].includes(provider);
-function fileBody(name, data, provider) {
+const portable = (provider) => ['codex', 'codex-local', 'kimi', 'kimi-local', 'relay'].includes(provider);
+function audioType(name) {
+  return new Map([['.wav','audio/wav'],['.mp3','audio/mpeg'],['.ogg','audio/ogg'],['.m4a','audio/mp4'],['.flac','audio/flac']]).get(extname(name).toLowerCase());
+}
+function fileBody(name, data, provider, audio) {
+  const mime = audio ? audioType(name) : undefined;
+  if (mime) return {mime,data:data.toString('base64')};
   if (!portable(provider)) return { mime: 'text/plain', text: decodeText(data) };
   if (!/\.(mobileprovision|p12|zip|pdf|gz|docx?|xlsx?|pptx?|bin|plist)$/i.test(name)) {
     try {
@@ -106,7 +111,7 @@ export class Uploads {
       throw Error('当前 Agent 不支持这个附件类型');
     if (Number(request.headers.get('content-length')) > fileLimit) throw Error('每个附件最多 8 MB');
     const bytes = await collect(request.body || [], request.signal);
-    if (!mime && !portable(features.provider)) decodeText(bytes);
+    if (!mime && !portable(features.provider) && !(features.audio && audioType(name))) decodeText(bytes);
     const ref = mime
       ? (await this.store.saveImages([{ name, data: bytes, mediaType: mime }]))[0]
       : await this.store.saveFile({ name, data: bytes });
@@ -120,6 +125,7 @@ export class Uploads {
       ref,
       mime,
       provider: features.provider,
+      audio: features.audio,
       size: bytes.length,
       until: now + 3600000,
     });
@@ -185,7 +191,7 @@ export class Uploads {
         size: data.length,
         ...(mime
           ? { mime, data: data.toString('base64') }
-          : fileBody(ref.name, data, provider || record.provider)),
+          : fileBody(ref.name, data, provider || record.provider, record.audio)),
       });
       blocks.push({ type: mime ? 'image' : 'file', attachment: ref });
       receipts.push(part.receiptId);

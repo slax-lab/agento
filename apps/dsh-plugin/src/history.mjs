@@ -86,6 +86,16 @@ const retryFailure = (retry) => ({
 // journal can only grow: a key that was already sent is never sent again.
 function turnEvents(source, row, receipts, number, model, diff, retries) {
   const items = source.items.flatMap(item => {
+    if (item.acpDiffs?.length && item.outcome === 'completed' && !item.error && row.cwd) {
+      const writes = item.acpDiffs.flatMap((change,i) => {
+        if (change.oldText != null) return [];
+        let path;
+        try { path = artifactPath(row.cwd,change.path); } catch { return []; }
+        return [{type:'tool_call',item_id:item.item_id+':add:'+i,name:'write',status:'ended',
+          outcome:'completed',input:{file_path:path,content:change.newText}}];
+      });
+      return [item,...writes];
+    }
     // Represent completed Codex additions as individual file writes for
     // DSH's turn deliverables. Keep the original patch for the Git review.
     if (item.type !== 'file_change' || item.outcome !== 'completed' ||

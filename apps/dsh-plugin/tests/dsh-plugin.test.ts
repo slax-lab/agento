@@ -425,6 +425,10 @@ test('desktop uploads bind verified UTF-8 bytes to the session and support a ret
   assert.equal(value.blocks[0].attachment.name, 'notes.md');
   retry.commit();
   assert.throws(() => uploads.reserve('chat-a', parts, 'late'));
+  const voice = new Request('http://localhost/api/agent-connect/upload?name=x.wav',{method:'POST',body:new Uint8Array([0xff])});
+  const audio = await uploads.stage('a',{...f,audio:true},voice);
+  const resolved=await uploads.parts('a',[{type:'file',receiptId:audio.receiptId}],'voice');
+  assert.equal(resolved.attachments[0].mime,'audio/wav');
   await assert.rejects(uploads.stage('a', f, file(Uint8Array.of(0xff))), /UTF-8/);
   await assert.rejects(uploads.stage('a', f, file('abc\0')), /UTF-8/);
   await assert.rejects(uploads.stage('a', f, file(new Uint8Array(8 * 1024 * 1024 + 1))), /8 MB/);
@@ -928,6 +932,10 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   assert.equal(callLog.pop().params.dispatch, undefined);
   await dispatchDraft(ctx, source, { ...input, additionalDirs:['/library'], requestKey:'multi-root' });
   assert.deepEqual(callLog.pop().params.additionalDirs,['/library']);
+  source.uploads.includeLocal=()=>assert.fail('unexpected local path import');
+  await dispatchDraft(ctx,source,{...input,text:mention,requestKey:'auto'},true);
+  assert.equal(callLog.pop().params.dispatch,undefined);
+  delete source.uploads.includeLocal;
   const tracked: unknown[]=[];
   source.recovery={remember:(...args:unknown[])=>tracked.push(args)};
   source.call=async (_:string,p:any)=>{
@@ -1599,4 +1607,15 @@ test('delegated sessions remain addressable while hidden in the catalog, archive
   assert.equal(s.rows.get(sessionId('task')).row.title,'task');
   s.preferences={state:{features:{hideDelegated:false}}};
   assert.equal(ids().length,6);
+});
+
+test('ACP additions surface only after confirmation and within the workspace', () => {
+  const h = new History({ ...row, provider: 'opencode', cwd: '/work' });
+  const change = {text:'',type:'tool_call',item_id:'tool',name:'patch',status:'ended',outcome:'completed',
+    acpDiffs:['a.md','/work/b.md','../outside'].map(path=>({path,newText:'file'}))};
+  const t=turn(1);
+  h.update(baseline([{...t,items:[...t.items,change,{...change,item_id:'other',outcome:'failed'}]}]));
+  const writes=h.records.filter((r:any)=>r.type==='tool/call' && r.data.name==='write');
+  assert.deepEqual(writes.map((r:any)=>JSON.parse(r.data.arguments).file_path),['/work/a.md','/work/b.md']);
+  assert.equal(h.records.filter((r:any)=>r.type==='workspace/changes').length,1);
 });

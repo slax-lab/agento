@@ -104,13 +104,22 @@ function Face({ c, now }) {
           {c.checks.filter((x) => x.done).length} / {c.checks.length} 项
         </div>
       )}
-      {c.run && (
-        <div
-          className={'kb-state ' + (c.run.live ? 'live' : /失败|中断|核实/.test(c.run.status) ? 'issue' : '')}
-        >
+      {c.automation?.pending || c.automation?.error ? (
+        <div className={'kb-state ' + (c.automation.error ? 'issue' : 'live')}>
           <i />
-          {c.run.status}
+          {c.automation.error ? '自动处理暂停' : '等待自动处理'} · {c.automation.label}
         </div>
+      ) : (
+        c.run && (
+          <div
+            className={
+              'kb-state ' + (c.run.live ? 'live' : /失败|中断|核实/.test(c.run.status) ? 'issue' : '')
+            }
+          >
+            <i />
+            {c.run.status}
+          </div>
+        )
       )}
     </>
   );

@@ -1,3 +1,4 @@
+import { enqueueNew, rules } from './automation.mjs';
 import { commentAllowed } from './comments.mjs';
 import { canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
@@ -15,6 +16,7 @@ export class Board {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
  CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY,origin TEXT UNIQUE,stage TEXT,rev INTEGER,body TEXT);
  CREATE UNIQUE INDEX IF NOT EXISTS linkedTasks ON cards(json_extract(body,'$.feishuTask.key'));
+ CREATE INDEX IF NOT EXISTS auto_queue ON cards(id) WHERE json_extract(body,'$.automation.pending')=1;
  CREATE INDEX IF NOT EXISTS running ON cards(json_extract(body,'$.run.live'));
  CREATE TABLE IF NOT EXISTS comment_checks(card INTEGER PRIMARY KEY,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY,card INTEGER,at INTEGER,text TEXT);
@@ -110,6 +112,7 @@ export class Board {
     c.rev++;
     if (note) this.note(id, note);
   }
+  /** @param {Record<string, any> | null} source */
   add(title, description = '', source = null, stage = 'inbox') {
     const origin = source?.key || randomUUID();
     const row = this.run(
@@ -123,7 +126,9 @@ export class Board {
       row.lastInsertRowid,
       source ? (source.kind === 'github' ? '从 GitHub 收录' : '从飞书收录') : '创建任务',
     );
-    return this.card(row.lastInsertRowid);
+    const card=this.card(row.lastInsertRowid);
+    enqueueNew(this,card);
+    return card;
   }
   supersede(id, kind) {
     this.run(
@@ -186,7 +191,7 @@ export class Board {
   move(c, next, external = false, visited = new Set()) {
     if (!stages.includes(next)) throw Error('未知状态');
     if (c.stage === next) return;
-    if (c.source?.shared && next === 'done' && (external || visited.size)) {
+    if ((c.source?.shared || (c.run?.automatic && c.stage==='review')) && next === 'done' && (external || visited.size)) {
       this.note(c.id, '已跳过自动完成，等待负责人验收');
       return;
     }
@@ -194,7 +199,8 @@ export class Board {
     visited.add(c.id);
     const old = c.stage;
     c.stage = next;
-    if (c.run?.shared && !c.run.live && (next === 'done' || old === 'done'))
+    if (c.automation?.pending && !['inbox','todo'].includes(next)) delete c.automation;
+    if ((c.run?.shared || c.run?.automatic) && !c.run.live && (next === 'done' || old === 'done'))
       c.run.status = next === 'done' ? '已验收' : '已重新打开';
     this.save(
       c,
@@ -260,6 +266,8 @@ export class Board {
       const follow = v.follow ? clean(v.follow) : '';
       if (c.source?.message && typeof v.replySource === 'boolean') {
         c.replySource = v.replySource;
+        if (!c.source.shared && typeof v.completionReply==='string')
+          c.completionReply=v.completionReply.trim()?clean(v.completionReply,1500):'';
         if (!c.replySource) this.supersede(c.id, c.source.kind);
       }
       if (linkedTask(c) && typeof v.stageComments === 'boolean' && v.stageComments !== c.stageComments) {
@@ -361,6 +369,7 @@ export class Board {
   snapshot() {
     return {
       revision: this.revision,
+      rules: rules(this),
       cards: this.list(),
       shares: this.shares(),
       sharing: this.setting('sharing'),

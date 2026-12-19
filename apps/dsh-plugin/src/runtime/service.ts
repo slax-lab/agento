@@ -1034,7 +1034,13 @@ async function command(method: string, p: any) {
           ? await permissionsFor(row.deviceId, entry.cwd) : entry.capabilities.permissions;
         if (!permissions.some(v => v.id === options.permission)) throw Error('当前 Agent 不支持所选权限');
       }
-      for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi', 'kimi-local','relay'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
+      for (const a of options.attachments || []) {
+        const allowed = a.mime.startsWith('audio/') ? entry.capabilities.audio && a.data
+          : a.mime.startsWith('image/') ? entry.capabilities.images
+          : entry.capabilities.files && (a.text != null ||
+            (a.data != null && ['codex', 'codex-local', 'kimi', 'kimi-local', 'relay'].includes(hub.session(p.key).provider)));
+        if (!allowed) throw new Error('当前 Agent 不支持这个附件类型');
+      }
       const text = p.text;
       dispatchJournal.cancelWaits(p.key);
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? text ?? '', p.messageId);

@@ -20,6 +20,20 @@ export function mutation(item) {
   return {name:'edit',args:{...edits[0],file_path:path},edits};
 }
 function itemChanges(item) {
+  if (Array.isArray(item.acpDiffs)) {
+    if (item.outcome !== 'completed' || item.error) return [];
+    return item.acpDiffs.filter(d => d.oldText !== d.newText).flatMap(({path,oldText,newText}) => {
+      const old = oldText ?? '';
+      const lines = s => s.replace(/\n$/, '');
+      const kind = oldText == null ? 'add' : 'update';
+      if (old.length + newText.length > 512 * 1024)
+        return [{path,kind,oversized:true,additions:0,deletions:0}];
+      const diff = !old && newText ? '+' + lines(newText).replaceAll('\n','\n+')
+        : old && !newText ? '-' + lines(old).replaceAll('\n','\n-')
+        : textPatch(lines(old),lines(newText));
+      return fileChangeDiffs([{path,kind:{type:kind},diff}]);
+    });
+  }
   if (item.type==='file_change' && Array.isArray(item.changes) &&
       !['failed','declined','cancelled','interrupted','running'].includes(item.outcome || item.status))
     return fileChangeDiffs(item.changes);
@@ -39,7 +53,7 @@ function comparison(file) {
     display = path,
     patch = file.patch || '';
   if (/^Binary files |^GIT binary patch/m.test(patch)) return { kind: 'binary', path, display };
-  if (Buffer.byteLength(patch) > 512 * 1024) return { kind: 'oversized', path, display };
+  if (file.oversized || Buffer.byteLength(patch) > 512 * 1024) return { kind: 'oversized', path, display };
   const hunks = [];
   let hunk;
   for (const line of patch.split('\n')) {

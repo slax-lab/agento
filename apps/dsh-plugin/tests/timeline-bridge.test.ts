@@ -68,3 +68,10 @@ test('goal only captures an explicit command with an objective', () => {
   assert.throws(() => goalText('/goal'), /填写/);
   assert.ok(!goalText('/goals'));
 });
+
+test('only confirmed ACP mutations appear in the file review',()=>{
+  const item={type:'tool_call',outcome:'completed',acpDiffs:[{path:'a',oldText:'a',newText:'b'},
+    {path:'new',newText:'one\ntwo\n'}]};
+  const files=turnFiles({items:[item,{...item,outcome:'failed'},{...item,outcome:'in_progress'}]},'');
+  assert.deepEqual(files.map((x:any)=>[x.path,x.kind,x.additions,x.deletions]),[['a','update',1,1],['new','add',2,0]]);
+});

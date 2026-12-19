@@ -69,6 +69,7 @@ function features(key: string) {
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
     files: !!caps?.files,
     images: !!caps?.images,
+    ...(caps?.audio && {audio:true}),
     model: entry?.conversation.model || cached?.defaults?.model || models.find((m) => m.isDefault)?.id,
     effort: entry?.conversation.effort,
     approvals: [

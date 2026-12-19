@@ -1,3 +1,4 @@
+import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
@@ -535,7 +536,65 @@ function Assignment({ ctx, c, run, close }) {
     );
   return <NewAssignment {...{ ctx, c, run, close, handoff, options }} />;
 }
-function NewAssignment({ ctx, c, run, close, handoff, options }) {
+function Rules({ data, ctx, run, close }) {
+  const [adding, add] = useState(false);
+  if (adding)
+    return <NewAssignment ctx={ctx} c={{}} data={data} mode="addRule" run={run} close={() => add(false)} />;
+  return (
+    <>
+      <h2>
+        <Workflow size={20} /> 自动处理
+      </h2>
+      <p>新收录的任务按顺序匹配第一条启用的规则。每次执行一个，完成后等你验收。暂停规则会移除排队任务。</p>
+      {data.rules?.map((r) => (
+        <div className="kb-group" key={r.id}>
+          <Toggle
+            label={[sources[r.kind], r.keyword && '包含「' + r.keyword + '」'].filter(Boolean).join(' · ')}
+            hint={[r.scope, r.label, r.model, r.cwd].filter(Boolean).join(' · ')}
+            value={r.enabled}
+            onChange={(enabled) => run(() => rpc('toggleRule', { id: r.id, enabled }))}
+          />
+          <details>
+            <summary>执行设置</summary>
+            <p>
+              {r.supplement || '按任务内容执行'} · {r.reply ? '按授权回写飞书' : '不额外回写'}
+              {r.includeComments ? ' · 附带评论' : ''}
+            </p>
+            {r.additionalDirs?.map((path) => (
+              <small key={path}>{path}</small>
+            ))}
+            <button onClick={() => run(() => rpc('removeRule', { id: r.id }))}>删除规则</button>
+          </details>
+        </div>
+      ))}
+      <footer>
+        <button className="kb-major" onClick={() => add(true)}>
+          <Plus size={16} /> 新建规则
+        </button>
+      </footer>
+    </>
+  );
+}
+function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
+  const rule = mode === 'addRule';
+  const [kind, setKind] = useState(rule ? 'local' : sourceOf(c.source));
+  const [keyword, setKeyword] = useState(''),
+    [scope, setScope] = useState('');
+  const [extra, change] = useState({ supplement: '', includeComments: false, reply: false });
+  const github = ['issue', 'pr'].includes(kind);
+  const choices =
+    rule && kind !== 'local'
+      ? [
+          ...new Set(
+            github
+              ? (data.github.repos || '').split(', ').filter(Boolean)
+              : data.cards
+                  .filter((item) => sourceOf(item.source) === kind)
+                  .map((item) => item.source.creator || item.source.sender)
+                  .filter(Boolean),
+          ),
+        ]
+      : [];
   const [info, load] = useState(),
     [devices, list] = useState([]),
     [target, pick] = useState(c.target?.deviceId || ''),
@@ -596,8 +655,8 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
   async function launch() {
     const m = current[Number(model)];
     const label = device?.label || info.presets.find((p) => p.id === preset)?.name || 'DSH';
-    const result = await rpc('launch', {
-      ...options,
+    const result = await rpc(mode || 'launch', {
+      ...(mode ? { ...extra, kind, keyword, scope } : options),
       id: c.id,
       rev: c.rev,
       label,
@@ -609,6 +668,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
       model: model ? m.id : '',
       provider: model ? m.provider : '',
     });
+    if (mode) return close();
     if (result.draftId) {
       try {
         const sent = await remote('dispatch', result);
@@ -625,11 +685,58 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
     <>
       <h2>
         <Bot size={20} />
-        指派 Agent
+        {rule ? '新建自动处理规则' : mode ? '单次自动处理' : '指派 Agent'}
       </h2>
-      <p>
-        K-{c.id} · {c.title}
-      </p>
+      {rule ? (
+        <div className="kb-group">
+          <label>
+            任务来源
+            <select
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value);
+                setScope('');
+                change({ ...extra, reply: false, includeComments: false });
+              }}
+            >
+              {Object.entries(sources).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {kind !== 'local' && (
+            <label>
+              {github ? '指定仓库' : kind === 'task' ? '可信创建人' : '可信发送人'}
+              <input
+                list="kb-rule-scopes"
+                value={scope}
+                placeholder={github ? 'owner/repo' : '选择已有来源或填写飞书用户 ID'}
+                onChange={(e) => setScope(e.target.value)}
+              />
+              <datalist id="kb-rule-scopes">
+                {choices.map((x) => (
+                  <option key={x} value={x} />
+                ))}
+              </datalist>
+            </label>
+          )}
+          <label>
+            标题或描述包含
+            <input
+              value={keyword}
+              maxLength={180}
+              placeholder="可选，留空匹配以上范围内的所有新任务"
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </label>
+        </div>
+      ) : (
+        <p>
+          K-{c.id} · {c.title}
+        </p>
+      )}
       <AgentDevice
         native
         devices={devices}
@@ -658,14 +765,14 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
           </select>
         </label>
       )}
-      {device && (device.local || ['codex', 'kimi'].includes(device.provider)) ? (
+      {device && (device.local || ['codex', 'kimi', 'relay'].includes(device.provider)) ? (
         <Projects
           key={target}
           device={{ ...device, projects: dirs.map((d) => d.path) }}
           {...{ ctx, rpc }}
           multiple={
             info?.multiProject &&
-            (acpRoots || ['codex', 'codex-local', 'kimi', 'claude'].includes(device.provider))
+            (acpRoots || ['codex', 'codex-local', 'kimi', 'kimi-local', 'claude'].includes(device.provider))
           }
           paths={project ? [project, ...additionalDirs] : []}
           change={([cwd = '', ...dirs]) => {
@@ -724,11 +831,52 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
         </select>
       </label>
       {error && <p>{error}</p>}
-      {handoff}
+      {mode ? (
+        <>
+          <label>
+            补充执行要求
+            <textarea
+              rows={3}
+              maxLength={6000}
+              value={extra.supplement}
+              onChange={(e) => change({ ...extra, supplement: e.target.value })}
+              placeholder="例如，复现问题、修复并附上测试结果"
+            />
+          </label>
+          {kind === 'task' && (
+            <Toggle
+              label="附带已同步的任务评论"
+              value={extra.includeComments}
+              onChange={(includeComments) => change({ ...extra, includeComments })}
+            />
+          )}
+          {['task', 'dm', 'mention', 'group'].includes(kind) && (
+            <Toggle
+              label={kind === 'task' ? '发送飞书阶段评论' : '关联飞书原消息'}
+              hint={
+                kind === 'task'
+                  ? '需要数据源的评论授权。'
+                  : kind === 'group'
+                    ? '按群监控授权回复进度与验收状态。'
+                    : '仅在你验收完成后按授权回复。'
+              }
+              value={extra.reply}
+              onChange={(reply) => change({ ...extra, reply })}
+            />
+          )}
+          <p>
+            将使用所选 Agent
+            的权限在此工作区新建对话。请只处理可信任务。执行结果留在看板，已有的来源关联继续生效。
+          </p>
+        </>
+      ) : (
+        handoff
+      )}
       <footer>
         <button
           className="kb-major"
           disabled={
+            (rule && kind !== 'local' && !scope.trim()) ||
             !project ||
             !info ||
             c.run?.live ||
@@ -736,7 +884,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options }) {
           }
           onClick={() => run(launch)}
         >
-          创建对话并执行 <Icon name="arrow" />
+          {rule ? '启用规则' : mode ? '加入自动处理队列' : '创建对话并执行'} <Icon name="arrow" />
         </button>
       </footer>
     </>
@@ -759,6 +907,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
   }, [v.id, rev]);
   const changed = !!c && c.rev !== v.rev;
   if (assign && !c) return <p>正在读取任务…</p>;
+  if (assign === 'auto' && c) return <NewAssignment mode="queueOne" {...{ ctx, c, data, run, close }} />;
   if (assign && c) return <Assignment ctx={ctx} c={c} run={run} close={close} />;
   const s = c?.source;
   const task = linkedTask(c);
@@ -803,7 +952,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
       const id = await rpc('edit', v);
       if (start) {
         set({ ...v, id });
-        show(true);
+        show(start);
       } else close();
     });
   return (
@@ -908,7 +1057,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
                 onChange={(replySource) => patch({ replySource })}
                 hint={
                   v.replySource
-                    ? (personal ? '本人' : '机器人') + ' · 完成时回复原消息「这项任务已完成。」'
+                    ? (personal ? '本人' : '机器人') + ' · 验收完成后回复原消息'
                     : '仅保留来源，不发送进度或完成消息'
                 }
               />
@@ -928,6 +1077,23 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
               >
                 设置来源对话回复 ↗
               </button>
+            )}
+            {canReply && v.replySource && !s.shared && v.stage !== 'done' && (
+              <label>
+                验收通过后回复
+                <textarea
+                  rows={3}
+                  maxLength={1500}
+                  placeholder="这项任务已完成。"
+                  value={v.completionReply || ''}
+                  onChange={(e) => patch({ completionReply: e.target.value })}
+                />
+                {c.run?.automatic && c.run.result && !v.completionReply && (
+                  <button onClick={() => patch({ completionReply: c.run.result.slice(0, 1500) })}>
+                    填入 Agent 答复供审核（最多 1500 字）
+                  </button>
+                )}
+              </label>
             )}
             {receipt && (
               <small>
@@ -1065,12 +1231,35 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           )}
         </div>
       )}
+      {c?.automation?.pending ? (
+        <div className="kb-line">
+          <span>等待自动处理 · {c.automation.label}</span>
+          <button
+            onClick={() =>
+              run(async () => {
+                await rpc('cancelAuto', { id: c.id, rev: c.rev });
+                close();
+              })
+            }
+          >
+            取消排队
+          </button>
+        </div>
+      ) : (
+        c?.automation?.error && <p>自动处理暂停 · {c.automation.error}</p>
+      )}
       {changed && <button onClick={() => set(c)}>任务有更新，点击重新载入</button>}
       {c?.run && (
         <div className="kb-group">
           <b>
             {c.run.label} · {c.run.status}
           </b>
+          {c.run.automatic && c.run.result && (
+            <details open={c.stage === 'review'}>
+              <summary>Agent 答复 · 仅看板可见</summary>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>
+            </details>
+          )}
           <small>{[c.run.model, c.run.cwd].filter(Boolean).join(' · ')}</small>
           <div className="kb-line">
             {c.run.sessionId && (
@@ -1190,7 +1379,16 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
         <button disabled={invalid} onClick={() => save(false)}>
           {v.createFeishu ? '保存并创建飞书任务' : v.id ? '保存' : '创建任务'}
         </button>
-        {!c?.run?.live && v.stage !== 'done' && (
+        {c &&
+          eligible(c) &&
+          !c.target?.sessionId &&
+          !c.automation?.pending &&
+          ['inbox', 'todo'].includes(v.stage) && (
+            <button disabled={invalid} onClick={() => save('auto')}>
+              <Workflow size={15} /> 单次自动处理
+            </button>
+          )}
+        {!c?.automation?.pending && !c?.run?.live && v.stage !== 'done' && (
           <button className="kb-major" disabled={invalid} onClick={() => save(true)}>
             <Icon name="agent" />
             {(v.createFeishu ? '创建飞书任务' : '保存') + (v.target?.sessionId ? '并接续' : '并指派')}
@@ -1338,6 +1536,9 @@ function Panel({ ctx }) {
             {shown.filter((c) => c.stage === 'done').length} / {shown.length} 已完成
           </span>
         </div>
+        <button className="kb-connect" onClick={() => open('rules')}>
+          <Workflow size={16} /> 自动处理
+        </button>
         <button className="kb-connect" onClick={() => open('settings')}>
           <Database size={16} />
           数据源
@@ -1455,7 +1656,7 @@ function Panel({ ctx }) {
       {detail && (
         <dialog
           ref={dialog}
-          aria-label={typeof detail === 'string' ? '数据源' : '任务'}
+          aria-label={detail === 'rules' ? '自动处理' : typeof detail === 'string' ? '数据源' : '任务'}
           onCancel={(e) => {
             e.preventDefault();
             if (!busy) close();
@@ -1478,7 +1679,9 @@ function Panel({ ctx }) {
           </button>
           {banner}
           <fieldset disabled={busy}>
-            {typeof detail === 'string' ? (
+            {detail === 'rules' ? (
+              <Rules {...{ ctx, data, run, close }} />
+            ) : typeof detail === 'string' ? (
               <Settings ctx={ctx} initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
             ) : (
               <Detail
@@ -1506,7 +1709,7 @@ export function apply(ctx) {
   const id = 'connect-kanban';
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id }, () => <Panel ctx={ctx} />));
   ctx.slots.inject('sidebar.panellist', () =>
-    ctx.slots.register({ name: 'sidebar.panellist', id, order: 9, label: () => 'toagent' }, ({ size }) => (
+    ctx.slots.register({ name: 'sidebar.panellist', id, order: 9, label: () => 'Kanban' }, ({ size }) => (
       <Icon size={size} />
     )),
   );

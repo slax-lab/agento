@@ -64,7 +64,7 @@ export function draftTargets(source, previousId) {
   };
 }
 
-export async function dispatchDraft(ctx, source, input) {
+export async function dispatchDraft(ctx, source, input, automated = false) {
   const { draftId, deviceId, cwd, requestKey, text, attachments = [] } = input;
   if (source.access?.failed && input.permission) throw Error('无法保存会话权限，请重新加载插件');
   const agent = ctx.agents.get(draftId);
@@ -84,7 +84,7 @@ export async function dispatchDraft(ctx, source, input) {
     throw Error('请选择 Agent 项目并填写任务');
   const device = source.index.devices.find((d) => d.id === deviceId);
   if (device?.reconnecting) throw Error(device.name + ' 设备重连中，消息尚未发送');
-  if (device?.access !== 'ready' || device.status !== 'online') throw Error('所选 Agent 已离线或还未配对');
+  if (device?.access !== 'ready' || device.status !== 'online' || device.browseOnly) throw Error('所选 Agent 已离线或还未配对');
   const resolved = await source.uploads.parts(
     draftId,
     attachments,
@@ -95,6 +95,7 @@ export async function dispatchDraft(ctx, source, input) {
       return {
         id: draftId,
         ref: staged.attachment,
+        audio: device.provider === 'qwen-local',
         mime: staged.type === 'image' ? staged.attachment.mediaType : undefined,
         size: staged.attachment.bytes,
         until: Infinity,
@@ -105,11 +106,11 @@ export async function dispatchDraft(ctx, source, input) {
   const goal = goalText(text);
   if (goal && !/^(codex|kimi)(-local)?$/.test(device.provider) && device.provider !== 'relay') throw Error('此 Agent 未提供持续目标');
   const message = goal || text;
-  const prompt = source.uploads.includeLocal
+  const prompt = !automated && source.uploads.includeLocal
     ? await source.uploads.includeLocal(message, device, cwd, resolved)
     : message;
   const mediaId = resolved.blocks?.length ? randomUUID() : undefined;
-  const mentioned = enabled(source.preferences?.state, 'dispatch') && mentionNames(text).length > 0;
+  const mentioned = !automated && enabled(source.preferences?.state, 'dispatch') && mentionNames(text).length > 0;
   const result = await source.call('dshDispatch', {
     source: draftId,
     ...(source.recovery && { trackOrigin: true }),
