@@ -27,7 +27,7 @@ export type HubAdapter = {
   /** A currently subscribed socket, never a persisted or replayed transcript. */
   hasLiveConnection?(device: string): boolean;
   devices(): Promise<{ devices: Device[]; unavailable?: Device[] }>;
-  sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
+  sessions(device: string, cursor?: string): Promise<{ items: Session[]; total?: number; has_more: boolean; next_page_token?: string }>;
   /** Ids the host lists as archived; cached rows with these ids are dropped even when they are past the first page. */
   archived?(device: string): Promise<string[]>;
   archivePage?(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
@@ -85,6 +85,8 @@ export class AgentHub {
   private catchUp = new Set<string>();
   private failures = new Map<string, { attempts: number; retryAt: number }>();
   private emptyListings = new Set<string>();
+  private kimiChecks = new Map<string, { total?: number; next: number }>();
+  private scanning = new Map<HubDevice, symbol>();
   // Accounts whose last discovery failed for an unrecoverable reason (expired
   // login, revoked access). Periodic refreshes skip them until a user action.
   private authBlocked = new Map<ProviderID, number>();
@@ -113,6 +115,7 @@ export class AgentHub {
     const record = { id, name: d.name, provider: d.provider, remoteId: d.remoteId };
     persist([...this.removedDevices(), record]);
     this.removed.set(id, record);
+    this.kimiChecks.delete(id);
     this.devices.delete(id);
     this.cursors.delete(id);
     this.emptyListings.delete(id);
@@ -233,13 +236,14 @@ export class AgentHub {
             const offlineCache = (access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache))
               || (account.id === 'deepseek' && d.status === 'offline' && prior?.access === 'ready');
             const reconnected = prior?.status !== 'online' && d.status === 'online' && access === 'ready';
+            if (reconnected || force) this.kimiChecks.delete(id);
             if (reconnected || (access === 'ready' && account.id === 'codex' && this.failures.get(id)?.retryAt === Infinity))
               this.failures.delete(id);
             if (access !== 'ready' || d.status !== 'online') this.emptyListings.delete(id);
             // A ready socket may have started a catch-up between discovery
             // ticks. Keep its identity valid until access or presence changes.
             if (prior?.access === 'ready' && access === 'ready' && prior.status === 'online' &&
-                d.status === 'online' && this.loadingDevices.has(id)) {
+                d.status === 'online' && (this.loadingDevices.has(id) || this.scanning.has(prior))) {
               prior.name = d.alias || '我的 Mac';
               prior.hostName = hostName;
               continue;
@@ -302,6 +306,8 @@ export class AgentHub {
     if (!device || device.access !== 'ready' || device.status !== 'online' ||
         (device.provider !== 'codex' && device.provider !== 'kimi') || device.reconnecting === !connected) return;
     device.reconnecting = !connected;
+    if (connected) this.kimiChecks.delete(id);
+    else this.scanning.delete(device);
     this.emit();
     if (connected && this.failures.get(id)?.retryAt !== Infinity) {
       this.failures.delete(id);
@@ -343,9 +349,12 @@ export class AgentHub {
         // A restarting app-server can return one empty thread/list. Wait for
         // a second complete empty list, but always apply explicit archives.
         const empty = codex && !page.items.length && !page.has_more;
-        if (!codex || page.items.length || (empty && this.emptyListings.has(id)))
+        if (device.provider === 'kimi' || device.provider === 'kimi-local') {
+          this.checkKimiIndex(device, page, versions);
+        } else if (!codex || page.items.length || (empty && this.emptyListings.has(id))) {
           this.prune(device, page.items, !(page.has_more && page.next_page_token), codex);
-        if (empty) this.emptyListings.add(id); else this.emptyListings.delete(id);
+        }
+        if (empty) this.emptyListings.add(id); else if (page.items.length || page.has_more) this.emptyListings.delete(id);
         // Do not hold fresh rows behind a second, potentially slow archive RPC.
         if (this.adapters[device.provider]!.archived) {
           device.syncedAt = new Date().toISOString();
@@ -511,18 +520,68 @@ export class AgentHub {
       this.emit();
     }
   }
-  // Hosts only announce new conversations, never deletions, so the first page
-  // of each listing reconciles them. A row missing from a complete list has
+  // Validate only rows that predate this request. Additional pages are for ID
+  // membership, never for replaying activity, populating the sidebar or moving
+  // the user's pagination cursor. First paint and other devices do not wait.
+  private checkKimiIndex(device: HubDevice, first: Awaited<ReturnType<HubAdapter['sessions']>>,
+      versions: Map<string, HubSession>) {
+    const { id, provider, remoteId } = device;
+    if (!versions.size || device.reconnecting || this.scanning.has(device)) return;
+    const previous = this.kimiChecks.get(id);
+    const total = first.total;
+    if (first.has_more && previous && previous.total === total && previous.next > Date.now()) return;
+    const scanId = Symbol();
+    const valid = () => this.scanning.get(device) === scanId && this.devices.get(id) === device && device.access === 'ready' &&
+      device.status === 'online' && !device.reconnecting && this.accounts.get(provider)?.authorized;
+    const remaining = new Set([...versions.values()].map(row => row.remoteId));
+    const scan = async () => {
+      const seen = new Set<string>(), cursors = new Set<string>();
+      let page = first;
+      while (valid()) {
+        if (typeof page.has_more !== 'boolean' || (page.total != null && page.total !== total)) return;
+        for (const item of page.items) {
+          if (!item.id || typeof item.id !== 'string' || seen.has(item.id)) return;
+          seen.add(item.id);
+          remaining.delete(item.id);
+        }
+        if (!page.has_more) {
+          if (page.next_page_token || (total != null && seen.size !== total)) return;
+          // An unexpected empty result can be a transient startup response.
+          if (!seen.size && !this.emptyListings.has(id)) { this.emptyListings.add(id); return; }
+          this.kimiChecks.set(id, { total, next: Date.now() + 10 * 60_000 });
+          const count = this.sessions.size;
+          this.prune(device, [], true, false, { remaining, versions });
+          if (page !== first && this.sessions.size !== count) this.emit();
+          return;
+        }
+        const token = page.next_page_token;
+        if (!token || !page.items.length || cursors.has(token) || cursors.size >= 200) return;
+        if (!remaining.size) {
+          this.kimiChecks.set(id, { total, next: Date.now() + 10 * 60_000 });
+          return;
+        }
+        cursors.add(token);
+        page = await this.adapters[provider]!.sessions(remoteId, token);
+      }
+    };
+    this.scanning.set(device, scanId);
+    void scan().catch(() => { /* Keep the index intact and retry on the next refresh. */ })
+      .finally(() => { if (this.scanning.get(device) === scanId) this.scanning.delete(device); });
+  }
+
+  // A row missing from a complete list has
   // been deleted or archived on the host. For providers whose list is sorted
   // newest-first (local and remote Codex `thread/list` with `sortKey: updated_at`), a row at
   // least as recent as the page's oldest item is gone as well. Running rows and
   // ones created locally in the last minute are kept until the host lists them.
-  private prune(device: HubDevice, items: Session[], complete: boolean, newestFirst: boolean) {
+  private prune(device: HubDevice, items: Session[], complete: boolean, newestFirst: boolean,
+      check?: { remaining: Set<string>; versions: Map<string, HubSession> }) {
     const listed = new Set(items.map(item => identity(device.provider, device.remoteId, item.id)));
     const oldest = items.reduce((min, item) => { const at = Date.parse(item.updated_at); return Number.isFinite(at) && at < min ? at : min; }, Infinity);
     const fresh = Date.now() - 60000;
     for (const [id, row] of this.sessions) {
       if (row.deviceId !== device.id || listed.has(id) || row.isRunning) continue;
+      if (check && (!check.remaining.has(row.remoteId) || check.versions.get(id) !== row || row.needsAttention && !row.cached)) continue;
       const at = Date.parse(row.updatedAt);
       if (Number.isFinite(at) && at > fresh && !row.cached) continue;
       if (complete || (newestFirst && items.length > 0 && Number.isFinite(at) && at >= oldest)) this.sessions.delete(id);
@@ -556,7 +615,7 @@ export class AgentHub {
   }
   forget(provider: ProviderID) {
     this.generations.set(provider, (this.generations.get(provider) || 0) + 1);
-    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
+    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.kimiChecks.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
     for (const s of this.sessions.values()) if (s.provider === provider) this.sessions.delete(s.id);
     this.authBlocked.delete(provider);
     if (this.enabled(provider)) this.accounts.set(provider, { id: provider, connected: false, authorized: false });

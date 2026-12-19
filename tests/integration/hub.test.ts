@@ -572,3 +572,73 @@ test('a retryable Kimi directory failure cannot invalidate a proven session or r
   hub.observeLiveMessage(row.id,frame);
   assert.equal(hub.online(row.deviceId),true);
 });
+
+function cachedKimi(ids: string[], sessions: HubAdapter['sessions'], provider: 'kimi' | 'kimi-local' = 'kimi') {
+  const hub = new AgentHub({[provider]:adapter({sessions})}, () => {});
+  const deviceId = JSON.stringify([provider,'same-device']);
+  hub.seed({
+    devices:[{provider,id:deviceId,remoteId:'same-device',name:'Mac',status:'online',access:'ready',loading:false}],
+    sessions:ids.map(remoteId=>({provider,id:JSON.stringify([provider,'same-device',remoteId]),remoteId,deviceId,
+      updatedAt:'2025-10-01T00:00:00Z',title:remoteId,preview:'',cwd:'',cached:true,isRunning:false,needsAttention:false})),
+  });
+  return hub;
+}
+
+const drained = () => new Promise<void>(resolve => setImmediate(resolve));
+test('Kimi reconciles 390 live IDs against 134 stale rows without consuming the user cursor or loading unseen rows', async () => {
+  const active = Array.from({length:390},(_,i)=>String(i));
+  const removed = Array.from({length:134},(_,i)=>'stale-'+i);
+  const calls:number[] = [];
+  const hub = cachedKimi([...active.slice(0,-1),...removed],async (_,cursor)=>{
+    const start = Number(cursor || 0);
+    calls.push(start);
+    const more = start+50 < active.length;
+    return {items:active.slice(start,start+50).map(id=>session(id,'2025-10-01T00:00:00Z')),
+      total:active.length,has_more:more,next_page_token:more ? String(start+50) : undefined};
+  });
+  await hub.restore(); await hub.refresh(); await drained();
+  assert.deepEqual(calls,[0,50,100,150,200,250,300,350]);
+  assert.deepEqual(new Set(hub.snapshot().sessions.map(r=>r.remoteId)),new Set(active.slice(0,-1)));
+  assert.equal(hub.cacheIndex(hub.snapshot()).sessions.length,389);
+  await hub.refresh(); await drained();
+  assert.equal(calls.length,9);
+  await hub.loadMore();
+  assert.equal(calls.at(-1),50);
+  active.splice(185,1);
+  await hub.refresh(); await drained();
+  assert.ok(!hub.snapshot().sessions.some(r=>r.remoteId==='185'));
+});
+
+test('Kimi never prunes incomplete, broken, duplicate, inconsistent or interrupted pages', async () => {
+  for (const reason of ['throw','cycle','missing','duplicate','total','offline','empty']) {
+    const item = session('first','2025-10-01T00:00:00Z');
+    const hub = cachedKimi(['keep'],async (_,cursor)=>{
+      if (reason === 'empty') return {items:[],has_more:false,total:0};
+      if (!cursor) return {items:[item],total:2,has_more:true,next_page_token:reason==='missing'?undefined:'next'};
+      if (reason==='throw') throw Error('timeout');
+      if (reason==='offline') hub.deviceLink(hub.snapshot().devices[0].id,false);
+      const cycle = reason==='cycle';
+      return {items:[{...item,id:reason==='duplicate'?'first':'second'}],total:reason==='total'?3:2,
+        has_more:cycle,next_page_token:cycle?'next':undefined};
+    });
+    await hub.restore(); await hub.refresh(); await drained();
+    assert.ok(hub.snapshot().sessions.some(r=>r.remoteId==='keep'),reason);
+  }
+});
+
+test('Kimi ACP background checks leave concurrent activity alone and do not delay first paint', async () => {
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const hub = cachedKimi(['gone','changed','running'],async (_,cursor)=>{
+    if (cursor) await gate;
+    return {items:[session(cursor?'tail':'first','2025-10-01T00:00:00Z')],has_more:!cursor,next_page_token:cursor?undefined:'next'};
+  },'kimi-local');
+  await hub.restore(); await hub.refresh();
+  const key=(name:string)=>hub.snapshot().sessions.find(r=>r.remoteId===name)!.id;
+  assert.ok(key('first'));
+  hub.setTitle(key('changed'),'renamed');
+  hub.activity(key('running'),true);
+  hub.upsert(hub.snapshot().devices[0],session('created','2025-10-01T00:00:00Z'));
+  release(); await drained();
+  assert.deepEqual(hub.snapshot().sessions.map(r=>r.remoteId).sort(),['changed','created','first','running']);
+});
