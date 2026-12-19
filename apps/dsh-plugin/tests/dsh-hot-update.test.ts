@@ -111,7 +111,7 @@ test('remote Git never invents an upstream, branch PR or empty checkout without 
   const unit = { loadAll: async () => ({}), close() {} };
   const adapter = new RemoteForge({
     storage: { backend: { get: () => ({ kv: { open: async () => unit } }) } },
-    sessions: { prepare: () => ({}) }, forgeSession: { changeRequests: () => [] }, effect() {},
+    sessions: { prepare: () => assert.fail('must not create a DSH session for a Git projection') }, effect() {},
   }, source);
   const controller = new AbortController();
   const follow = adapter.follow(id, controller.signal);
@@ -126,5 +126,13 @@ test('remote Git never invents an upstream, branch PR or empty checkout without 
   const result = await adapter.read(id, true);
   assert.equal(result.git.sha, 'abc');
   assert.deepEqual(result.urls, []);
+  source.call = async () => ({branch:'dev', remote:'',sha:'HEAD',diff:'--- a/a.md\n+++ b/a.md\n@@ -1 +1 @@\n-old\n+new\n'});
+  await adapter.read(id,true);
+  const scope={kind:'branch',base:null,commits:null};
+  const change=await adapter.call('localDiff',id,[scope]);
+  assert.equal(change.base,'HEAD');
+  assert.equal(change.files[0].additions,1);
+  await assert.rejects(adapter.call('localDiff',id,[{...scope,head:'other'}]));
+  await assert.rejects(adapter.call('localText',id,[scope,'unrelated.md']));
   await adapter.close();
 });

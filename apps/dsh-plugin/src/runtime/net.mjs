@@ -14,7 +14,7 @@ export function endpoint(input, websocket = false, relay = false) {
     if (
       host !== 'agent-connect-api.lixapi.cn' ||
       u.search ||
-      !(websocket ? path === '/v1/socket' : ['/v1/hosts', '/v1/hosts/auto'].includes(path))
+      !(websocket ? path === '/v1/socket' : ['/v1/hosts', '/v1/hosts/auto','/v1/pair'].includes(path))
     )
       throw Error('不支持的中转地址');
   } else if (websocket) {
@@ -51,10 +51,10 @@ export async function limited(response, limit) {
   return Buffer.concat(chunks, n);
 }
 
-export function multipart(file, url) {
+export function multipart(file, url, local) {
   const { boundary, name, mime, data } = file;
   if (
-    url.hostname !== 'code-rc.kimi.com' ||
+    (!local && url.hostname !== 'code-rc.kimi.com') ||
     !url.pathname.endsWith('/api/v1/files') ||
     !/^agentconnect-[a-zA-Z0-9-]+$/.test(boundary) ||
     typeof name !== 'string' ||
@@ -80,8 +80,15 @@ export function multipart(file, url) {
     Buffer.from('\r\n--' + boundary + '--\r\n'),
   ]);
 }
-export async function http(kind, p, signal) {
-  const url = endpoint(p.url, false, kind === 'relayHttp');
+function localEndpoint(input, ws = false) {
+  const u = new URL(input);
+  if (u.protocol !== (ws ? 'ws:' : 'http:') || u.hostname !== '127.0.0.1' || !u.port ||
+      u.username || u.password || u.hash || (ws ? u.pathname !== '/api/v1/ws' :
+      !u.pathname.startsWith('/api/v1/') && u.pathname !== '/openapi.json')) throw Error('无效的本机 Kimi 地址');
+  return u;
+}
+export async function http(kind, p, signal, local = false) {
+  const url = local ? localEndpoint(p.url) : endpoint(p.url, false, kind === 'relayHttp');
   const { method = 'GET', headers = p.headers, body, file } = p.options || {};
   const removeMcp = method === 'DELETE' && url.hostname === 'code-rc.kimi.com' &&
     /^\/devices\/[a-zA-Z0-9_-]+\/api\/v1\/mcp\/servers\/agent-connect$/.test(url.pathname) && !url.search && !file && !body;
@@ -94,7 +101,7 @@ export async function http(kind, p, signal) {
     signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
   };
   if (file) {
-    request.body = multipart(file, url);
+    request.body = multipart(file, url, local);
     request.headers.set('content-type', 'multipart/form-data; boundary=' + file.boundary);
   }
   const res = await fetch(url, request);
@@ -116,9 +123,9 @@ export async function http(kind, p, signal) {
   }
   return { status: res.status, text: data.toString(), retryAfter: res.headers.get('retry-after') || '' };
 }
-export function connectSocket(url, headers, relay, connections) {
+export function connectSocket(url, headers, relay, connections, local = false) {
   if (connections.size >= 24) throw Error('连接过多，请稍后重试');
-  const ws = new WebSocket(endpoint(url, true, relay), {
+  const ws = new WebSocket(local ? localEndpoint(url, true) : endpoint(url, true, relay), {
     headers,
     handshakeTimeout: 20000,
     followRedirects: false,

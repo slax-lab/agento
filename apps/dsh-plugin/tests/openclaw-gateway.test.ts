@@ -10,7 +10,7 @@ test('OpenClaw pairs and lists sessions, then sends once with the native session
   await once(server, 'listening');
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
-  const sent: any[] = [];
+  const sent: any[] = []; const patches: any[]=[];
   server.on('connection', ws => {
     ws.send(JSON.stringify({type:'event', event:'connect.challenge', payload:{nonce:'test', ts:Date.now()}}));
     ws.on('message', raw => {
@@ -20,7 +20,9 @@ test('OpenClaw pairs and lists sessions, then sends once with the native session
         assert.equal(params.auth.token,'fake');
       }
       if (method === 'chat.send') sent.push(params);
-      const payload = method === 'connect' ? {type:'hello-ok'} :
+      if(method==='sessions.patch')patches.push(params);
+      const payload = method === 'connect' ? {type:'hello-ok',features:{methods:['models.list','sessions.patch']}} :
+        method==='models.list'?{models:[{id:'test',provider:'cloud'}]}:
         method === 'sessions.list' ? {sessions:[{key:'agent:main:x',title:'Example'}]} : {status:'started'};
       ws.send(JSON.stringify({id,type:'res',ok:true,payload}));
     });
@@ -34,7 +36,12 @@ test('OpenClaw pairs and lists sessions, then sends once with the native session
   const device = (await agent.devices()).devices[0].device_id;
   const session = (await agent.sessions(device)).items[0];
   assert.equal(session.id,'agent:main:x');
-  await agent.send(device,session.id,'test','prompt-id');
+  const options=await agent.deviceOptions(device);
+  assert.deepEqual(options.actions,['rename']);
+  assert.equal(options.models[0].id,'cloud/test');
+  await agent.sessionAction(device,session.id,'rename','Label');
+  await agent.send(device,session.id,'test','prompt-id',{model:'cloud/test'});
+  assert.deepEqual(patches,[{key:session.id,label:'Label'},{key:session.id,model:'cloud/test'}]);
   assert.deepEqual(sent,[{sessionKey:session.id,message:'test',idempotencyKey:'prompt-id',deliver:false}]);
 });
 

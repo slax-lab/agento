@@ -86,7 +86,7 @@ test('local Kimi Code and OpenCode opt in and use the installed CLI with its exi
     prefs.localAgents[id] = { enabled: true };
     const launch = local.launch(id, []);
     assert.equal(launch.path, join(bin, name));
-    assert.deepEqual(launch.args, ['acp']);
+    assert.deepEqual(launch.args, id === 'kimi-local' ? ['web','--json','--port','0'] : ['acp']);
     const env: NodeJS.ProcessEnv = launch.env;
     assert.equal(env.HOME, process.env.HOME);
     assert.equal(env.KIMI_CODE_HOME, process.env.KIMI_CODE_HOME);
@@ -135,7 +135,7 @@ test('ACP asks by default and preserves explicit opt-ins independently of CLI en
       assert.ok(on.includes('approval_policy="never"') && on.includes('sandbox_mode="danger-full-access"'));
       assert.deepEqual(off,['app-server']);
     } else {
-      assert.deepEqual(on, id === 'hermes-local' ? [] : id === 'qwen-local' ? ['--acp'] : ['acp']);
+      assert.deepEqual(on, id === 'kimi-local' ? ['web','--json','--port','0'] : id === 'hermes-local' ? [] : id === 'qwen-local' ? ['--acp'] : ['acp']);
       assert.deepEqual(off,on);
     }
   }

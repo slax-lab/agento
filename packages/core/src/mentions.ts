@@ -11,6 +11,7 @@ export const agentNames: Record<string, string> = {
   'openclaw': 'OpenClaw',
   'cursor': 'Cursor',
   'hermes-web': 'Hermes',
+  relay: 'Agento',
   deepseek: 'DSH',
 };
 

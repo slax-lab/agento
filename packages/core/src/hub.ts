@@ -15,6 +15,7 @@ export const providers = [
   { id: 'openclaw', name: 'OpenClaw', available: true },
   { id: 'cursor', name: 'Cursor', available: true },
   { id: 'hermes-web', name: 'Hermes', available: true },
+  { id: 'relay', name: 'Agento', available: true },
   { id: 'deepseek', name: 'DeepSeek Harness', available: true },
 ] as const;
 export type ProviderID = typeof providers[number]['id'];
@@ -35,7 +36,7 @@ export type HubAdapter = {
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
-export type HubDevice = { id: string; hostName?: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
+export type HubDevice = { browseOnly?: boolean; id: string; hostName?: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
 type RemovedDevice = Pick<HubDevice, 'id' | 'name' | 'provider' | 'remoteId'>;
 function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
@@ -156,7 +157,7 @@ export class AgentHub {
   seed(value?: Partial<HubSnapshot>) {
     for (const device of Array.isArray(value?.devices) ? value.devices : []) {
       if (!device || typeof device.id !== 'string' || this.removed.has(device.id) || typeof device.remoteId !== 'string' ||
-          !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek' || cloudProviders.some(id => id === device.provider)) continue;
+          !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek' || device.provider === 'relay' || cloudProviders.some(id => id === device.provider)) continue;
       const { reconnecting: _, ...cached } = device;
       this.devices.set(device.id, { ...cached, offlineCache:false, status: 'unknown', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
     }
@@ -246,9 +247,10 @@ export class AgentHub {
                 d.status === 'online' && (this.loadingDevices.has(id) || this.scanning.has(prior))) {
               prior.name = d.alias || '我的 Mac';
               prior.hostName = hostName;
+              if (account.id === 'relay') prior.browseOnly = d.browseOnly;
               continue;
             }
-            this.devices.set(id, { ...prior, id, hostName, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
+            this.devices.set(id, { ...prior, id, hostName, ...(account.id === 'relay' && {browseOnly:d.browseOnly}), remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
               reconnecting: d.status === 'online' ? prior?.reconnecting : undefined,
               status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });
@@ -334,7 +336,7 @@ export class AgentHub {
         const renamed = current && before && before.title !== current.title;
         // A slow Kimi list must not turn a newer live start into an idle
         // transition (and manufacture an unread completion), or vice versa.
-        const live = device.provider === 'kimi' && current && (before?.isRunning !== current.isRunning ||
+        const live = device.provider.startsWith('kimi') && current && (before?.isRunning !== current.isRunning ||
           before?.needsAttention !== current.needsAttention || before?.pendingKind !== current.pendingKind);
         this.upsert(device, newer || renamed || live ? {
           ...session,
@@ -409,7 +411,7 @@ export class AgentHub {
     const id = value.id;
     const previous = this.sessions.get(id);
     // Partial updates (for example, a rename) are not a terminal event.
-    if (previous && device.provider === 'kimi' && session.activity == null) {
+    if (previous && device.provider.startsWith('kimi') && session.activity == null) {
       value.isRunning = previous.isRunning;
       if (session.pending_interaction == null) {
         value.needsAttention = previous.needsAttention;
@@ -431,7 +433,7 @@ export class AgentHub {
     // Kimi's unselected device socket sends session.updated, not turn items.
     // A new last_prompt identifies the send. The following idle event can
     // carry a newer updated_at with the same prompt and must not promote it.
-    const changedPrompt = device.provider === 'kimi' && previous && value.preview &&
+    const changedPrompt = device.provider.startsWith('kimi') && previous && value.preview &&
       value.preview !== previous.preview && (previous.preview || session.activity === 'turn') &&
       Date.parse(value.updatedAt) >= Date.parse(previous.updatedAt);
     const sent = Date.parse(session.user_message_at ?? (changedPrompt ? value.updatedAt : ''));

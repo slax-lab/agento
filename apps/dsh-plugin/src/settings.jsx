@@ -174,7 +174,7 @@ function Usage() {
 const connectionTabs = [
   { value: 'remote', label: '远程 Agent' },
   { value: 'local', label: '本机 Agent' },
-  { value: 'phone', label: '手机 App' },
+  { value: 'phone', label: '设备配对' },
   { value: 'access', label: '权限' },
 ];
 function LaunchSettings({ id, enabled, close, refresh }) {
@@ -201,12 +201,12 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   const args = data.args.map(v => /^[\w./:=+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'").join(' ');
   return (
     <form className="ac-launch" aria-label={names[id] + ' 启动设置'} onSubmit={save}>
-      <Line title={acp ? '自动批准单次工具请求' : '完全访问'}
+      {id !== 'kimi-local' && <Line title={acp ? '自动批准单次工具请求' : '完全访问'}
         detail={acp ? '仅限 Agent 提供的单次批准。会话中手动选择的审批模式优先。' : fullAccess
           ? '允许读写文件、执行命令和访问网络，自动批准工具请求。'
           : '遵循本机命令行工具的权限设置，需要批准时询问。'}>
         <Switch label={names[id] + (acp ? ' 自动批准单次工具请求' : ' 完全访问')} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
-      </Line>
+      </Line>}
       <label>
         可执行文件
         <Input name="path" defaultValue={data.path} placeholder={data.detectedPath || '自动查找，或填写绝对路径'}
@@ -470,7 +470,7 @@ function RemoteAgents({ connections: c }) {
 }
 
 const localCommands = {
-  'codex-local': 'codex', 'kimi-local': 'kimi acp', claude: 'claude',
+  'codex-local': 'codex', 'kimi-local': 'kimi web', claude: 'claude',
   opencode: 'opencode acp', 'qwen-local': 'qwen --acp', 'hermes-local': 'hermes-acp',
 };
 

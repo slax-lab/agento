@@ -13,7 +13,7 @@ export function draftCatalogs(rpc) {
     const fetch = (modelsOnly) => rpc('tools', { action: 'options', deviceId, ...(modelsOnly && { modelsOnly }) }, life.signal);
     const full = fetch(false);
     // An OpenAPI or config timeout must not hold the model menu hostage.
-    const requests = device.provider === 'kimi' ? [fetch(true), full] : [full];
+    const requests = device.provider?.startsWith('kimi') ? [fetch(true), full] : [full];
     entry.ready = Promise.any(requests.map(async result => {
       const options = await result;
       if (!options?.models?.length && !(options && acpAgentIDs.includes(device.provider))) throw Error(options?.note || '暂时没有可选模型');

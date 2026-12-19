@@ -15,7 +15,7 @@ async function goalAction(source, id, name, args) {
   }
   const mirror = thread.mirror;
   const current = mirror.values.goal;
-  const kimi = source.rows.get(id)?.row.provider === 'kimi';
+  const kimi = source.rows.get(id)?.row.provider?.startsWith('kimi');
   const view = (v) =>
     v
       ? {
@@ -60,22 +60,34 @@ async function goalAction(source, id, name, args) {
   return create ? { ref: { id: next.id, revision: next.revision } } : next;
 }
 
+export function goalText(text) {
+  const match = /^\s*\/(?:ac-)?goal(?:\s+|$)([\s\S]*)$/i.exec(text);
+  if (!match) return;
+  const objective = match[1].trim();
+  if (!objective || objective.length > 12000) throw Error('请在 /goal 后填写目标，最多 12000 字');
+  return objective;
+}
+
 export async function commandAction(source, id, name, line, attachments) {
   const entry = source.rows.get(id);
   if (!entry?.summary.agentAvailable) return name === 'list' ? [] : undefined;
   const f = await source.call('studio', { action: 'capabilities', key: entry.row.id });
   const available = [
+    ...(f.goal ? [{ name:'goal', description:'设置持续目标并立即发送' }] : []),
     ...(f.plan ? [{ name: 'plan', description: '切换远程计划模式' }] : []),
     ...(f.compact ? [{ name: 'compact', description: '压缩远程上下文' }] : []),
     ...(f.swarm ? [{ name: 'swarm', description: '切换 Kimi 集群模式' }] : []),
   ];
   if (name === 'list') return available;
-  const [, action, arg] = /^\/(\w+)(?:\s+(.*))?$/.exec(line.trim()) || [];
+  const [, action, arg] = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(line.trim()) || [];
   if (!available.some((c) => c.name === action)) return undefined;
   const commandId = randomUUID();
   try {
     if (attachments?.length) throw Error('此命令不接受附件');
-    if (action === 'compact')
+    if (action === 'goal') {
+      goalText(line);
+      await source.write('prompt', {sessionId:id, requestId:commandId, content:[{type:'text',text:line}]});
+    } else if (action === 'compact')
       await source.call('studio', { action: 'compact', key: entry.row.id, text: arg });
     else {
       if (arg && !['on', 'off'].includes(arg)) throw Error('请使用 on 或 off');

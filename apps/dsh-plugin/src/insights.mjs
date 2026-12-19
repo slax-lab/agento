@@ -90,7 +90,7 @@ function analyzeTurn(turn, format) {
 
 export function summarizeContext(conversation, provider, samples = new Map()) {
   const turns = conversation.turns || [];
-  const format = provider.startsWith('codex') ? 'codex' : provider === 'kimi' ? 'kimi' : 'claude';
+  const format = provider.startsWith('codex') ? 'codex' : provider?.startsWith('kimi') ? 'kimi' : 'claude';
   const parts = counts(),
     recent = [],
     events = [];
@@ -248,7 +248,7 @@ export async function readInsights(source, input) {
       const cursor = input.cursor;
       if (
         cursor != null &&
-        !(row.provider === 'kimi'
+        !(row.provider?.startsWith('kimi')
           ? Number.isSafeInteger(cursor)
           : typeof cursor === 'string' && cursor.length <= 4096)
       )

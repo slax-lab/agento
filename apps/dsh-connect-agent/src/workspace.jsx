@@ -15,7 +15,7 @@ import {
   ArrowUpToLine,
 } from 'lucide-react';
 
-const group = (d) => (d.provider === 'codex-local' ? 'codex' : d.provider);
+const group = (d) => (d.sourceProvider || d.provider)?.replace(/-local$/, '');
 const online = (d) => d.online && !d.reconnecting && !d.pairingRequired;
 const status = (d) =>
   d.pairingRequired ? '需配对' : d.verifying ? '验证中' : d.reconnecting ? '重连中' : !d.online ? '离线' : '';
@@ -72,7 +72,7 @@ export function AgentDevice({ devices, value, change, native = false, missing })
             )}
             {list.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.device || d.label.split(' · ').at(-1)}
+                {d.provider === 'relay' && '转发 · '}{d.device || d.label.split(' · ').at(-1)}
                 {status(d) && ' · ' + status(d)}
               </option>
             ))}
@@ -172,7 +172,7 @@ function Picker({ device, ctx, rpc, multi, paths, fixed, close, commit }) {
   const [chosen, set] = useState(paths),
     [filter, search] = useState(''),
     [hidden, reveal] = useState(false);
-  const remote = !device.local && ['codex', 'kimi'].includes(device.provider);
+  const remote = !device.local && ['codex', 'kimi', 'relay'].includes(device.provider);
   const [location, go] = useState(() => (!device.projects.length && remote ? {} : null));
   const [data, update] = useState(null),
     [error, fail] = useState('');

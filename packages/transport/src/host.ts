@@ -2,12 +2,20 @@ import { SealedChannel, secureVersion, validSecret } from './sealed';
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
 // `server` is kept in saved credentials so an identity registered elsewhere is not reused.
-type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
-export type RelayHostState = { server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
+type Grant = {deviceId:string; write:boolean};
+type HostCredentials = { grants?:Record<string,Grant>; server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
+export type RelayHostState = { desktop?: Grant; server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
   private transport?: RelayTransport;
   private ticketKey?: string;
+  private grant?: Grant;
+  private pairing?: {grant?:Grant};
+  get hostId() { return this.credentials?.hostId; }
+  scope(peer:string) {
+    const device=this.sessions.get(peer)?.device;
+    return device ? this.credentials?.grants?.[device] : undefined;
+  }
   private sessions = new Map<string, { device: string; channel: SealedChannel; ready: boolean }>();
   private saving: Promise<void> = Promise.resolve();
   private peers = new Set<string>();
@@ -64,6 +72,7 @@ export class RelayHost {
   }
   private disconnect() { this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
   private clearPeers() {
+    this.pairing = this.grant = undefined;
     this.ticketKey = undefined;
     for (const peer of this.peers) this.drop(peer);
   }
@@ -115,14 +124,19 @@ export class RelayHost {
   }
   private receive(m: RelayMessage) {
     if (m.type === 'ticket' && validSecret(m.ticket)) {
+      if (!this.pairing) return;
+      this.grant = this.pairing.grant;
+      this.pairing = undefined;
       this.ticketKey = this.io.random();
-      this.publish({ qr: pairingLink(m.ticket, this.ticketKey), expiresAt: m.expiresAt });
+      this.publish({ desktop:this.grant, qr: (this.grant ? 'agento-desktop:' : '') + pairingLink(m.ticket, this.ticketKey), expiresAt: m.expiresAt });
     }
     if (m.type === 'paired') {
       const key = this.ticketKey;
       this.ticketKey = undefined;
       if (key && validSecret(m.deviceId) && this.credentials && this.state.expiresAt >= Date.now()) {
-        const next = { ...this.credentials, deviceKeys: { ...this.credentials.deviceKeys, [m.deviceId]: key } };
+        const next = { ...this.credentials,
+          ...(this.grant && {grants:{...this.credentials.grants,[m.deviceId]:this.grant}}),
+          deviceKeys: { ...this.credentials.deviceKeys, [m.deviceId]: key } };
         this.credentials = next;
         void this.save(next).catch(() => this.publish({ status: '无法保存手机配对，请重新扫码' }));
       }
@@ -133,6 +147,7 @@ export class RelayHost {
         ...d, needsPairing: !validSecret(this.credentials?.deviceKeys?.[d.id]),
       })) });
     }
+    if (m.type === 'error') this.pairing = undefined;
     if (m.type === 'error') this.publish({ status: m.error || '中转操作失败' });
     if (m.type === 'peer.join' && m.peer) this.peers.add(m.peer);
     if (m.type === 'peer.leave' && m.peer) this.drop(m.peer);
@@ -170,15 +185,23 @@ export class RelayHost {
   event(event: string, data: any, peer?: string) {
     if (!this.state.connected) return;
     for (const id of peer ? [peer] : this.sessions.keys()) {
+      if (!peer && this.scope(id)) continue;
       try { this.send(id, { type: 'event', event, data }); } catch { this.drop(id); }
     }
   }
-  pair() { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.publish({ qr: '', expiresAt: 0 }); this.transport!.send({ type: 'pair' }); }
+  pair(grant?:Grant) {
+    if (!this.state.connected) throw new Error('请先连接中转服务器');
+    if (this.pairing) throw Error('正在生成配对码');
+    this.pairing = {grant};
+    this.publish({ qr:'',expiresAt:0 });
+    this.transport!.send({type:'pair'});
+  }
   revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId });
     for (const [peer, session] of this.sessions) if (session.device === deviceId) this.drop(peer);
     const deviceKeys = { ...this.credentials!.deviceKeys }; delete deviceKeys[deviceId];
     const push = { ...this.credentials!.push }; delete push[deviceId];
-    this.credentials = { ...this.credentials!, deviceKeys, push };
+    const grants = {...this.credentials!.grants}; delete grants[deviceId];
+    this.credentials = { ...this.credentials!, deviceKeys, push, grants };
     return this.save(this.credentials);
   }
   async disable() {

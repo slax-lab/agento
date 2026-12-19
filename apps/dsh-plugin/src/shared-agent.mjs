@@ -43,7 +43,7 @@ export function sharedAgent(source) {
     if (refresh) await source.call('resumeConnections');
     // Startup returns the cached index before pairing checks have finished.
     // Expose names for discovery, never project paths from unverified hosts.
-    const rows = draftTargets(source).devices.filter((d) => isCodex(d.provider) || d.provider === 'kimi');
+    const rows = draftTargets(source).devices.filter((d) => isCodex(d.sourceProvider || d.provider) || (d.sourceProvider || d.provider)?.startsWith('kimi'));
     for (const d of source.index.devices) {
       if (d.provider !== 'codex' || d.access === 'ready') continue;
       rows.push({
@@ -81,7 +81,7 @@ export function sharedAgent(source) {
         throw Error('设备不支持多项目独立检出');
       validateDirs(config.cwd, config.additionalDirs);
     }
-    const permission = isCodex(device.provider) ? (execute ? 'workspace-write' : 'read-only') : 'manual';
+    const permission = isCodex(device.sourceProvider || device.provider) ? (execute ? 'workspace-write' : 'read-only') : 'manual';
     if ((execute || !config.sessionOnly) && !caps.worktree)
       throw Error('该设备仅支持独立会话，请关闭独立目录和执行权限');
     if (!caps.permissions.some((p) => p.id === permission) || !caps.models.some((m) => m.id === config.model))
@@ -156,7 +156,7 @@ export function sharedAgent(source) {
         .some((p) => !p || p === '.' || p === '..')
     )
       throw Error('未确认独立 worktree，请开启新对话');
-    if (!resume && !row && (sessionOnly || isCodex(device.provider)))
+    if (!resume && !row && (sessionOnly || isCodex(device.sourceProvider || device.provider)))
       row = await source.call('create', { deviceId, cwd, model, permission, ...extras });
     check();
     if (!same(row, device, cwd) || !row.id || row.isRunning || row.needsAttention)
@@ -240,7 +240,7 @@ export function sharedAgent(source) {
             t.items.some(
               (i) => i.type === 'user_message' && (i.text?.startsWith(marker) || i.prompt_ids?.includes(key)),
             ) ||
-            (isCodex(device.provider) && result?.origin && t.turn_id === result.origin),
+            (isCodex(device.sourceProvider || device.provider) && result?.origin && t.turn_id === result.origin),
         );
         if (partial && !pending && turn?.status === 'running' && !turn.error) {
           const item = turn.items.at(-1);

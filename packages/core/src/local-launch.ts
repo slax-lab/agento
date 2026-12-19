@@ -1,12 +1,12 @@
 /** Launch customisation for the local stream-protocol Agents. */
-export const acpAgentIDs = ['kimi-local', 'opencode', 'hermes-local', 'qwen-local'] as const;
-export type LocalAgentID = 'codex-local' | 'claude' | typeof acpAgentIDs[number];
+export const acpAgentIDs = ['opencode', 'hermes-local', 'qwen-local'] as const;
+export type LocalAgentID = 'codex-local' | 'kimi-local' | 'claude' | typeof acpAgentIDs[number];
 export const localAgentIDs: LocalAgentID[] = ['codex-local', 'kimi-local', 'claude', 'opencode', 'qwen-local', 'hermes-local'];
 export const isACP = (id: string) => acpAgentIDs.some(agent => agent === id);
 
 // The app drives these flags itself; replacing them would break the connection.
 const reserved: Record<LocalAgentID, string[]> = {
-  'kimi-local': ['acp', '--login', '--auto', '--yolo', '-y', '--prompt', '-p', '--session', '-S'],
+  'kimi-local': ['web', '--host', '--port', '--rc', '--remote-control', '--allow-remote-shutdown', '--dangerous-bypass-auth', '--allowed-host', '--json', 'acp', '--login', '--auto', '--yolo', '-y', '--prompt', '-p', '--session', '-S'],
   'qwen-local': ['--acp', '--experimental-acp', '--yolo', '-y', '--approval-mode', '--prompt', '-p', '--resume', '--continue'],
   'hermes-local': ['--yolo', '--resume', '--continue'],
   opencode: ['acp', '--port', '--hostname', '--mdns', '--cwd'],
@@ -60,5 +60,5 @@ export function localAgentSettings(agent: LocalAgentID, input: any, previous: Pa
   const blocked = reservedLaunchArg(agent, extraArgs);
   if (blocked) throw new Error(`${blocked} 由 App 控制，不能写在附加参数里`);
   const environment = typeof input.environment === 'string' ? parseEnvironment(input.environment) : input.environment && typeof input.environment === 'object' ? parseEnvironment(Object.entries(input.environment).map(([k, v]) => `${k}=${v}`).join('\n')) : previous.environment || {};
-  return { enabled: input.enabled ?? previous.enabled ?? true, path: typeof input.path === 'string' ? input.path.trim() : previous.path || '', fullAccess: input.fullAccess ?? previous.fullAccess ?? !isACP(agent), extraArgs, environment };
+  return { enabled: input.enabled ?? previous.enabled ?? true, path: typeof input.path === 'string' ? input.path.trim() : previous.path || '', fullAccess: input.fullAccess ?? previous.fullAccess ?? (agent !== 'kimi-local' && !isACP(agent)), extraArgs, environment };
 }

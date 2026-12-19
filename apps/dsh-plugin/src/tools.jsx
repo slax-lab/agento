@@ -1009,7 +1009,7 @@ export function registerStudio(ctx, rewindState, lead, state) {
       ['permissions', '权限与模式', 'permission'],
       ['plan', '计划模式', 'plan'],
       ['swarm', 'Agent 集群', 'swarm'],
-      ['goal', '持续目标', 'goal'],
+
       ['review', '代码审查', 'review'],
       ['mcp', 'MCP 服务', 'mcpStatus'],
       ['native', '远端会话工具', 'native'],
@@ -1071,9 +1071,33 @@ export function registerStudio(ctx, rewindState, lead, state) {
     });
   }
 }
+function DesktopPair({data,act,valid}) {
+  const [target,pick]=useState('');
+  const [write,allow]=useState(false);
+  const [link,input]=useState('');
+  const [copied,setCopied]=useState('');
+  return <section className="ac-card ac-stack">
+    <h3>电脑转发</h3>
+    <p className="ac-muted">仅共享选中的本机 Agent 和它的会话。配对码仅交给自己的另一台电脑。</p>
+    <select aria-label="共享本机 Agent" value={target} onChange={e=>{pick(e.target.value);allow(false);}}>
+      <option value="">选择本机 Agent</option>
+      {data.local?.map(d=><option value={d.id} key={d.id}>{d.name}</option>)}
+    </select>
+    <label><input type="checkbox" checked={write} onChange={e=>allow(e.target.checked)}/> 允许执行、读写文件和管理会话（含 toagent 派单）</label>
+    <Button disabled={!target||!data.connected} onClick={()=>act('desktopPair',target,{write})}>生成电脑配对码</Button>
+    {valid && data.link && data.desktop?.deviceId===target && data.desktop.write===write && <Button onClick={async()=>{await navigator.clipboard.writeText(data.link);setCopied(data.link);}}>{copied===data.link?'已复制':'复制一次性配对码'}</Button>}
+    <h3>接入另一台电脑</h3>
+    <input type="password" autoComplete="off" placeholder="粘贴电脑配对码" aria-label="电脑配对码" value={link} onChange={e=>input(e.target.value)}/>
+    <Button disabled={!link.trim()} onClick={async()=>{if(await act('desktopAdd',undefined,{link})) input('');}}>连接电脑</Button>
+    {data.desktops?.map(d=><div className="ac-capt" key={d.id}>
+      <span>{d.label} · {d.error || (d.online?(d.write?'可执行':'仅浏览'):'未连接')}</span>
+      <Button size="sm" variant="ghost" onClick={()=>act('desktopRemove',d.id)}>移除</Button>
+    </div>)}
+  </section>;
+}
 function Phone({ run }) {
   const q = useTool(undefined, 'phoneState', {}, (d) =>
-    d.enabled ? (d.connected && (d.image || d.devices?.length) ? 3500 : 1100) : 0,
+    d.desktops?.length ? 3500 : d.enabled ? (d.connected && (d.image || d.devices?.length) ? 3500 : 1100) : 0,
   );
   const d = q.data,
     started = useRef(false),
@@ -1089,10 +1113,10 @@ function Phone({ run }) {
   }, [expiry]);
   const qr = d?.image && expiry && expiry !== expired;
   const { load } = q;
-  const act = useCallback(async (op, deviceId) => {
+  const act = useCallback(async (op, deviceId, extra) => {
     if (op === 'enable') requested.current = false;
     if (op === 'pair') requested.current = true;
-    if (await run('phone', { op, deviceId })) await load({}, true);
+    if (await run('phone', { op, deviceId, ...extra })) {await load({}, true);return true;}
   }, [run, load]);
   // Opening this tab is the setup gesture. Respect an explicit pause and
   // never rotate an existing QR. Pre-ac2 devices have no pairing secret.
@@ -1106,7 +1130,7 @@ function Phone({ run }) {
       d.connected &&
       Array.isArray(d.devices) &&
       d.devices.every(v => v.needsPairing) &&
-      !d.image &&
+      !d.image && !d.link &&
       !requested.current
     ) {
       requested.current = true;
@@ -1118,6 +1142,7 @@ function Phone({ run }) {
     <div className="ac-stack ac-phone">
       <Status {...q} />
       {!d.enabled && !d.paused && d.status && <span role="alert">{d.status}</span>}
+      <DesktopPair data={d} act={act} valid={expiry && expiry!==expired}/>
       <section className="ac-card ac-pair">
         {qr && (
           <div className="ac-qr">

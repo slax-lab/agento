@@ -3,7 +3,7 @@ import { sharedAgent } from './shared-agent.mjs';
 import { enabled, predictionKey } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
-import { installSessionEndpoints } from './session-endpoints.mjs';
+import { goalText, installSessionEndpoints } from './session-endpoints.mjs';
 import { SessionAccess } from './session-access.mjs';
 import { SessionMirror } from './session-mirror.mjs';
 import { AgentReading } from './read-state.mjs';
@@ -261,7 +261,7 @@ export class SessionSource {
     this.images = new AssistantImages(this);
     this.media = new MediaHistory(ctx, this.attachments, (id, turn, item, fileId) => {
       const row = this.rows.get(id)?.row;
-      if (row?.provider === 'kimi') return this.call('kimiAttachment', {key:row.id, turn, item, fileId});
+      if (row?.provider?.startsWith('kimi')) return this.call('kimiAttachment', {key:row.id, turn, item, fileId});
     });
     this.factory = factory;
     this.git = new GitReviews(this);
@@ -697,7 +697,8 @@ export class SessionSource {
   delivering = new Map();
   async rewind(id, input) {
     const thread = this.threads.get(id);
-    if (!thread?.live || !thread.rollback || this.recovering) throw Error('当前会话未连接或不支持撤回');
+    if (!thread?.live || this.recovering) throw Error('当前会话尚未连接，请重连后重试');
+    if (!thread.rollback) throw Error('当前 Agent 或会话不支持撤回，原消息已保留');
     if (thread?.mirror?.ready) await thread.mirror.refresh();
     if (thread?.mirror?.rows.length || thread?.mirror?.busy || this.rewinding.has(id) || this.forks.has(id) || this.delivering.has(id) || this.queues.get(id)?.items.length ||
         this.remoteRunning(id) || thread.history.conversation.interactions.length)
@@ -745,7 +746,7 @@ export class SessionSource {
       const original = history?.turns().find(t => t.turn_id === turn);
       if (!turn || !original || original.status === 'running' || !history.closed.has(turn))
         throw Error('请从已完成的轮次分叉');
-      if (row.provider === 'kimi') {
+      if (row.provider?.startsWith('kimi')) {
         // Kimi indexes daemon turns by turn_number. DSH seq and the UI
         // ordinal both change with pagination and are not valid indices.
         const index = original.turn_number;
@@ -942,7 +943,14 @@ export class SessionSource {
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
     if (request.mode === 'steer' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
     if (this.access?.failed) throw Error('无法读取已保存的会话权限，消息尚未发送，请重新加载插件');
-    const controls = this.controls.get(id);
+    let controls = this.controls.get(id);
+    const first = request.content.find(p => p.type === 'text');
+    const goal = first && goalText(first.text);
+    if (goal) {
+      if (this.remoteRunning(id) || request.mode === 'steer') throw Error('请等待当前任务结束再发送目标');
+      controls = { ...controls, goal };
+      request = { ...request, content: request.content.map(p => p === first ? { ...p, text:goal } : p) };
+    }
     if (request.mode === 'steer') this.checkSteerPermission(id, controls);
     request = { ...request, submittedAt: Date.now(), permissionProject: row.cwd,
       ...(request.mode !== 'steer' && { agentOptions: controls }) };
@@ -1000,7 +1008,7 @@ export class SessionSource {
       const { attachments, blocks } = resolved;
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
       const steer = request.mode === 'steer';
-      if (steer && attachments.length && !['codex','codex-local','kimi'].includes(row.provider)) throw Error('追加指令仅支持文本');
+      if (steer && attachments.length && !['codex','codex-local','kimi','kimi-local'].includes(row.provider)) throw Error('追加指令仅支持文本');
       const mediaId = await this.media.remember(id, blocks);
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
@@ -1069,8 +1077,11 @@ export function apply(ctx) {
   installWorkspace(ctx, source);
   installSessionEndpoints(ctx,source);
   installRecovery(ctx,source);
-  ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {
-    forgeEndpoint(forgeCtx, new RemoteForge(forgeCtx, source));
+  ctx.inject(['forgePanel', 'forge', 'forgeSession'], (forgeCtx) => {
+    const forge = new RemoteForge(forgeCtx, source);
+    source.forge = forge;
+    forgeCtx.effect(() => () => { if (source.forge === forge) delete source.forge; });
+    forgeEndpoint(forgeCtx, forge);
   });
   source.preferences = new SidebarPreferences(ctx.storage);
   source.preferences.ready.catch((e) => ctx.logger.warn(e.message));

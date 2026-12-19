@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom';
 import * as UI from '@deepseek-ai/dsh-client-ui-primitives';
 import { isACP } from '@agento/core/local-launch';
+import { goalModes } from './draft-client.mjs';
 import { rpc } from './requests.jsx';
 
 function glyph(id, trigger = false) {
@@ -87,15 +88,36 @@ function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, dis
   </>;
 }
 
-export function AgentAccess({ draft, chat }) {
+function GoalToggle({target, deviceId, disabled, ctx, binding}) {
+  const [on, set] = useState(() => goalModes.get(target)?.deviceId === deviceId);
+  useEffect(() => () => { goalModes.delete(target); }, [target]);
+  return <button type="button" className="ac-seat ac-goal-toggle" disabled={disabled} aria-pressed={on}
+    title={on ? '退出持续目标模式' : '将输入内容作为持续目标发送，也可输入 /goal 目标'}
+    onClick={() => {
+      if (on) goalModes.delete(target);
+      else goalModes.set(target, {deviceId, clear: () => set(false)});
+      set(!on);
+      const session = binding || ctx.sessions.binding?.(target.id);
+      if (session) ctx.conversation.input.for(session.ctx).focus();
+    }}>
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <circle cx="8" cy="8" r="6.5"/><circle cx="8" cy="8" r="3.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/>
+    </svg>{on ? '持续目标' : '目标'}
+  </button>;
+}
+export function AgentAccess({ draft, chat, ctx, binding }) {
   const state = draft || chat.access;
   const value = useSyncExternalStore(state.subscribe, draft ? draft.get : state.getSnapshot);
-  if (!draft) return value && <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} />;
+  const provider = draft?.device?.provider || value?.provider;
+  const toggle = value?.deviceId && /^(codex|kimi)(-local)?$/.test(provider) &&
+    <GoalToggle key={value.deviceId} target={draft || binding} deviceId={value.deviceId}
+      disabled={value.sending || value.disabled} ctx={ctx} binding={binding} />;
+  if (!draft) return value && <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} /></>;
   if (!value.deviceId) return null;
   const { choices } = draft.catalog || {};
-  return <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}
+  return <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}
     deviceId={value.deviceId} cwd={value.cwd} provider={draft.device?.provider}
     permissions={choices?.permissions} permission={value.permission ?? choices?.defaults?.permission}
     disabled={value.sending} needsProject={isACP(draft.device?.provider) && !value.cwd?.trim().startsWith('/')}
-    select={permission => draft.select({ ...draft.get(), permission })} />;
+    select={permission => draft.select({ ...draft.get(), permission })} /></>;
 }

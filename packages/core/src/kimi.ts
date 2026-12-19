@@ -12,7 +12,7 @@ import { type AgentCapabilities, type SendOptions, type DeviceOptions, type Sess
 type FileUpload = { name: string; data: string; boundary: string; mime: string };
 type KimiServer = { name: string; url: string; headers: { Authorization: string }; transport: 'http' };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
-export type Device = { device_id: string; alias: string; host_name?: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
+export type Device = { browseOnly?: boolean; device_id: string; alias: string; host_name?: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
@@ -24,6 +24,7 @@ export type Progress = { entries: PlanStep[]; explanation?: string; at?: number 
 export type Conversation = { planMode?: boolean; swarm?: boolean; tower?: boolean; profileRevision?: number; planTurn?: string; plans?: Record<string,Progress>; childPlans?: Record<string, Progress>; queueRevision?: number; model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; endedTasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
+  local?(): Promise<{origin:string; token:string}>;
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
   request(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; file?: FileUpload }): Promise<{ status: number; text: string; retryAfter?: string }>;
   socket(url: string, token: string): Socket;
@@ -383,6 +384,7 @@ export class KimiClient {
     await this.io.save(this.tokens);
   }
   private async token(force = false): Promise<string> {
+    if (this.io.local) return (await this.io.local()).token;
     if (!this.tokens) throw new ApiError(401, 0, '请先登录 Kimi');
     if (force || Date.now() > this.tokens.expiresAt - 60000) {
       if (!this.refreshing) this.refreshing = (async () => {
@@ -402,9 +404,10 @@ export class KimiClient {
     return this.tokens.accessToken;
   }
   async request<T = any>(path: string, body?: unknown, file?: FileUpload, method?: 'DELETE'): Promise<T> {
-    const run = (token: string) => this.io.request(REMOTE + path, { ...(file && { file }), method: method || (body === undefined && !file ? 'GET' : 'POST'), headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    let res = await run(await this.token());
-    if (res.status === 401) res = await run(await this.token(true));
+    const local = await this.io.local?.();
+    const run = (token: string) => this.io.request((local?.origin || REMOTE) + path, { ...(file && { file }), method: method || (body === undefined && !file ? 'GET' : 'POST'), headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    let res = await run(local?.token ?? await this.token());
+    if (!local && res.status === 401) res = await run(await this.token(true));
     if (res.status === 429) throw new RateLimitError('Kimi 请求过于频繁，请稍后再试', retryAfterMs(res.retryAfter));
     if (res.status === 204) return undefined as T;
     let data: any;
@@ -415,7 +418,7 @@ export class KimiClient {
     }
     return 'code' in data ? data.data : data;
   }
-  private path(device: string, tail: string) { return `/devices/${encodeURIComponent(device)}${tail}`; }
+  private path(device: string, tail: string) { return this.io?.local ? tail : `/devices/${encodeURIComponent(device)}${tail}`; }
   devices() { return this.request<{ devices: Device[] }>('/v1/remote/devices'); }
   private schemas = new Map<string, Promise<any>>();
   private schema(device: string) {
@@ -740,7 +743,8 @@ export class KimiClient {
   }
   private async download(url: string) {
     if (!this.io.binary) throw new Error('当前平台尚未启用文件预览');
-    const run = async (refresh = false) => this.io.binary!(url, { Authorization: `Bearer ${await this.token(refresh)}` });
+    const local = await this.io.local?.();
+    const run = async (refresh = false) => this.io.binary!(local ? local.origin + url.slice(REMOTE.length) : url, { Authorization: `Bearer ${local?.token ?? await this.token(refresh)}` });
     let response = await run(); if (response.status === 401) response = await run(true);
     if (response.status !== 200) throw new Error(`Kimi 工件读取失败（HTTP ${response.status}）${response.errorMessage ? '：' + response.errorMessage : ''}`);
     return checkedArtifact(response);
@@ -996,9 +1000,10 @@ export class KimiClient {
       try {
         const refresh = unopened >= 2 && Date.now() - this.handshakeRefreshAt > 300000;
         if (refresh) this.handshakeRefreshAt = Date.now();
-        const token = await this.token(refresh); if (stopped) return;
+        const local = await this.io.local?.();
+        const token = local?.token ?? await this.token(refresh); if (stopped) return;
         if (refresh) unopened = 0;
-        const ws = socket = this.io.socket(REMOTE.replace('https:', 'wss:') + this.path(device, '/api/v1/ws'), token);
+        const ws = socket = this.io.socket((local?.origin || REMOTE).replace(/^http/, 'ws') + this.path(device, '/api/v1/ws'), token);
         let lastFrame = Date.now(), lastSent = Date.now(), opened = false, closed = false, healthy = false; const born = Date.now();
         // Device pings can continue even when the initial session snapshot
         // never arrives. Give that subscription its own deadline.

@@ -6,6 +6,11 @@ import { sessionId } from './history.mjs';
 import { visiblePrompt } from '@agento/core/hub';
 
 const status = {
+  running: 'active',
+  waiting: 'pending',
+  attention: 'blocked',
+  inactive: 'paused',
+  canceled: 'retired',
   inProgress: 'active',
   in_progress: 'active',
   completed: 'done',
@@ -49,9 +54,49 @@ function tree(id, name, progress) {
     lastTaskUpdate: at,
   };
 }
+const defaultInterval = 900000;
+function cadence(source) {
+  // The timeline extension owns its settings. Older DSH versions may
+  // not expose a profile loader to third party plugins.
+  const loader = source.ctx?.get?.('loader');
+  const entry = [...(loader?.entries?.() || [])].find(e=>e.options?.name==='@deepseek-ai/dsh-timeline');
+  const config = entry?.options.config;
+  if (entry?.disabled || config?.reportsEnabled === false) return 0;
+  const ms = config?.intervalMs;
+  return Number.isInteger(ms) && ms>=60000 && ms<=86400000 ? ms : defaultInterval;
+}
+const millis = v => typeof v === 'number' ? (v < 1e12 ? v*1000 : v) : Date.parse(v);
+// Replay using provider timestamps. Do not include reasoning, user prompts,
+// tool arguments or inferred progress. Empty windows don't generate reports.
+function reports(turns, now, interval) {
+  if (!interval) return [];
+  const buckets = new Map();
+  for (const turn of turns) {
+    for (const item of turn.items ?? []) {
+      if (item.type !== 'tool_call' && item.type !== 'assistant_message') continue;
+      const at = millis(item.ended_at ?? item.created_at ?? turn.ended_at ?? turn.started_at);
+      if (!(at > 0 && at <= now)) continue;
+      const start = Math.floor(at / interval) * interval;
+      if ((turn.status === 'running' || item.status === 'running') && now < start + interval) continue;
+      const bucket = buckets.get(start) || {progress:[],toolCount:0,end:at};
+      buckets.set(start, bucket);
+      bucket.end = Math.max(bucket.end,at);
+      if (item.type === 'tool_call') bucket.toolCount++;
+      else if (typeof item.text === 'string' && item.text.trim() && !item.questions?.length) {
+        bucket.progress.push(item.text.trim().slice(0,600).trim());
+      }
+    }
+  }
+  return [...buckets].filter(([,b])=>b.progress.length).sort(([a],[b])=>a-b).slice(-96)
+    .map(([start,{progress,toolCount,end}])=>({
+      id:'interval-'+start, level:0,start,end:Math.max(start+1,end),policy:JSON.stringify([interval]),children:[],
+      source:'model',toolCount,covered:progress.length,contextSeq:0,
+      summary:{progress:progress.slice(-4),uncertainties:[],userActions:[]},
+    }));
+}
 // DSH 0.3 Timeline's public wire view. Keep provider snapshots separate from
 // DSH's editable task store. A blank snapshot explicitly clears the old tree.
-export function timelineView(value, title) {
+export function timelineView(value, title, now = Date.now(), live = true, interval = defaultInterval) {
   const trees = [];
   let activeTreeId = null;
   for (const [id, progress] of Object.entries(value.plans || {})) {
@@ -61,10 +106,43 @@ export function timelineView(value, title) {
     if (current) activeTreeId = t.id;
     trees.push(t);
   }
+  const turns = value.turns || [];
+  // History may have a committed plan or a TODO tool but no live plan event.
+  for (const turn of turns.slice(-48)) {
+    if (value.plans?.[turn.turn_id]) continue;
+    const item = turn.items?.findLast(i => i.type==='plan' && i.text?.trim() ||
+      i.type==='tool_call' && ['TodoWrite','SetTodoList'].includes(i.name) &&
+      ['completed','success'].includes(i.outcome||i.status) && Array.isArray(i.input?.todos));
+    if (!item) continue;
+    const entries = item.type==='plan' ? [{step:item.text,status:'pending'}] :
+      item.input.todos.filter(t=>typeof (t.title||t.content)==='string').map(t=>({step:t.title||t.content,status:t.status}));
+    if (entries.length) trees.push(tree('turn:'+turn.turn_id,'记录的计划',{entries,at:millis(turn.started_at)||0}));
+  }
+  const {rows} = agentActivity({...value, turns}, live);
+  const nested = new Set();
+  if (rows.length) {
+    const at = millis(turns.at(-1)?.started_at) || 0;
+    const work = tree('activity','子 Agent 与后台任务',{at,entries:rows.map(r=>({step:r.text,status:r.status}))});
+    for (const [i,row] of rows.entries()) {
+      const task = work.tasks[i];
+      task.id = sessionId(row.id).slice(-64);
+      task.mode = 'parallel';
+      const id = row.id.slice(6);
+      const plan = row.id.startsWith('agent/') ? value.childPlans?.[id] : undefined;
+      if (!plan?.entries.length) continue;
+      nested.add(id);
+      const steps = tree(id,row.text,plan).tasks;
+      work.tasks.push(...steps.map(step=>({...step,id:task.id+'-'+step.id,parent:task.id})));
+      work.lastTaskUpdate = Math.max(work.lastTaskUpdate,plan.at||0);
+    }
+    if (!activeTreeId && work.tasks.some(t=>t.status==='active')) activeTreeId = work.id;
+    trees.push(work);
+  }
   for (const [id, progress] of Object.entries(value.childPlans || {})) {
+    if (nested.has(id)) continue;
     if (progress.entries.length) trees.push(tree('child:' + id, '子 Agent · ' + id, progress));
   }
-  return { trees, activeTreeId, annotations: [], reports: [], error: null };
+  return { trees, activeTreeId, annotations: [], reports: reports(turns, now, interval), error: null };
 }
 
 export async function nativeCall(source, id, request) {
@@ -142,7 +220,7 @@ export class SessionMirror {
       stats && thread.live &&
       !this.readUsage &&
       c.turns.length &&
-      (provider === 'kimi' ? c.hasMore : provider?.startsWith('codex') && !c.usage?.total)
+      (provider?.startsWith('kimi') ? c.hasMore : provider?.startsWith('codex') && !c.usage?.total)
     ) {
       this.readUsage = true;
       void this.restoreUsage(thread).catch(() => {});
@@ -170,16 +248,37 @@ export class SessionMirror {
       if (pending || view.plan.length || view.rows.length || this.values.agentConnectActivity)
         set('agentConnectActivity', { ...view, ...(pending && { pending }) });
     }
-    if (!enabled(preferences, 'timeline')) {
-      if (this.values.timeline?.trees.length) set('timeline', timelineView({}, ''));
-    } else if (c.plans || c.plan || c.childPlans || this.values.timeline) {
+    const last = c.turns.at(-1);
+    const boundary = [last?.turn_id,last?.status,c.turns.length].join('/');
+    if (this.boundary !== boundary && this.boundary && last?.status !== 'running') this.source.forge?.invalidate(this.id);
+    this.boundary = boundary;
+    const timeline = enabled(preferences, 'timeline');
+    if (this.interval == null || data.report || data.optionsChanged || this.reportBoundary !== boundary)
+      this.interval = timeline ? cadence(this.source) : 0;
+    const interval = this.interval;
+    if (!interval || !thread.live || last?.status !== 'running') {
+      clearTimeout(this.reportTimer);
+      this.reportTimer = undefined;
+    } else if (!this.reportTimer && !this.closed) {
+      this.reportTimer = setTimeout(() => {
+        this.reportTimer = undefined;
+        if (!this.closed) this.update(thread,{report:true});
+      },interval-Date.now()%interval+10);
+      this.reportTimer.unref?.();
+    }
+    if (!timeline) {
+      if (this.values.timeline) set('timeline', timelineView({}, ''));
+    } else {
       // Text deltas never require a new tree.
       if (
-        data.optionsChanged || this.latest !== c.plan ||
+        data.report || data.paged || patch?.reset || patch?.order || this.reportBoundary !== boundary ||
+        this.activity !== this.values.agentConnectActivity || data.optionsChanged || this.latest !== c.plan ||
         this.plans !== c.plans ||
         this.children !== c.childPlans ||
         this.planTurn !== c.planTurn
       ) {
+        this.reportBoundary = boundary;
+        this.activity = this.values.agentConnectActivity;
         this.latest = c.plan;
         this.plans = c.plans;
         this.children = c.childPlans;
@@ -188,7 +287,7 @@ export class SessionMirror {
           !c.plans && c.plan?.length ? { ...c, plans: { main: { entries: c.plan } }, planTurn: 'main' } : c;
         set(
           'timeline',
-          timelineView(view, this.source.rows.get(this.id)?.summary.projections.values.title || '任务计划'),
+          timelineView(view, this.source.rows.get(this.id)?.summary.projections.values.title || '任务计划',Date.now(),thread.live,interval),
         );
       }
     }
@@ -225,7 +324,7 @@ export class SessionMirror {
       .call('studio', { action: 'recordedUsage', key: row.id })
       .catch(() => []);
     if (this.closed) return;
-    if (row.provider === 'kimi') {
+    if (row.provider?.startsWith('kimi')) {
       if (!records?.length) return;
       this.stats.records = records;
     } else {
@@ -268,7 +367,7 @@ export class SessionMirror {
       if (!rows.length) this.source.flushQueue(this.id);
     }
     // KAP has no queue notification. Refresh only while a live turn is open.
-    if (this.source.rows.get(this.id)?.row.provider === 'kimi' && this.source.remoteRunning(this.id))
+    if (this.source.rows.get(this.id)?.row.provider?.startsWith('kimi') && this.source.remoteRunning(this.id))
       this.timer = setTimeout(() => void this.refresh().catch(() => {}), 4000).unref();
   }
   inbox() {
@@ -316,7 +415,7 @@ export class SessionMirror {
       await this.refresh();
       const item = this.rows.find((r) => r.itemId === itemId);
       if (!item || item.text !== prior.text) throw Error('排队消息已变化，请刷新');
-      const kimi = this.source.rows.get(this.id)?.row.provider === 'kimi';
+      const kimi = this.source.rows.get(this.id)?.row.provider?.startsWith('kimi');
       const op = {
         edit: 'edit',
         remove: 'remove',
@@ -350,6 +449,7 @@ export class SessionMirror {
     }
   }
   close() {
+    clearTimeout(this.reportTimer);
     this.closed = true;
     clearTimeout(this.timer);
   }

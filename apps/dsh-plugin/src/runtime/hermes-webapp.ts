@@ -75,7 +75,7 @@ export class HermesWebapp {
     }
   }
 
-  async http(path: string, body?: object) {
+  async http(path: string, body?: object, method = body ? 'POST' : 'GET') {
     const login = path === '/auth/password-login';
     if (!login && path !== '/api/auth/providers' && !this.hasSession()) throw expired();
     const cookie = Object.entries(this.cookies)
@@ -83,7 +83,7 @@ export class HermesWebapp {
       .join('; ');
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(18000)]);
     const response = await fetch(this.url + path, {
-      method: body ? 'POST' : 'GET',
+      method,
       redirect: 'manual',
       signal,
       headers: {
@@ -256,13 +256,14 @@ export class HermesWebapp {
     });
   }
 
-  private async attach(id?: string) {
+  private async attach(id?: string, options:object={}, branch=false) {
     await this.connect();
     if (id && this.sessions.has(id)) return this.sessions.get(id)!;
     const socket = this.socket;
     const result = id
       ? await this.rpc('session.resume', { session_id: id, omit_messages: true })
-      : await this.rpc('session.create', {
+      : await this.rpc(branch?'session.branch_stored':'session.create', {
+          ...options,
           source: 'gui',
           ...(this.canonical && { request_id: randomUUID() }),
         });
@@ -277,8 +278,10 @@ export class HermesWebapp {
     return ref;
   }
 
-  async create() {
-    return (await this.attach()).stored;
+  async create(model?: string, parent?:string) {
+    const split = model?.indexOf(':') ?? -1;
+    const pick = model && split>0 ? {model:model.slice(split+1),provider:model.slice(0,split)} : {model};
+    return (await this.attach(undefined,parent ? {parent_session_id:parent} : pick,!!parent)).stored;
   }
 
   async send(id: string, text: string, submission: string) {

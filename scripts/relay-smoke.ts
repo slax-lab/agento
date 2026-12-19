@@ -1,6 +1,7 @@
 // Local end-to-end test: real Go relay + production host/mobile transports,
 // with deterministic Agent adapters. Never reads user accounts or runs tools.
 import assert from 'node:assert/strict';
+import {DesktopAgent,DesktopHost} from '../apps/dsh-plugin/src/runtime/desktop';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -103,12 +104,24 @@ let saved: any = null, hostState: RelayHostState | undefined, workspace: RelayWo
 if (preview) { saved = JSON.parse(await readFile(previewFile, 'utf8').catch(() => 'null')); if (saved && saved.server !== server) throw new Error('Preview server changed; use the original server to preserve pairing'); }
 const clients = { codex: agent('Codex'), kimi: agent('Kimi') };
 const hub = new AgentHub(clients, snapshot => workspace?.snapshot(snapshot));
-const host = new RelayHost({ random, load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
-  join: peer => workspace.join(peer), leave: peer => workspace.leave(peer), command: (peer, method, params) => workspace.command(peer, method, params),
+const host: RelayHost = new RelayHost({ random, load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
+  join: peer => {if(!host.scope(peer))workspace.join(peer);},
+  leave: peer => {desktopHost.leave(peer);workspace.leave(peer);},
+  command: (peer, method, params) => host.scope(peer)?desktopHost.request(peer,method,params):workspace.command(peer, method, params),
 });
+const local=agent('Local');
+local.devices=async()=>({devices:[{device_id:'localhost',alias:'Codex',status:'online'}]});
+const desktopHub=new AgentHub({'codex-local':local},()=>{});
+const desktopHost=new DesktopHost(host,desktopHub,{'codex-local':local} as any,async(method,p)=>{
+  if(method==='send')return local.send('localhost','demo',p.text,p.messageId,p.options);
+  if(method==='create')return desktopHub.upsert(desktopHub.device(p.deviceId),await local.createSession('localhost',p.cwd));
+  throw Error('Unexpected method');
+});
+const desktop=new DesktopAgent({socket,load:async()=>[],save:async()=>{},changed:()=>{},self:()=>undefined,
+  pair:async(ticket,name)=>await (await fetch(server+'/v1/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,name})})).json()});
 workspace = new RelayWorkspace(hub, provider => clients[provider as keyof typeof clients], (peer, event, data) => { if (event === 'chat.patch') frames.patch++; if (event === 'chat') frames.full++; host.event(event, data, peer); });
 const cleanup = async () => {
-  mobile?.stop(); second?.stop(); host.shutdown();
+  desktop.suspend();mobile?.stop(); second?.stop(); host.shutdown();
   if (saved && !preview) { const response = await fetch(server + '/v1/hosts/' + saved.hostId, { method: 'DELETE', headers: { Authorization: `Bearer ${saved.token}` } }); assert.equal(response.status, 204, 'retire disposable test host'); }
   processRelay?.kill('SIGTERM'); await rm(directory, { recursive: true, force: true });
 };
@@ -146,6 +159,34 @@ try {
   second = new RelayMobile(secondCredentials, socket, value => { secondState = value; }, () => { revoked = true; }, random); second.start();
   await waitFor(() => !!secondState?.online, 'second phone'); await second.select(created.id); await waitFor(() => secondState?.chatStatus === '已连接', 'second independent selection'); assert.equal(state?.key, original.id);
   host.revoke(secondCredentials.deviceId); await waitFor(() => revoked, 'immediate revocation');
+  if (!external) {
+    await desktopHub.restore();await desktopHub.refresh();
+    const deviceId=desktopHub.snapshot().devices[0].id;
+    for (const write of [false,true]) {
+      host.pair({deviceId,write});
+      await waitFor(()=>!!hostState?.qr && !!hostState.desktop,'desktop offer');
+      await desktop.add(hostState!.qr);
+      await waitFor(()=>!!desktop.list()[0]?.online,'desktop grant');
+      const device=desktop.list()[0].id;
+      assert.equal((await desktop.sessions(device)).items[0].id,'demo');
+      await assert.rejects(desktop.call(device,'snapshot'),/不存在|未开放/);
+      const events:Frame[]=[];
+      const stop=desktop.watch(device,'demo',f=>events.push(f),()=>{});
+      await waitFor(()=>events.some(f=>f.type==='turns'),'desktop replay');
+      if(!write) {
+        await assert.rejects(desktop.send(device,'demo','blocked','blocked'),/仅可浏览/);
+        await assert.rejects(desktop.createSession(device,'/demo'),/不存在|仅可浏览/);
+      }else{
+        assert.ok((await desktop.createSession(device,'/demo/test')).id);
+        await desktop.send(device,'demo','test','relay-write');
+        await waitFor(()=>events.some(f=>f.type==='turn.ended'),'desktop stream');
+      }
+      stop();await host.revoke(device);
+      await waitFor(()=>!!desktop.list()[0]?.error,'desktop revoke');
+      await desktop.remove(device);
+    }
+    console.log('PASS: scoped desktop pairing, read-only rejection, create, stream and revocation.');
+  }
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);
   await host.configure(''); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');
   console.log(`PASS: Go relay + host/mobile pairing, incremental sync (${frames.patch} patches), devices, history, streaming, attachments, send, create, approval, async question, isolated selection, revoke, reconnect.`);

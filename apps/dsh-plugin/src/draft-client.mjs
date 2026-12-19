@@ -2,6 +2,7 @@ import { draftDirectory } from './draft-models.mjs';
 import { draftCatalogs } from './draft-catalog.mjs';
 import { nativeDraftProject, placeDrafts } from './sidebar-projection.mjs';
 
+export const goalModes = new WeakMap();
 const imported = (id) => id?.startsWith('agent-connect-');
 function currentSession(ctx) {
   return Object.values(ctx.sessions.list.getSnapshot().byId).find((s) => s.retainedBy?.mainView);
@@ -61,7 +62,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     let value = ctx.sessions.list.getSnapshot().byId[id]?.blank ? last() : {};
     const listeners = new Set();
     draft = {
-      revision: 0,
+      id, revision: 0,
       watchLink(fn) {
         linkListeners.add(fn);
         return () => linkListeners.delete(fn);
@@ -260,6 +261,21 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
       const id = session.sessionId;
       const draft = drafts.get(id);
       const selection = draft?.get();
+      const binding = ctx.sessions.binding?.(id);
+      const target = draft || binding;
+      const goal = target && goalModes.get(target);
+      if (goal && (imported(id) || selection?.deviceId === goal.deviceId)) {
+        if (!text.trim()) throw Error('请填写持续目标');
+        const accepted = accept;
+        accept = (...args) => {
+          if (goalModes.get(target) === goal) {
+            goalModes.delete(target);
+            goal.clear();
+          }
+          return accepted?.(...args);
+        };
+        if (!/^\s*\/goal(?:\s|$)/.test(text)) text = '/goal ' + text;
+      }
       if (!selection?.deviceId) {
         if (!selection?.additionalDirs?.length) return original(session, text, ids, mode, signal, accept);
         const row = ctx.sessions.list.getSnapshot().byId[id];

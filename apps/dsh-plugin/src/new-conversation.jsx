@@ -6,7 +6,7 @@ import { rpc } from './requests.jsx';
 import { WorkspaceDialog } from './workspace-dialog.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
 
-const canBrowse = d => d && !d.local && ['codex', 'kimi'].includes(d.provider);
+const canBrowse = d => d && !d.local && ['codex', 'kimi','relay'].includes(d.provider);
 const leaf = (path) => path?.split('/').filter(Boolean).at(-1) || path;
 const Mark = ({ provider, size = 16 }) => (
   <img className="ac-seat-mark" src={brandIcon(provider)} alt="" width={size} height={size} aria-hidden="true" />
@@ -284,7 +284,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   }, [deviceId, draft, picked]);
   const remote = !!selection.deviceId;
   const native = !remote && !!catalog?.nativeRoots && !!draft.cwd;
-  const multiProject = picked && (['codex','codex-local','kimi','claude'].includes(picked.provider) ||
+  const multiProject = picked && (['codex','codex-local','kimi','kimi-local','claude','relay'].includes(picked.provider) ||
     (draft.catalog?.id === picked.id && draft.catalog.choices?.multiProject));
   const extras = !remote && selection.nativeCwd !== draft.cwd ? [] : selection.additionalDirs || [];
   useHeroRow(root, remote);

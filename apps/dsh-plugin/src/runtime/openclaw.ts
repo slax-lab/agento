@@ -22,6 +22,8 @@ function handshake(token: string, pem: string, challenge: any) {
 // Every request belongs to a single socket. In particular, never replay a
 // chat.send after a disconnect: the gateway may already have accepted it.
 export class ClawGateway {
+  private methods = new Set<string>();
+  supports(method: string) { return this.methods.has(method); }
   private ws?: WebSocket;
   private ready?: Promise<void>;
   private pending = new Map<string, { resolve(data: any): void; reject(error: Error): void }>();
@@ -58,6 +60,7 @@ export class ClawGateway {
             started = true;
             this.request('connect', handshake(this.token, this.key, msg.payload)).then(hello => {
               if (hello?.type !== 'hello-ok') return fail();
+              this.methods = new Set(Array.isArray(hello.features?.methods) ? hello.features.methods : []);
               clearTimeout(timer);
               resolve();
             }, fail);

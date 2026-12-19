@@ -201,6 +201,18 @@ test('DSH journals only grow: a tool result inside a running turn never moves se
   assert.equal(h.opening({}, { sessionId: 's', cwd: '/w', projections: { values: {} } }).header.version, 4);
 });
 
+test('only completed Codex additions inside the project become DSH produced files', () => {
+  const h = new History({ ...row, provider: 'codex', cwd: '/work' });
+  const change = {text:'',type:'file_change',item_id:'change',status:'ended',outcome:'completed',
+    changes:['a.md','b.md','../outside'].map(path=>({path,kind:{type:'add'},diff:'+file'}))};
+  const t=turn(1);
+  const failed={...change,item_id:'failed',outcome:'failed'};
+  h.update(baseline([{...t,items:[...t.items,change,failed]}]));
+  const writes=h.records.filter((r:any)=>r.type==='tool/call' && r.data.name==='write');
+  assert.deepEqual(writes.map((r:any)=>JSON.parse(r.data.arguments).file_path),['/work/a.md','/work/b.md']);
+  assert.equal(h.records.filter((r:any)=>r.type==='workspace/changes').length,1);
+});
+
 test('a sliding Codex page on reconnect never assigns two answers the same DSH turn', () => {
   const h = new History({ ...row, provider: 'codex' });
   const page = (start: number) => baseline(Array.from({ length: 6 }, (_, i) => ({

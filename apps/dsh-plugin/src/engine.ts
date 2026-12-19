@@ -1,6 +1,6 @@
 import { workspaceRoots } from '@agento/core/project-folders';
 import {
-  phoneBridge,
+  phoneBridge,desktops,desktopHost,
   aiTool,
   cachedOptions,
   canLead,
@@ -46,21 +46,21 @@ function features(key: string) {
   const entry = pool.get(key);
   const caps = entry?.capabilities;
   const cached = cachedOptions(device.id);
-  const early = device.provider === 'kimi' ? (clients.kimi as KimiClient).cachedModels(device.remoteId) : undefined;
-  const activeACP = isACP(row.provider) && entry?.loaded;
+  const early = device.provider.startsWith('kimi') ? (clients[device.provider] as KimiClient).cachedModels(device.remoteId) : undefined;
+  const activeACP = (isACP(row.provider) || row.provider==='hermes-web' || row.provider==='openclaw') && entry?.loaded;
   const models = row.provider === 'cursor' ? [] : activeACP || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
     prediction: watches.get(key)?.prediction.value,
     canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
-    ...((row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider) || cloudProviders.some(id => row.provider === id)) && {
+    ...((row.provider === 'codex' || row.provider.startsWith('kimi') || row.provider==='relay' || isACP(row.provider) || cloudProviders.some(id => row.provider === id)) && {
       reconnecting: !caps?.readOnly && (device.status !== 'online' || !entry?.loaded || entry.status !== '已连接'),
     }),
     readOnly: caps?.readOnly,
     permissions: activeACP ? caps?.permissions : caps?.permissions ?? cached?.permissions,
     permission: entry?.conversation.permission,
-    nativeWriter: row.provider==='kimi' || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
+    nativeWriter: row.provider.startsWith('kimi') || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
     nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
     rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && entry.client.revert && !caps?.readOnly &&
       (entry.client.canRevert?.(entry.device, entry.session) ?? caps?.rollback)),
@@ -153,11 +153,11 @@ async function studio(p: any): Promise<any> {
     const methods: Record<string, string> = {
       enable: 'relayAutoConnect',
       disable: 'relayDisable',
-      pair: 'relayPair',
+      pair: 'relayPair',desktopPair:'desktopPair',desktopAdd:'desktopAdd',desktopRemove:'desktopRemove',
       revoke: 'relayRevoke',
     };
     if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
-    const result = await command(methods[p.op], { deviceId: p.deviceId });
+    const result = await command(methods[p.op], { deviceId: p.deviceId,link:p.link,write:p.write });
     if (p.op === 'enable' || p.op === 'disable')
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
@@ -176,7 +176,7 @@ async function studio(p: any): Promise<any> {
     const d = hub.device(p.deviceId);
     if (d.access !== 'ready' || d.status !== 'online') throw Error('设备离线或未配对');
     const client = clients[d.provider];
-    if (!['codex', 'kimi'].includes(d.provider) || d.remoteId === 'localhost' || !client.projectFolders)
+    if (!['codex', 'kimi','relay'].includes(d.provider) || d.remoteId === 'localhost' || !client.projectFolders)
       throw Error('当前 Agent 不提供远程项目目录');
     const listing = await client.projectFolders(d.remoteId, p.path);
     const current = hub.device(d.id);
@@ -235,7 +235,7 @@ async function studio(p: any): Promise<any> {
     const client = clients[row.provider];
     if (!client.native) throw Error('该设备未提供原生会话接口');
     const request = p.request;
-    if (request.op === 'enqueue' && row.provider === 'kimi') {
+    if (request.op === 'enqueue' && row.provider.startsWith('kimi')) {
       if (!request.id || !request.text?.trim()) throw Error('排队消息无效');
       const result = await client.send(device.remoteId,row.remoteId,request.text,request.id);
       hub.userSent(key,Date.now());
@@ -275,7 +275,7 @@ async function studio(p: any): Promise<any> {
       const job = jobs.find((j) => j.id === p.id);
       if (
         !job ||
-        row.provider !== 'kimi' ||
+        !row.provider.startsWith('kimi') ||
         !job.active ||
         !['watch', 'stop', 'background'].includes(p.op) ||
         (p.op === 'background' && job.background)
@@ -393,8 +393,13 @@ async function dispatch(method: string, params: any) {
     if (device.access !== 'ready' || device.status !== 'online' || !cwd?.startsWith('/') || cwd === '/')
       throw Error('请检查共享设备与工作区');
     const client = clients[device.provider];
+    if(device.provider==='relay'){
+      const result=await desktops.call(device.remoteId,method,params);
+      if(result.row)result.row=hub.upsert(device,result.row);
+      return result;
+    }
     const codex = device.provider === 'codex' || device.provider === 'codex-local';
-    if (!codex && device.provider !== 'kimi') throw Error('该 Agent 未支持共享');
+    if (!codex && !device.provider.startsWith('kimi')) throw Error('该 Agent 未支持共享');
     const api = client as import('@agento/core/codex').CodexClient;
     const reference = () => {
       const row = hub.snapshot().sessions.find(r => r.deviceId === deviceId && r.cwd === cwd);
@@ -469,10 +474,10 @@ async function dispatch(method: string, params: any) {
     const watch = watches.get(params.key);
     const image = attachment ? attachment.kind === 'image' :
       watch?.olderMedia.get(mediaKey(params.turn, params.item, params.fileId));
-    if (row.provider !== 'kimi' || device.status !== 'online' || device.access !== 'ready' ||
+    if (!row.provider.startsWith('kimi') || device.status !== 'online' || device.access !== 'ready' ||
         !watch || image === undefined)
       throw Error('当前对话没有此附件');
-    return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId, image ? row.remoteId : undefined);
+    return (clients[row.provider] as KimiClient).readAttachment(device.remoteId, params.fileId, image ? row.remoteId : undefined);
   }
   if (method === 'approvedDispatch') {
     if (typeof params.source !== 'string' || !params.source || params.source.startsWith('agent-connect-'))
@@ -493,6 +498,7 @@ async function dispatch(method: string, params: any) {
       {
         ...(params.workspaceName && {workspaceName:params.workspaceName,workspaceId:params.workspaceId}),
         ...(params.additionalDirs?.length && {workspaceRoots:workspaceRoots(params.cwd, params.additionalDirs)}),
+        ...(params.goal && {goal:params.goal}),
         attachments: params.attachments,
         mediaId: params.mediaId,
         model: params.model,
@@ -535,7 +541,7 @@ async function dispatch(method: string, params: any) {
     watches.get(params.key)?.prediction.clear();
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
-    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'kimi' || isACP(row.provider)) &&
+    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider.startsWith('kimi') || isACP(row.provider)) &&
         (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
       params.options.goal || params.options.skillName || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
@@ -589,7 +595,7 @@ async function dispatch(method: string, params: any) {
   if (method === 'history') {
     const watch = watches.get(key);
     const page = await client.older(device.remoteId, row.remoteId, params.agent, params.ordinal);
-    if (row.provider === 'kimi' && watch && watches.get(key) === watch) {
+    if (row.provider.startsWith('kimi') && watch && watches.get(key) === watch) {
       for (const turn of page.turns) for (const item of turn.items) {
         if (item.type !== 'user_message' || !Array.isArray(item.attachments)) continue;
         for (const a of item.attachments.slice(0, 8)) {
@@ -604,7 +610,7 @@ async function dispatch(method: string, params: any) {
   const sync = new ChatSync();
   // Kimi won't predict while the just-finished main loop is settling.
   // Codex must request immediately on the existing writer before it detaches.
-  const prediction = new PromptPrediction(row.provider === 'kimi' ? 400 : 0);
+  const prediction = new PromptPrediction(row.provider.startsWith('kimi') ? 400 : 0);
   let closed = false,
     timer: ReturnType<typeof setTimeout> | undefined,
     stop: (() => void) | undefined;
@@ -683,7 +689,7 @@ async function dispatch(method: string, params: any) {
       if (!['正在连接', '已连接'].includes(status)) received = true;
       schedule();
     }
-    if (['kimi', 'codex', 'codex-local'].includes(current.provider) && !features(key).models.length) {
+    if (['kimi', 'kimi-local', 'codex', 'codex-local'].includes(current.provider) && !features(key).models.length) {
       // Publish the device catalog independently of history, skills and permissions.
       void deviceModels(current.id).then(schedule, () => {});
     }
@@ -745,6 +751,7 @@ const commands = new Set([
 
 export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any, phone?: typeof phoneBridge.action) {
   phoneBridge.action = phone;
+  desktopHost.sharing = dispatch;
   const env = init(onEvent, system, command);
   let stopping = false;
   return {
@@ -759,7 +766,8 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
         if (method === 'phoneGroups') return phoneBridge.refresh();
-        if (method === 'phoneState') return env.phoneInfo();
+        if (method === 'phoneState') return {...await env.phoneInfo(),desktops:desktops.list(),
+          local:hub.snapshot().devices.filter(d=>d.remoteId==='localhost'&&d.access==='ready'&&d.status==='online').map(d=>({id:d.id,name:d.name}))};
         return structuredClone((await dispatch(method, p)) ?? null);
       } catch (error) {
         if (method === 'steer' && (error as {code?: string})?.code === 'turn-inactive') throw error;

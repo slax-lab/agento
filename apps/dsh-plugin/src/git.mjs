@@ -1,13 +1,38 @@
 import { createHash } from 'node:crypto';
-import { parseUnifiedDiff, fileChangeDiffs } from '@agento/core/diff';
+import { parseUnifiedDiff, fileChangeDiffs, textPatch } from '@agento/core/diff';
 
+// Kimi Web reports file mutations as tool results. Ignore proposed,
+// cancelled and failed edits. A write alone does not prove a new file.
+export function mutation(item) {
+  if (item.type !== 'tool_call' || item.error || !['completed','success','succeeded'].includes(item.outcome || item.status)) return;
+  const name = item.name;
+  if (!['WriteFile','StrReplaceFile','Write','Edit','write','edit'].includes(name)) return;
+  let input = item.input ?? item.input_text;
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input); } catch { return; }
+  }
+  const path=input?.path || input?.file_path;
+  if (typeof path!=='string' || !path.trim() || /[\x00-\x1f]/.test(path)) return;
+  if (['WriteFile','Write','write'].includes(name) && typeof input.content==='string')
+    return {name:'write',args:{file_path:path,content:input.content}};
+  const edits = Array.isArray(input.edit) ? input.edit : [input.edit || input];
+  if(!edits.length || edits.some(e=>!e || typeof e.old_string!=='string'||typeof e.new_string!=='string'))return;
+  return {name:'edit',args:{...edits[0],file_path:path},edits};
+}
+function itemChanges(item) {
+  if (item.type==='file_change' && Array.isArray(item.changes) &&
+      !['failed','declined','cancelled','interrupted','running'].includes(item.outcome || item.status))
+    return fileChangeDiffs(item.changes);
+  const edit = mutation(item);
+  if (!edit?.edits) return [];
+  const patch=edit.edits.map(e=>textPatch(e.old_string,e.new_string)).filter(Boolean).join('\n');
+  return patch?fileChangeDiffs([{path:edit.args.file_path,diff:patch}]):[];
+}
 export function turnFiles(turn, diff) {
   const files = diff ? parseUnifiedDiff(diff) : [];
   return files.length
     ? files
-    : turn.items.flatMap((item) =>
-        item.type === 'file_change' && Array.isArray(item.changes) ? fileChangeDiffs(item.changes) : [],
-      );
+    : turn.items.flatMap(itemChanges);
 }
 function comparison(file) {
   const path = file.path,
@@ -102,6 +127,21 @@ export function forgeDiff(result, base) {
       digest: createHash('sha256').update(file.patch).digest('hex').slice(0, 32),
     };
   });
+  // A status entry without a patch is still a change. Mark its content
+  // unavailable rather than manufacturing a patch or opening a partial one.
+  const incomplete = new Set(result.incomplete || []);
+  for (const file of files) {
+    if (!incomplete.delete(file.path)) continue;
+    file.oversized = true;
+    file.hunks = [];
+  }
+  for (const path of incomplete) {
+    if (!path || path.startsWith('/') || path.split('/').includes('..')) continue;
+    const untracked = result.untracked?.includes(path) || false;
+    files.push({path, previousPath:null, status:untracked?'added':'modified',
+      binary:false, oversized:true, untracked, additions:0, deletions:0, hunks:[],
+      layer:'implementation',digest:createHash('sha256').update(path).digest('hex').slice(0,32)});
+  }
   if (result.diff?.trim() && !files.length) throw Error('远端补丁格式无法解析');
   return { files, base, omitted: Math.max(0, (result.changedCount ?? files.length) - files.length) };
 }

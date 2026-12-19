@@ -1506,7 +1506,7 @@ export function apply(ctx) {
   const id = 'connect-kanban';
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: id }, () => <Panel ctx={ctx} />));
   ctx.slots.inject('sidebar.panellist', () =>
-    ctx.slots.register({ name: 'sidebar.panellist', id, order: 9, label: () => 'Kanban' }, ({ size }) => (
+    ctx.slots.register({ name: 'sidebar.panellist', id, order: 9, label: () => 'toagent' }, ({ size }) => (
       <Icon size={size} />
     )),
   );

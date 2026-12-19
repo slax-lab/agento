@@ -61,7 +61,7 @@ export function codexItem(item: any): Item {
   if (item.type === 'agentMessage' || item.type === 'plan') return { ...base, type: item.type === 'plan' ? 'plan' : 'assistant_message', text: item.text || '', ...(item.phase ? { phase: item.phase } : {}) };
   if (item.type === 'reasoning') return { ...base, type: 'reasoning', text: [...(item.summary || []), ...(item.content || [])].join('\n') };
   if (item.type === 'commandExecution') return { ...base, type: 'tool_call', name: '终端', ...(item.processId && { process_id: item.processId }), input_text: item.command, output: item.aggregatedOutput || '' };
-  if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: changesText(item.changes) };
+  if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', outcome:item.status, changes: item.changes, input_text: changesText(item.changes) };
   if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
     const names: Record<string,string> = { spawnAgent: '启动', sendInput: '追加指令', resumeAgent: '恢复', wait: '等待', closeAgent: '关闭',
       sendMessage: '发送消息', followupTask: '继续任务', interruptAgent: '中断', listAgents: '列出', started:'已启动', interacted:'交互', interrupted:'已中断', completed:'已完成' };

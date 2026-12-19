@@ -10,7 +10,7 @@ import { remoteTransport } from './remote-dsh.mjs';
 
 const protocols = {
   'codex-local': ['app-server'],
-  'kimi-local': ['acp'],
+  'kimi-local': ['web', '--json', '--port', '0'],
   opencode: ['acp'], 'qwen-local': ['--acp'], 'hermes-local': [],
   claude: [
     '--print',
@@ -77,7 +77,7 @@ export class Local {
         installed: !!path,
         enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local'].includes(id),
         // ACP clients handle permissions on request, without CLI flags.
-        fullAccess: s.fullAccess ?? !isACP(id),
+        fullAccess: id !== 'kimi-local' && (s.fullAccess ?? !isACP(id)),
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
         protocolArgs: protocols[id],

@@ -154,7 +154,7 @@ export function describe(source, id, f) {
     selected,
     canLead: f.canLead === true,
     ...(f.prediction && f.online && !f.reconnecting && !f.readOnly && !f.approvals.length && { prediction: f.prediction }),
-    ...(f.permissions?.length && { access: {
+    ...((f.permissions?.length || /^(codex|kimi)(-local)?$/.test(f.provider)) && { access: {
       provider: f.provider, deviceId: row?.deviceId, cwd: row?.cwd,
       permissions: f.permissions,
       permission: source.controls?.get(id)?.permission ?? f.permission,

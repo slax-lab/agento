@@ -5,7 +5,7 @@ export const sections = [
     ['codexPrediction', 'Codex 输入建议', '本机和远程 Codex。按 Tab 填入，Esc 忽略。预测接口未实现时会在同一会话额外推理一次。关闭后 Agento 不再请求预测。'],
     ['kimiPrediction', 'Kimi Code 输入建议', '按 Tab 填入，Esc 忽略。关闭后 Agento 不再请求预测。在「Agento 连接」中还可调整 Kimi 主机的预测设置。'],
     ['stats', '对话用量与速度', '显示 Codex 和 Kimi Code 返回的用量、上下文和生成速度。'],
-    ['timeline', '计划时间线', '把 Agent 的计划同步到 DSH 时间线。'],
+    ['timeline', '任务树与定时报告', '显示计划、子 Agent 与后台任务，按 DSH 时间线的报告间隔汇总已有回复，不额外调用模型。'],
     ['activity', '执行进度与后台任务', '在输入框和会话面板显示进度、子 Agent 与后台任务。'],
     ['history', '提问记录与引用', '从侧栏查找并引用之前的消息。'],
   ]],
@@ -32,7 +32,7 @@ export const sections = [
 ];
 const defaults = Object.fromEntries(sections.flatMap(([, rows]) => rows.map(([id]) => [id, true])));
 export function predictionKey(provider) {
-  if (provider === 'kimi') return 'kimiPrediction';
+  if (provider?.startsWith('kimi')) return 'kimiPrediction';
   if (provider === 'codex' || provider === 'codex-local') return 'codexPrediction';
 }
 export function savedFeatures(features) {

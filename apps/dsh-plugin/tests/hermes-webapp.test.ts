@@ -46,9 +46,15 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
       assert.equal(req.method, 'POST');
       return result({ ticket: 't' + ++tickets });
     }
+    if(path==='/gw/api/model/options')return result({providers:[{slug:'test',models:['dev:model','hidden'],unavailable_models:['hidden']}]});
+    if(path==='/gw/api/sessions/stored' && req.method==='PATCH'){
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);assert.equal(body.title,'Renamed');assert.equal(body.expected_revision,3);
+      assert.ok(body.request_id);return result({runtime_revision:4});
+    }
     if (path.startsWith('/gw/api/sessions?')) {
       res.setHeader('Set-Cookie', 'hermes_session_at_host=rotated; Path=/gw; HttpOnly');
-      return result({ sessions: [{ id: 'stored', title: 'Existing' }], total: 1 });
+      return result({ sessions: [{ id: 'stored', title: 'Existing',runtime_revision:3 }], total: 1 });
     }
     assert.match(path, /^\/gw\/api\/sessions\/stored\/messages/);
     assert.match(req.headers.cookie!, /hermes_session_at_host=rotated/);
@@ -129,7 +135,12 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
     ['hello', 'world'],
   );
   assert.equal(tickets, 1);
-  assert.equal((await agent.createSession(id, '/')).id, 'new');
+  const options=await agent.deviceOptions(id);
+  assert.deepEqual(options.models.map(m=>m.id),['test:dev:model']);
+  await agent.sessionAction(id,'stored','rename','Renamed');
+  assert.equal((await agent.createSession(id, '/', {model:options.models[0].id})).id, 'new');
+  assert.equal(calls.at(-1).params.provider,'test');
+  assert.equal(calls.at(-1).params.model,'dev:model');
   await agent.send(id, 'new', 'go', 'first');
   assert.deepEqual(calls.at(-1).params, { session_id: 'live', text: 'go', submission_id: 'first' });
   await agent.abort(id, 'new');

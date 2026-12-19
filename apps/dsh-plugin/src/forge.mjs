@@ -41,6 +41,9 @@ export class RemoteForge {
     await this.ready;
     await this.unit.close();
   }
+  invalidate(id) {
+    if (this.cache.delete(id) || this.listeners.has(id)) this.notify(id);
+  }
   notify(id) {
     for (const listener of this.listeners.get(id) ?? []) listener();
   }
@@ -96,7 +99,15 @@ export class RemoteForge {
       time: 0,
       data: { url, action },
     }));
-    return this.ctx.sessions.prepare(id, { seed, meta: { cwd: '/dev/null' } });
+    // DSH 0.3 folds bindings over a ReadonlySessionData view. Preparing a
+    // store session would require writable data and may claim a real session.
+    const header = { id, cwd: '/dev/null' };
+    const view = {
+      header, inheritedEventCount: 0, seq: seed.length, isEmpty: !seed.length,
+      snapshotEvents: (from = 0, to = seed.length) => seed.slice(from, to),
+      eventAt: (seq) => seed[seq],
+    };
+    return { id, header, readonlyView: () => view };
   }
   bind(id, url, action) {
     const next = this.queue.then(async () => {
@@ -136,7 +147,11 @@ export class RemoteForge {
         dirty = false;
         const data = await this.read(id);
         const row = this.row(id);
-        const entries = this.ctx.forgeSession.changeRequests(this.session(id, data));
+        const entries = this.entries(id, data).map(([url, action]) => {
+          const ref = this.ctx.forge.changeRequestFromUrl(url) ?? null;
+          const update = ref ? this.ctx.forge.latest(ref) ?? null : null;
+          return { url, origin: action === 'track' ? 'tracked' : 'discovered', ref, update };
+        });
         const visible = new Set(entries.map((e) => e.url));
         for (const [url, stop] of watches)
           if (!visible.has(url)) {
@@ -197,21 +212,31 @@ export class RemoteForge {
       return;
     }
     const git = data.git;
-    if (method === 'localDiff') {
+    if (method === 'localDiff' || method === 'localText') {
       if (!git) throw Error(data.error || '远端未提供 Git 改动');
+      // The native changes tab opens the default branch scope first.
+      // A provider without a fork point can only compare against HEAD.
       const scope = args[0];
-      const kimi = this.row(id).provider === 'kimi';
-      if (scope.kind === 'branch' && (scope.base || scope.commits || kimi))
-        throw Error(
-          kimi ? '此 Agent 提供相对 HEAD 的改动，请选择「未提交」。' : '远端未提供所选基准的比较。',
-        );
-      if (scope.kind !== (kimi ? 'uncommitted' : 'branch'))
-        throw Error(kimi ? '远端仅提供未提交改动。' : '远端仅提供相对上游基准的分支改动。');
-      return forgeDiff(git, kimi ? null : git.sha || null);
+      const headOnly = git.sha === 'HEAD' || this.row(id).provider?.startsWith('kimi');
+      if (scope.head || scope.commits || (scope.base && scope.base !== git.sha))
+        throw Error('远端未提供所选基准的比较。');
+      if (scope.kind !== 'branch' && !(headOnly && scope.kind === 'uncommitted'))
+        throw Error('远端未提供所选范围的改动。');
+      const diff = forgeDiff(git, scope.kind === 'branch' ? git.sha : null);
+      if (method === 'localDiff') return diff;
+      const path = args[1];
+      const file = diff.files.find(f => f.path === path);
+      if (!file || file.binary || file.oversized || file.status === 'deleted' ||
+          !path || path.startsWith('/') || path.split('/').includes('..'))
+        throw Error('无法读取此改动的文件内容');
+      const row = this.row(id);
+      const result = await this.source.call('studio', {action:'artifact',key:row.id,path});
+      if (this.row(id).id !== row.id) throw Error('文件来源已变化');
+      return new TextDecoder('utf-8', {fatal:true}).decode(Buffer.from(result.dataBase64, 'base64'));
     }
     if (method === 'diffBases')
       return {
-        automatic: git && this.row(id).provider !== 'kimi' ? { name: git.sha, worktree: false } : null,
+        automatic: git && git.sha !== 'HEAD' && this.row(id).provider?.startsWith('kimi') !== true ? { name: git.sha, worktree: false } : null,
         remote: [],
         local: [],
       };

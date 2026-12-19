@@ -1002,3 +1002,5 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
   .ac-ws-grid section+section {border-left:0;border-top:1px solid var(--ws-line)}
   .ac-ws footer {padding:9px 10px}
 }
+
+.ac-seat.ac-goal-toggle[aria-pressed=true]{color:var(--color-accent,#598ef0);background:color-mix(in srgb,currentColor 12%,transparent)}

@@ -1,3 +1,6 @@
+import { DesktopAgent, DesktopHost } from './desktop';
+import { relayServer } from '@agento/transport/protocol';
+import { localKimi } from './kimi-web';
 import { workspaceRoots, workspaceName } from '@agento/core/project-folders';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
@@ -56,8 +59,22 @@ const dsh = new DSHRemoteClient({ load: () => base.load('dsh-remote'), save: val
 dsh.onReading = (device, session, unread, manual) =>
   hub.setRead(JSON.stringify(['deepseek', device, session]), !unread, manual);
 dsh.onUsage = records => emit('usageRecords', { records });
+export const desktops = new DesktopAgent({
+  socket:url=>socket(url,{},true),
+  load:()=>base.load('relay-desktops'),
+  save:value=>base.save('relay-desktops',value),
+  self:()=>relay.hostId,
+  changed:()=>{void hub.refresh(true);},
+  pair:async(ticket,name)=>{
+    const response=await platformCall('relayHttp',{url:relayServer()+'/v1/pair',options:{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,name})}});
+    if(response.status!==200) throw Error('配对码已失效，请重新生成');
+    return JSON.parse(response.text);
+  },
+});
 const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   ...remote,
+  relay:desktops,
   'codex-local': new CodexClient(codexIO, { available: () => localAvailable('codex-local'), connect: async () => {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
@@ -71,8 +88,10 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   'cursor': new CloudAgent('cursor', base),
   'hermes-web': new CloudAgent('hermes-web', base),
 
-  'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid,
-    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? false, () => platformCall('kimiModels')),
+  'kimi-local': localKimi(() => localAvailable('kimi-local'), () => {
+    const {local} = platform();
+    return {...local.launch('kimi-local', []), cwd:local.home};
+  }),
   opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
     () => preferences.localAgents?.opencode?.fullAccess ?? false, () => platformCall('openCodeModels')),
   'qwen-local': new ACPClient('Qwen Code', () => localAvailable('qwen-local'), () => processRPC('qwen-local'), base.uuid,
@@ -174,7 +193,7 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
   // A Kimi reconnect may start with a running snapshot and no turn.started.
-  if (frame?.type === 'turns' && entry.client === remote.kimi && entry.conversation.turns.at(-1)?.status === 'running')
+  if (frame?.type === 'turns' && entry.client instanceof KimiClient && entry.conversation.turns.at(-1)?.status === 'running')
     hub.activity(entry.key, true);
   if (frame && (['turn.started', 'turn.ended', 'interaction'].includes(frame.type) || (frame.type === 'turns' && entry.client instanceof CloudAgent))) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0, entry.conversation.interactions[0]?.kind);
 }, 32);
@@ -231,11 +250,13 @@ const relay: RelayHost = new RelayHost({
   load: () => platformCall('load', { provider: 'relay' }),
   save: value => platformCall('save', { provider: 'relay', value }),
   request: (url, options) => platformCall('relayHttp', { url, options }), socket: url => socket(url, {}, true),
-  changed: state => emit('relay', state), join: peer => relayWorkspace.join(peer), leave: peer => relayWorkspace.leave(peer),
-  command: (peer, method, params) => method === 'notifications'
+  changed: state => emit('relay', state), join: peer => { if(!relay.scope(peer)) relayWorkspace.join(peer); },
+  leave: peer => { desktopHost.leave(peer);relayWorkspace.leave(peer); },
+  command: (peer, method, params) => relay.scope(peer) ? desktopHost.request(peer,method,params) : method === 'notifications'
     ? relay.registerNotifications(peer, params?.token)
     : relayWorkspace.command(peer, method, params),
 });
+export const desktopHost = new DesktopHost(relay,hub,clients,command);
 const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), rows => { emit('quotas', { rows }); relayWorkspace.broadcast('quotas', { rows }); });
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
   if ((frame.type === 'item.started' || frame.type === 'turn.started' || frame.type === 'turn.ended') && frame.session_id)
@@ -444,7 +465,7 @@ async function deviceOptions(id: string, refresh = false) {
     let options: DeviceOptions = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
     // Kimi and Codex expose device-wide catalogs. Never open someone else's
     // conversation to fill in a temporary empty result from these endpoints.
-    if (!options.models.length && !(client instanceof ACPClient) && !['kimi','codex','codex-local'].includes(d.provider) && client.capabilities) {
+    if (!options.models.length && !(client instanceof ACPClient) && !['kimi','kimi-local','codex','codex-local'].includes(d.provider) && client.capabilities) {
       const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
       if (recent) {
         try {
@@ -477,7 +498,7 @@ export async function permissionsFor(id: string, cwd: string) {
 export async function deviceModels(id: string) {
   const device = hub.device(id);
   if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备尚未连接');
-  if (device.provider === 'kimi') return remote.kimi.listModels(device.remoteId);
+  if (device.provider === 'kimi' || device.provider === 'kimi-local') return (clients[device.provider] as KimiClient).listModels(device.remoteId);
   return (await deviceOptions(id)).models;
 }
 async function dispatchServers(source = ''): Promise<MCPServer[]> { return [await platformCall<MCPServer>('dispatchConfig', { source })]; }
@@ -710,7 +731,7 @@ async function createConversation(p: any) {
         p.cwd = workspaceRoots(p.cwd,[])[0];
       }
       if (p.additionalDirs?.length) {
-        if (!['kimi','codex','codex-local','claude'].includes(d.provider) && !(clients[d.provider] instanceof ACPClient))
+        if (!['kimi','kimi-local','codex','codex-local','claude','relay'].includes(d.provider) && !(clients[d.provider] instanceof ACPClient))
           throw Error('该 Agent 不支持多项目工作区');
         options.workspaceRoots = workspaceRoots(p.cwd,p.additionalDirs);
         p.cwd = options.workspaceRoots[0];
@@ -729,7 +750,7 @@ async function createConversation(p: any) {
         else throw Error('远程设备无法使用本机 MCP');
       }
       const s = await clients[d.provider].createSession(d.remoteId, p.cwd, options), item = hub.upsert(d, s);
-      if (options.workspaceRoots && d.provider !== 'kimi') {
+      if (options.workspaceRoots && !d.provider.startsWith('kimi')) {
         preferences.projectRoots = {...preferences.projectRoots, [item.id]: options.workspaceRoots};
         await platformCall('preferencesSave', preferences);
       }
@@ -766,7 +787,7 @@ async function command(method: string, p: any) {
     }
     case 'sessionAction': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider], action = p.action as SessionAction;
-      const branchProvider = ['codex', 'codex-local', 'kimi'].includes(d.provider);
+      const branchProvider = ['codex', 'codex-local', 'kimi', 'kimi-local'].includes(d.provider);
       if (branchProvider && (d.access !== 'ready' || d.status !== 'online'))
         throw Error('设备离线，恢复连接后才能管理会话');
       // Fork and its optional rename are independent of model discovery.
@@ -854,7 +875,7 @@ async function command(method: string, p: any) {
         (clients['codex-local'] as CodexClient).useOnDemandThreads();
       }
       preferences = await platformCall('preferencesLoad');
-      for (const id of ['claude', ...acpAgentIDs] as const) {
+      for (const id of ['claude', 'kimi-local', ...acpAgentIDs] as const) {
         if (preferences.localAgents?.[id]?.enabled == null)
           preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
@@ -882,6 +903,15 @@ async function command(method: string, p: any) {
       return null;
     case 'relayAutoConnect': await relay.autoConnect(); return null;
     case 'relayConfigure': await relay.configure(typeof p.registrationKey === 'string' ? p.registrationKey : ''); return null;
+    case 'desktopPair':
+      desktopHost.local(p.deviceId);
+      relay.pair({deviceId:p.deviceId,write:p.write===true});return true;
+    case 'desktopAdd':
+      await desktops.add(p.link);
+      await hub.restore(['relay']);return true;
+    case 'desktopRemove':
+      await desktops.remove(p.deviceId);
+      hub.forget('relay');await hub.restore(['relay']);void hub.refresh(true);return true;
     case 'relayPair': relay.pair(); return null;
     case 'relayRevoke': await relay.revoke(p.deviceId); return null;
     case 'relayDisable': await relay.disable(); return null;
@@ -912,9 +942,9 @@ async function command(method: string, p: any) {
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
-      if (!['codex', 'kimi', 'codex-local', 'claude', ...acpAgentIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
+      if (!['codex', 'kimi', 'kimi-local', 'codex-local', 'claude', 'relay', ...acpAgentIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path);
-      const value = s.provider === 'codex' || s.provider === 'kimi'
+      const value = s.provider === 'codex' || s.provider === 'kimi' || s.provider === 'relay'
         ? await clients[s.provider].readFile!(d.remoteId, s.remoteId, path, s.cwd)
         : await platformCall('localArtifact', { path, cwd: s.cwd });
       return { ...checkedArtifact(value), path };
@@ -988,12 +1018,13 @@ async function command(method: string, p: any) {
     case 'create': return createConversation(p);
     case 'send': {
       const entry = await pool.ready(open(p.key)), options: SendOptions = {...p.options};
+      if (options.goal || options.plan != null) await pool.controls(entry);
       const roots = preferences.projectRoots?.[p.key];
       if (roots) {
         if (roots[0] !== hub.session(p.key).cwd || (options.workspaceRoots && JSON.stringify(roots) !== JSON.stringify(options.workspaceRoots)))
           throw Error('会话工作区已变化，请重新确认');
         options.workspaceRoots = workspaceRoots(roots[0], roots.slice(1));
-      } else if (options.workspaceRoots && hub.session(p.key).provider !== 'kimi') throw Error('未找到工作区配置');
+      } else if (options.workspaceRoots && !hub.session(p.key).provider.startsWith('kimi')) throw Error('未找到工作区配置');
       if (options.goal && !entry.capabilities.goal || options.plan != null && !entry.capabilities.plan ||
         options.swarm != null && !entry.capabilities.swarm || options.tower != null && !entry.capabilities.tower ||
         options.mode && !entry.capabilities.modes.some(m => m.id === options.mode) || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
@@ -1003,7 +1034,7 @@ async function command(method: string, p: any) {
           ? await permissionsFor(row.deviceId, entry.cwd) : entry.capabilities.permissions;
         if (!permissions.some(v => v.id === options.permission)) throw Error('当前 Agent 不支持所选权限');
       }
-      for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
+      for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi', 'kimi-local','relay'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
       const text = p.text;
       dispatchJournal.cancelWaits(p.key);
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? text ?? '', p.messageId);
@@ -1024,9 +1055,9 @@ async function command(method: string, p: any) {
         const row = initial;
         const prompt = visiblePrompt(text);
         const provider = row.provider;
-        if (prompt && (provider === 'kimi' || provider === 'codex' || provider === 'codex-local')) {
-          const request = provider === 'kimi'
-            ? remote.kimi.generateTitle(entry.device, entry.session)
+        if (prompt && (provider.startsWith('kimi') || provider === 'codex' || provider === 'codex-local')) {
+          const request = provider.startsWith('kimi')
+            ? (clients[provider] as KimiClient).generateTitle(entry.device, entry.session)
             : (clients[provider] as CodexClient).generateTitle(entry.device, entry.session, result?.turn?.id, prompt);
           void request.then(title => {
             if (title && hub.findSession(row.id)?.title === row.title) hub.setTitle(row.id, title);
@@ -1048,7 +1079,7 @@ async function command(method: string, p: any) {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
       if (!e.conversation.turns.some(t => t.status === 'running'))
         throw Object.assign(Error('当前一轮已经结束'), { code: 'turn-inactive' });
-      if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
+      if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi', 'kimi-local','relay'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
       const submittedAt = p.submittedAt ?? Date.now();
       dispatchJournal.cancelWaits(p.key);
       await prepareLead(p.key, p.mentionText ?? p.text ?? '', p.messageId);
@@ -1148,7 +1179,7 @@ async function command(method: string, p: any) {
     }
     case 'shutdown': clearTimeout(pushTimer); if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await platformCall('cacheSave', hub.cacheIndex(pendingSummary)).catch(() => {}); pendingSummary = undefined; }
       for (const key of [...cacheWrites.keys()]) { const e = pool.get(key); if (e?.loaded) await platformCall('conversationCacheWrite', { key, value: { conversation: e.conversation, capabilities: e.capabilities } }).catch(() => {}); }
-      await persistDispatch().catch(e => emit('fatal',{message:e.message})); warmingEnabled = false; background.closeAll(); relay.shutdown(); clearInterval(refreshTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll();
+      await persistDispatch().catch(e => emit('fatal',{message:e.message})); warmingEnabled = false; background.closeAll(); relay.shutdown(); desktops.suspend(); clients['kimi-local'].suspend?.(); clearInterval(refreshTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll();
       {
         // Bound the wait for thread release if a remote host is unreachable.
         let timer: ReturnType<typeof setTimeout> | undefined;

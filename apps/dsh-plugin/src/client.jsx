@@ -200,7 +200,7 @@ export function apply(ctx) {
       prediction = store(null),
       questions = store(null),
       access = store(null),
-      rewind = store(false);
+      rewind = store(true);
     const life = new AbortController();
     const guide = document.createElement('style');
     const restrictGuide = access => {
@@ -308,8 +308,6 @@ export function apply(ctx) {
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
             access.set(f.access ?? null);
-          const canRewind = !!f.rollback && typeof binding.session.resync === 'function';
-          if (rewind.getSnapshot() !== canRewind) rewind.set(canRewind);
           restrictGuide(f.workspace || {});
           update(f);
         } while (dirty && !life.signal.aborted);
@@ -320,7 +318,6 @@ export function apply(ctx) {
           entry.canLead = false;
           entry.workspace = undefined;
           if (access.getSnapshot()) access.set({ ...access.getSnapshot(), disabled: true });
-          if (rewind.getSnapshot()) rewind.set(false);
           restrictGuide({});
           catalog.set({ value: catalog.getSnapshot().value, status: 'error', error: e.message });
         })
@@ -409,7 +406,7 @@ export function apply(ctx) {
   });
   const draftOf = registerNewConversation(
     ctx, extend, rpc, AgentChoice,
-    (draft, binding) => <AgentAccess key={binding?.sessionId || 'new'} draft={draft} chat={binding && attach(binding)} />,
+    (draft, binding) => <AgentAccess key={binding?.sessionId || 'new'} binding={binding} ctx={ctx} draft={draft} chat={binding && attach(binding)} />,
     id => {
       const binding = ctx.sessions.binding(id);
       return binding ? attach(binding).directory : undefined;

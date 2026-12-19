@@ -1,3 +1,4 @@
+import { goalText } from './session-endpoints.mjs';
 import { enabled } from './enhancements.mjs';
 import { folderPrefix, flatGroup } from './folders.mjs';
 import { mentionNames } from './mentions.mjs';
@@ -33,17 +34,18 @@ const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !
 
 export function draftTargets(source, previousId) {
   const devices = source.index.devices
-    .filter((d) => d.access === 'ready')
+    .filter((d) => d.access === 'ready' && !d.browseOnly)
     .map((d) => {
       const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd) && !source.hidden?.(source.rowIds?.get(r.id)));
       rows.sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
       return {
         id: d.id,
         provider: d.provider,
-        agent: agentNames[d.provider] || d.provider,
+        ...(d.provider==='relay' && {sourceProvider:d.hostName}),
+        agent: agentNames[d.provider==='relay'?d.hostName:d.provider] || d.provider,
         device: d.remoteId === 'localhost' ? '本机' : d.name,
         label:
-          (agentNames[d.provider] || d.provider) + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name),
+          (agentNames[d.provider==='relay'?d.hostName:d.provider] || d.provider) + (d.provider==='relay'?' · 转发 · ':' · ') + (d.remoteId === 'localhost' ? '本机' : d.name),
         online: d.status === 'online',
         ...(d.reconnecting && { reconnecting: true }),
         local: d.remoteId === 'localhost',
@@ -54,7 +56,7 @@ export function draftTargets(source, previousId) {
   return {
     devices,
     recent: source.index.sessions
-      .filter((r) => located(r.cwd) && source.rowIds?.has(r.id) && !source.hidden?.(source.rowIds.get(r.id)))
+      .filter((r) => devices.some(d => d.id === r.deviceId) && located(r.cwd) && source.rowIds?.has(r.id) && !source.hidden?.(source.rowIds.get(r.id)))
       .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt))
       .slice(0, 24)
       .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: source.rows?.get(source.rowIds.get(r.id))?.summary?.projections?.values?.title || r.title, cwd: r.cwd })),
@@ -100,9 +102,12 @@ export async function dispatchDraft(ctx, source, input) {
     },
     device.provider,
   );
+  const goal = goalText(text);
+  if (goal && !/^(codex|kimi)(-local)?$/.test(device.provider) && device.provider !== 'relay') throw Error('此 Agent 未提供持续目标');
+  const message = goal || text;
   const prompt = source.uploads.includeLocal
-    ? await source.uploads.includeLocal(text, device, cwd, resolved)
-    : text;
+    ? await source.uploads.includeLocal(message, device, cwd, resolved)
+    : message;
   const mediaId = resolved.blocks?.length ? randomUUID() : undefined;
   const mentioned = enabled(source.preferences?.state, 'dispatch') && mentionNames(text).length > 0;
   const result = await source.call('dshDispatch', {
@@ -113,6 +118,7 @@ export async function dispatchDraft(ctx, source, input) {
     ...(input.workspaceName && {workspaceName:input.workspaceName,workspaceId:input.workspaceId}),
     ...(input.additionalDirs?.length && {additionalDirs:input.additionalDirs}),
     requestKey,
+    ...(goal && {goal}),
     prompt: prompt.trim() ? prompt : '请查看附件',
     ...(mediaId && { mediaId }),
     ...(input.model && { model: input.model, effort: input.effort }),

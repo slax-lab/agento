@@ -23,7 +23,7 @@ export async function applyControls(source, id, input) {
   };
   const thread = source.threads.get(id);
   const updates = { plan, swarm, tower, goal: goal?.trim() || undefined };
-  if (entry.row.provider === 'kimi' && f.nativeActions?.includes('configure')) {
+  if (entry.row.provider?.startsWith('kimi') && f.nativeActions?.includes('configure')) {
     if (Object.values(updates).some((v) => v != null)) {
       const agent = await nativeCall(source, id, { op: 'configure', options: updates });
       if (

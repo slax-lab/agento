@@ -99,7 +99,8 @@ export class Environment {
   /** @returns {Promise<{paused:boolean, image?:string} & Record<string,any>>} */
   async phoneInfo() {
     const { qr, ...state } = this.phone;
-    if (qr) {
+    if (qr && state.desktop) state.link = qr;
+    else if (qr) {
       this.image ??= QRCode.toDataURL(qr, { margin: 2, scale: 6 }).then((url) => url.split(',')[1]);
       state.image = await this.image;
     }

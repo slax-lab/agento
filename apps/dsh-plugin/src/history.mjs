@@ -1,9 +1,10 @@
+import { artifactPath } from '@agento/core/artifacts';
 import { branchText } from './branch-text.mjs';
 import { visualizeMarkdown } from './visualize.mjs';
 import { mediaBlocks, toolImage } from './media-history.mjs';
 import { splitMedia, viewedImage } from '@agento/core/media';
 import { answeredQuestions, visibleReplies } from '@agento/core/questions';
-import { turnFiles } from './git.mjs';
+import { turnFiles, mutation } from './git.mjs';
 import { createHash } from 'node:crypto';
 import { retainReplies } from '@agento/core/kimi';
 import { visibleItem } from '@agento/core/kimi-progress';
@@ -84,7 +85,25 @@ const retryFailure = (retry) => ({
 // Every record carries a key that is stable for the life of the session so the
 // journal can only grow: a key that was already sent is never sent again.
 function turnEvents(source, row, receipts, number, model, diff, retries) {
-  const items = source.items,
+  const items = source.items.flatMap(item => {
+    // Represent completed Codex additions as individual file writes for
+    // DSH's turn deliverables. Keep the original patch for the Git review.
+    if (item.type !== 'file_change' || item.outcome !== 'completed' ||
+        !Array.isArray(item.changes) || !row.cwd) return [item];
+    const calls = item.changes.map((change, i) => {
+      if (change?.kind?.type !== 'add' || typeof change.diff !== 'string') return;
+      let path;
+      try { path = artifactPath(row.cwd,change.path); } catch { return; }
+      const lines = change.diff.split('\n');
+      const content = lines.every(line => !line || line.startsWith('+'))
+        ? lines.map(line => line.slice(1)).join('\n') : change.diff;
+      return {...item,item_id:item.item_id+':add:'+i,type:'tool_call',name:'write',input:{file_path:path,content}};
+    });
+    const additions = calls.filter(Boolean);
+    if (!additions.length) return [item];
+    const other = item.changes.filter((_,i) => !calls[i]);
+    return other.length ? [{...item,changes:other,input_text:other.map(c=>c.path+'\n'+(c.diff||'')).join('\n')},...additions] : additions;
+  }),
     start = turnStart(source),
     end = turnEnd(source),
     prefix = source.turn_id + ':';
@@ -98,7 +117,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   add('step', 'step/start', step, start);
   let active;
   for (const [index, raw] of items.entries()) {
-    const item = row.provider === 'kimi' ? visibleItem(raw) : raw;
+    const item = row.provider?.startsWith('kimi') ? visibleItem(raw) : raw;
     if (!item) continue;
     const id = sessionId(JSON.stringify([row.id, source.turn_id, item.item_id]));
     if (item.type === 'user_message') {
@@ -173,14 +192,17 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       if (name==='ExitPlanMode' && item.status!=='running') {
         try { markdown=(typeof input==='string' ? JSON.parse(input) : input)?.plan; } catch { /* Incomplete KAP call. */ }
       }
-      const call = typeof markdown==='string' && markdown.trim()
+      const change = mutation(item);
+      const call = change && item.status!=='running'
+        ? {name:change.name,arguments:JSON.stringify(change.args)}
+        : typeof markdown==='string' && markdown.trim()
         ? {name:'exit_plan_mode',arguments:JSON.stringify({plan:/^#\s+\S/.test(markdown.trim())?markdown:'# 执行计划\n\n'+markdown})}
         : image
         ? { name: 'read_image', arguments: JSON.stringify({ file_path: image.path }) }
         : { name, arguments: text(input) };
       add((image ? 'image:' : 'c:') + id, 'tool/call', { ...step, callId: id, ...call }, itemTime(item));
       if (item.status !== 'running' || !running) {
-        const failed = item.status === 'failed' || item.status === 'error' || item.outcome === 'failed' || !!item.error;
+        const failed = item.status === 'failed' || item.status === 'error' || item.outcome === 'failed' || !!item.error || ['declined','cancelled','interrupted'].includes(item.outcome);
         add(
           'r:' + id,
           'tool/result',
@@ -247,7 +269,24 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
     records.splice(at, 0, ...retryRecords);
   }
   if (!running) {
-    if (turnFiles(source, diff).length) add('changes', 'workspace/changes', { turn: number }, end, false);
+    const files = turnFiles(source, diff);
+    const delivered = new Map();
+    for (const item of items) {
+      if(item.type!=='tool_call' || !['present','PresentFiles'].includes(item.name) || item.error ||
+         !['completed','success','succeeded'].includes(item.outcome||item.status))continue;
+      const paths = item.output?.files ?? item.input?.files;
+      if(!Array.isArray(paths))continue;
+      for(const file of paths) {
+        const path=typeof file==='string'?file:file?.path;
+        if(typeof path==='string' && row.cwd && path.startsWith(row.cwd+'/') && !path.split('/').includes('..'))
+          delivered.set(path,{path,...(typeof file.description==='string' && {description:file.description.slice(0,320)})});
+      }
+      if(delivered.size) {
+        add('present:'+item.item_id,'deliverables/presented',{turn:number,callId:sessionId(JSON.stringify([row.id,source.turn_id,item.item_id])),files:[...delivered.values()]},end);
+        delivered.clear();
+      }
+    }
+    if (files.length) add('changes', 'workspace/changes', { turn: number }, end, false);
     add('step-end:' + step.step, 'step/end', step, end);
     add('turn-end', 'turn/end', { turn: number, reason: endReason(source, failure) }, end);
   }

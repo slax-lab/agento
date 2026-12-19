@@ -96,7 +96,7 @@ export class SessionStats {
   }
   read(history) {
     const c = history.conversation,
-      kimi = history.row.provider === 'kimi';
+      kimi = history.row.provider?.startsWith('kimi');
     const stats = empty(),
       usage = blank();
     const turns = history.turns();
