@@ -1,3 +1,4 @@
+import { codexPlaceholder } from './codex-index';
 import { agentProfile, forwardingPeer } from './agent-profiles';
 import { interrupted, type Device, type Frame, type Item, type Session } from './kimi';
 import { classifyFailure } from './request-governor';
@@ -22,6 +23,7 @@ export const providers = [
 export type ProviderID = typeof providers[number]['id'];
 export type HubAdapter = {
   initialTitle?(device:string,session:string):Promise<string|null>;
+  inspectPlaceholder?(device: string, id: string): Promise<{ absent?: boolean; title?: string } | undefined>;
   restore(): Promise<boolean>; readonly authorized?: boolean;
   /** Retry a saved identity after a transport error, never start a login. */
   readonly retryRestore?: boolean;
@@ -370,8 +372,11 @@ export class AgentHub {
         const empty = codex && !page.items.length && !page.has_more;
         if (device.provider === 'kimi' || device.provider === 'kimi-local') {
           this.checkKimiIndex(device, page, versions);
-        } else if (!codex || page.items.length || (empty && this.emptyListings.has(id))) {
-          this.prune(device, page.items, !(page.has_more && page.next_page_token), codex && device.provider !== 'relay');
+        } else {
+          if (!codex || page.items.length || (empty && this.emptyListings.has(id))) {
+            this.prune(device, page.items, !(page.has_more && page.next_page_token), codex && device.provider !== 'relay');
+          }
+          if (this.adapters[device.provider]?.inspectPlaceholder) this.repairPlaceholders(device, versions);
         }
         if (empty) this.emptyListings.add(id); else if (page.items.length || page.has_more) this.emptyListings.delete(id);
         // Do not hold fresh rows behind a second, potentially slow archive RPC.
@@ -437,6 +442,11 @@ export class AgentHub {
     const value = sessionMetadata(device, session);
     const id = value.id;
     const previous = this.sessions.get(id);
+    if (previous && agentProfile(device).protocol === 'codex' && value.title === codexPlaceholder && !value.preview) {
+      // An empty start or an old list can arrive after the title notification.
+      value.title = previous.title || value.title;
+      value.preview = previous.preview;
+    }
     // Partial updates (for example, a rename) are not a terminal event.
     if (previous && agentProfile(device).partialActivity && session.activity == null) {
       value.isRunning = previous.isRunning;
@@ -571,6 +581,40 @@ export class AgentHub {
       this.emit();
     }
   }
+  // Pre-fix disk indexes did not record whether thread/started was ephemeral.
+  // Use the placeholder only to select candidates, never as proof of deletion.
+  private legacyPlaceholder(row: HubSession) {
+    return row.cached && row.title === codexPlaceholder && !row.preview &&
+      !!this.adapters[row.provider]?.inspectPlaceholder;
+  }
+  private repairPlaceholders(device: HubDevice, versions: Map<string, HubSession>) {
+    if (device.reconnecting || this.scanning.has(device)) return;
+    const adapter = this.adapters[device.provider]!;
+    const candidates = [...versions.values()].filter(row => this.legacyPlaceholder(row) &&
+      !row.needsAttention && !row.isRunning && this.sessions.get(row.id) === row);
+    if (!candidates.length) return;
+    const scanId = Symbol();
+    this.scanning.set(device, scanId);
+    const valid = () => this.scanning.get(device) === scanId && this.devices.get(device.id) === device &&
+      device.status === 'online' && device.access === 'ready' && !device.reconnecting &&
+      this.accounts.get(device.provider)?.authorized;
+    const scan = async () => {
+      for (const row of candidates) {
+        if (!valid()) break;
+        const { id } = row;
+        if (this.sessions.get(id) !== row) continue;
+        const result = await adapter.inspectPlaceholder!(device.remoteId, row.remoteId);
+        if (!valid() || this.sessions.get(id) !== row) continue;
+        if (result?.absent) this.remove(id);
+        else if (result) {
+          this.sessions.set(id, { ...row, cached: false, title: result.title || row.title });
+          this.emit();
+        }
+      }
+    };
+    void scan().catch(() => { /* Retry after the next successful list. */ })
+      .finally(() => { if (this.scanning.get(device) === scanId) this.scanning.delete(device); });
+  }
   // Validate only rows that predate this request. Additional pages are for ID
   // membership, never for replaying activity, populating the sidebar or moving
   // the user's pagination cursor. First paint and other devices do not wait.
@@ -631,7 +675,7 @@ export class AgentHub {
     const oldest = items.reduce((min, item) => { const at = Date.parse(item.updated_at); return Number.isFinite(at) && at < min ? at : min; }, Infinity);
     const fresh = Date.now() - 60000;
     for (const [id, row] of this.sessions) {
-      if (row.deviceId !== device.id || listed.has(id) || row.isRunning) continue;
+      if (row.deviceId !== device.id || listed.has(id) || row.isRunning || this.legacyPlaceholder(row)) continue;
       if (check && (!check.remaining.has(row.remoteId) || check.versions.get(id) !== row || row.needsAttention && !row.cached)) continue;
       const at = Date.parse(row.updatedAt);
       if (Number.isFinite(at) && at > fresh && !row.cached) continue;

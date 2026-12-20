@@ -1,3 +1,4 @@
+import { codexName, codexPlaceholder, inspectCodexThread, listedCodexThread } from './codex-index';
 import { newCheckout } from './codex-worktree';
 import { codexAccess, codexPermission, codexPermissions } from './codex-permissions';
 import { CodexDetails } from './codex-detail';
@@ -31,9 +32,6 @@ const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 export const codexActiveWriter = /thread \S+ already has an active writer/i;
 export const codexActiveWriterStatus = '这个对话正在另一个 Codex 窗口中打开，这里只能查看';
-function subagent(thread:any) {
-  return Boolean(thread.parentThreadId || thread.source?.subAgent?.thread_spawn || thread.source?.subAgent?.threadSpawn);
-}
 function pendingFlag(status:any) {
   return status?.activeFlags?.includes('waitingOnUserInput') ? 'question' : status?.activeFlags?.includes('waitingOnApproval') ? 'approval' : undefined;
 }
@@ -41,7 +39,7 @@ export function codexSession(thread: any): Session {
   // thread/list recency survives missed device notifications. updatedAt also
   // advances on replies and metadata writes and is used for reconciliation.
   const recency = unixTime(thread.recencyAt);
-  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), ...(recency && { user_message_at: recency }), ...(pendingFlag(thread.status) && { pending_interaction:pendingFlag(thread.status) }), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
+  return { id: thread.id, title: codexName(thread) || thread.preview?.slice(0, 90) || codexPlaceholder, last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), ...(recency && { user_message_at: recency }), ...(pendingFlag(thread.status) && { pending_interaction:pendingFlag(thread.status) }), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
 // Legacy approvals (execCommandApproval, applyPatchApproval) name the thread `conversationId`.
 const threadOf = (p: any): string | undefined => p?.threadId ?? p?.conversationId;
@@ -504,8 +502,11 @@ export class CodexClient {
   onTitle?: (device: string, thread: string, title: string) => void;
   onReading?: (device: string, frame: Frame) => void;
   onUsage?: (device: string, frame: Frame) => void;
+  private readonly announcedNames = new WeakMap<AppStream, Map<string, string>>();
   private observeUsage(device: string, stream: AppStream) {
     const generation = this.connectionGeneration;
+    const names = new Map<string, string>();
+    this.announcedNames.set(stream, names);
     const subscriptions = this.subscriptionsFor(device);
     if (subscriptions) stream.subscribeClose(() => subscriptions.disconnected(stream));
     stream.subscribe(message => {
@@ -520,8 +521,15 @@ export class CodexClient {
           .then(result => reply(true, JSON.stringify(result)), error => reply(false, String(error))).catch(() => {});
       }
       if (generation === this.connectionGeneration && message.method === 'thread/name/updated' &&
-          typeof p?.threadId === 'string' && typeof p.threadName === 'string' && p.threadName.trim())
+          typeof p?.threadId === 'string' && typeof p.threadName === 'string' && p.threadName.trim()) {
+        // The device may announce the title before its first row or while an
+        // older page is in flight. Keep this bounded and scoped to one socket.
+        names.delete(p.threadId);
+        names.set(p.threadId, p.threadName.trim());
+        if (names.size > 256) names.delete(names.keys().next().value!);
         this.onTitle?.(device, p.threadId, p.threadName.trim());
+      }
+      if (message.method === 'thread/deleted') names.delete(p?.threadId);
       if (generation === this.connectionGeneration && message.method === 'thread/readState/changed' && p?.threadId && p.readState) {
         this.readStates.set(device + ':' + p.threadId, p.readState);
         this.onReading?.(device, { type: 'read_state', session_id: p.threadId, unread: p.readState.firstUnread != null });
@@ -581,13 +589,21 @@ export class CodexClient {
     }
     return promise;
   }
+  async inspectPlaceholder(device: string, id: string) {
+    const stream = await this.connections.get(device);
+    if (!stream || stream.isClosed || this.freshThreads.get(this.threadKey(device, id)) === stream) return;
+    return inspectCodexThread(stream, id);
+  }
   async sessions(device: string, cursor?: string) {
     const before = new Map(this.readStates);
-    const page = await (await this.stream(device)).rpc('thread/list', {
+    const stream = await this.stream(device);
+    const names = this.announcedNames.get(stream);
+    const previousNames = new Map(names);
+    const page = await stream.rpc('thread/list', {
       limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}),
     }, this.local ? undefined : 90000);
     if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
-    const threads = page.data.filter((t: any) => !subagent(t));
+    const threads = page.data.filter(listedCodexThread);
     const writes: Promise<unknown>[] = [];
     for (const t of threads) {
       const key = device + ':' + t.id;
@@ -608,7 +624,11 @@ export class CodexClient {
     if (writes.length) await Promise.allSettled(writes);
     const items = threads.map((t: any) => {
       const state = this.readStates.get(device + ':' + t.id);
-      return { ...codexSession(t), ...(state && { unread: state.firstUnread != null }) };
+      const name = names?.get(t.id);
+      const currentName = codexName(t);
+      const newer = name && (name !== previousNames.get(t.id) || !currentName);
+      if (name && !newer && name !== currentName) names?.delete(t.id);
+      return { ...codexSession(t), ...(newer && { title: name }), ...(state && { unread: state.firstUnread != null }) };
     });
     return { items, has_more: !!page.nextCursor, next_page_token: page.nextCursor };
   }
@@ -618,7 +638,7 @@ export class CodexClient {
   }
   async archivePage(device: string, cursor?: string) {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true, ...(cursor && { cursor }) });
-    return { items: page.data.filter((t: any) => !subagent(t)).map(codexSession), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+    return { items: page.data.filter(listedCodexThread).map(codexSession), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
   }
   async unarchive(device: string, session: string) {
     const { thread } = await (await this.stream(device)).rpc('thread/unarchive', { threadId: session });
@@ -1319,7 +1339,13 @@ export class CodexClient {
           }
           if (!session && method === 'thread/status/changed' && p.threadId && p.status)
             onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status), pendingKind:pendingFlag(p.status)});
-          if (method === 'thread/started' && p.thread && !subagent(p.thread) && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });
+          if (method === 'thread/started' && listedCodexThread(p.thread) &&
+              (!this.subscriptions || !session || p.thread.id === session)) {
+            const title = this.announcedNames.get(stream)?.get(p.thread.id);
+            onFrame({ type: 'session', change: 'created', session: {
+              ...codexSession(p.thread), ...(title && { title }),
+            } });
+          }
           // Read revisions belong to the device stream, not just the selected
           // thread. Apply them even during bootstrap so a subsequent read
           // receipt never uses the stale revision from thread/list.

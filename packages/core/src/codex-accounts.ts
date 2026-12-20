@@ -184,6 +184,7 @@ export class CodexAccounts {
     };
   }
   sessions = this.route(c => c.sessions);
+  inspectPlaceholder = this.route(c => c.inspectPlaceholder);
   archived = this.route(c => c.archived);
   archivePage = this.route(c => c.archivePage);
   unarchive = this.route(c => c.unarchive);
