@@ -3,12 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { signAndroid } from '../../scripts/android-release.mjs';
 import { buildLocal } from '../../scripts/mobile-local.mjs';
 test('mobile local build has one cross-platform lock and cleans before continuing, even after a delivery failure', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'mobile-test-'));
   t.after(() => rm(home, { recursive: true }));
   const events: string[] = [];
-  const argv: [string,string,string,...string[]] = ['all', '--', 'deliver', '{platform}', '{artifact}'];
+  const argv: [string, string, string, ...string[]] = [
+    'all',
+    '--',
+    'deliver',
+    '{platform}',
+    '{artifact}',
+  ];
   let prior = '';
   const invoke = async (program: string, args: string[], env: any) => {
     if (program === 'npx') {
@@ -25,8 +32,36 @@ test('mobile local build has one cross-platform lock and cleans before continuin
       if (args[0] === 'android') throw Error('delivery failed');
     }
   };
-  await assert.rejects(buildLocal(argv, invoke, home), /delivery failed/);
-  assert.deepEqual(events, ['ios', 'deliver', 'android', 'deliver']);
+  await assert.rejects(
+    buildLocal(argv, invoke, home, async (apk) => {
+      assert.ok(apk.endsWith('.apk'));
+      events.push('sign');
+    }),
+    /delivery failed/,
+  );
+  assert.deepEqual(events, ['ios', 'deliver', 'android', 'sign', 'deliver']);
   await assert.rejects(stat(prior), { code: 'ENOENT' });
   assert.deepEqual(await readdir(home), []);
+});
+
+test('release signing blocks delivery when the certificate differs', async () => {
+  const env = { AGENTO_ANDROID_KEYSTORE: 'package.json' };
+  const fake = async () => ({ stdout: 'Signer #1 certificate SHA-256 digest: ' + '0'.repeat(64) });
+  await assert.rejects(signAndroid('fixture.apk', env, fake), /does not match/);
+});
+
+test('release verification accepts matching Android build tools 36 and 37 signer labels', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'agento-sign-test-'));
+  t.after(() => rm(dir, { recursive: true }));
+  const digest = '5bb6a5f1cbb4752ab0b3d321ec76656d56dbeb161e50617553afd698193c60d8';
+  const apk = join(dir, 'fixture.apk');
+  const env = { AGENTO_ANDROID_KEYSTORE: 'package.json' };
+  for (const label of ['Signer #1', 'V3.0 Signer:']) {
+    const fake = async (_program: string, args: string[]) => {
+      if (args[0] === 'sign') await writeFile(args[args.indexOf('--out') + 1], 'signed');
+      return { stdout: label + ' certificate SHA-256 digest: ' + digest + '\n' };
+    };
+    await signAndroid(apk, env, fake);
+    assert.equal((await stat(apk)).size, 6);
+  }
 });

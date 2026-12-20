@@ -6,6 +6,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { signAndroid } from './android-release.mjs';
+
 const mobile = fileURLToPath(new URL('../apps/mobile/', import.meta.url));
 const run = (program, args, env) =>
   new Promise((resolve, reject) => {
@@ -23,7 +25,12 @@ const run = (program, args, env) =>
     });
   });
 
-export async function buildLocal([platform, separator, program, ...args], invoke = run, home = homedir()) {
+export async function buildLocal(
+  [platform, separator, program, ...args],
+  invoke = run,
+  home = homedir(),
+  sign = signAndroid,
+) {
   const plans = { ios: ['ios'], android: ['android'], all: ['ios', 'android'] };
   if (!Object.hasOwn(plans, platform) || separator !== '--' || !program || !args.includes('{artifact}'))
     throw Error('Usage: npm run mobile:local -- ios|android|all -- command ... {artifact} ...');
@@ -81,6 +88,7 @@ export async function buildLocal([platform, separator, program, ...args], invoke
         );
         const file = await stat(artifact);
         if (!file.isFile() || !file.size) throw Error('本机没有生成可交付的安装包');
+        if (target === 'android') await sign(artifact, env);
         await invoke(
           program,
           args.map((a) => (a === '{platform}' ? target : a === '{artifact}' ? artifact : a)),

@@ -8,7 +8,7 @@
       "android": {
         "buildType": "apk",
         "autoIncrement": true,
-        "credentialsSource": "remote"
+        "withoutCredentials": true
       },
       "ios": {
         "autoIncrement": true,
