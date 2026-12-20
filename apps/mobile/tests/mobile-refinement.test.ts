@@ -393,3 +393,21 @@ test('phone shows each forwarded Agent grant and falls back only for legacy pair
   ]);
   assert.equal(forwardingRows({...peer,provider:'claude'})[0].value,'可执行');
 });
+
+test('disk arriving after live list restores only visible previews, never a live or removed chat', async () => {
+  const f = fixture();
+  try {
+    f.frame({type:'event',event:'snapshot',data:snapshot(['a','b'])});
+    const selected = f.client.select('a');
+    f.client.hydrate(snapshot(['a','b','deleted']), [['a',chat('cached')],['b',chat('next')],['deleted',chat('deleted')]]);
+    assert.equal(f.state().conversation.turns[0].items[0].text,'cached');
+    assert.equal(f.state().capabilities,null);
+    f.reply('select'); await selected;
+    const next = f.client.select('b');
+    assert.equal(f.state().conversation.turns[0].items[0].text,'next');
+    f.reply('select'); await next;
+    const removed = f.client.select('deleted');
+    assert.equal(f.state().conversation.turns.length,0);
+    f.reply('select'); await removed;
+  } finally { f.client.stop(); }
+});

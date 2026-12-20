@@ -3,6 +3,8 @@ import { agentProfile } from '@agento/core/agent-profiles';
 import { nativeCall } from './session-mirror.mjs';
 import { randomUUID } from 'node:crypto';
 import { pinImportedSession } from './workspaces.mjs';
+import { orderedGroups } from './sidebar-order.mjs';
+import { folderPrefix } from './folders.mjs';
 import { sessionId } from './history.mjs';
 
 // Translate only imported sessions. Never pass a phone-supplied DSH id to the registry.
@@ -54,10 +56,13 @@ export async function phoneAction(source, method, input) {
     }
   }
   const keys = ids => ids.map(k => source.rows.get(k)?.row.id).filter(Boolean);
+  const folders = (visibleView(source.preferences.state).folders || []).map(f => ({
+    workspaceId: folderPrefix + f.id, sessionIds: f.members, folder: f,
+  }));
   return {
     pins: keys(registry?.pinnedSessionIds || []),
-    folders: (visibleView(source.preferences.state).folders || []).map(f => ({
-      id: f.id, name: f.name, pinned: f.pinned, members: keys(f.members),
+    folders: orderedGroups(folders, source.preferences.state).map(({folder: f, sessionIds}) => ({
+      id: f.id, name: f.name, pinned: f.pinned, members: keys(sessionIds),
     })),
   };
 }

@@ -1,4 +1,4 @@
-import { PhoneChannel, validSecret, type PhoneKey } from './sealed';
+import { framing, PhoneChannel, validSecret, type PhoneKey } from './sealed';
 import type { Socket } from '@agento/core/kimi';
 
 export type RelaySocket = Omit<Socket, 'onclose'> & { onclose: null | ((event?: { code?: number }) => void) };
@@ -34,6 +34,7 @@ export class RelayTransport {
   private ws?: RelaySocket;
   private timer?: ReturnType<typeof setTimeout>;
   private watchdog?: ReturnType<typeof setInterval>;
+  private disconnect?: () => void;
   private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private stopped = true;
   private serial = 0;
@@ -64,7 +65,19 @@ export class RelayTransport {
       this.options.status('连接中断，正在自动重连', false);
       this.timer = setTimeout(() => this.open(), Math.min(30000, 1000 * 2 ** Math.min(this.attempts++, 5)) + Math.random() * 500);
     };
-    this.watchdog = setInterval(() => { if (Date.now() - this.lastFrame > 65000) close(); }, 5000);
+    this.disconnect = close;
+    let verified = 0, probe = 0;
+    this.watchdog = setInterval(() => {
+      const now = Date.now();
+      if (now - this.lastFrame > 65000) return close();
+      if (!this.phone?.multipart || !verified) return;
+      // Relay pings only prove reachability of the relay, not the paired host.
+      if (now - verified > 45000) return close();
+      if (now - Math.max(verified, probe) >= 15000) {
+        probe = now;
+        try { this.send({ type: 'probe' }); } catch { close(); }
+      }
+    }, 5000);
     ws.onopen = () => { if (this.ws === ws) ws.send(JSON.stringify({ type: 'auth', ...this.options.auth })); };
     ws.onmessage = event => {
       if (this.ws !== ws) return;
@@ -78,6 +91,7 @@ export class RelayTransport {
         if (this.phone) {
           if (value.type === 'ready' || value.type === 'host') {
             clearTimeout(this.handshake);
+            verified = probe = 0;
             this.phone.reset();
             this.options.message({ type: value.type, online: false });
             if (value.online) {
@@ -93,10 +107,19 @@ export class RelayTransport {
           // A host-disconnect notice can overtake its last frames. Discard them
           // without losing the authenticated relay socket or a later revocation.
           if (!this.phone.started) return;
-          value = this.phone.receive(value);
+          const decoded = this.phone.receive(value);
+          verified = Date.now();
+          if (!decoded) return;
+          value = decoded;
+          if (value.type === 'event' && value.event === 'heartbeat') return;
+          if (value.type === 'event' && value.event === 'sync.failed') {
+            close();
+            this.options.status(value.error || '同步失败，正在重连', false);
+            return;
+          }
           if (value.type === 'welcome') {
             clearTimeout(this.handshake);
-            this.send({ type: 'confirm' });
+            this.send({ type: 'confirm', framing });
             this.options.message({ type: 'host', online: true });
             return;
           }
@@ -111,9 +134,32 @@ export class RelayTransport {
     ws.onclose = event => { if (this.ws !== ws) return; if (event?.code === 4401) { this.stop(); this.options.unauthorized(); } else close(); };
     ws.onerror = close;
   }
-  send(value: RelayMessage) { if (!this.ws || !this.connected) throw new Error('中转连接尚未就绪'); this.ws.send(JSON.stringify(this.phone ? this.phone.wrap(value) : value)); }
+  reconnect() { this.disconnect?.(); }
+  send(value: RelayMessage) {
+    if (!this.ws || !this.connected) throw new Error('中转连接尚未就绪');
+    if (!this.phone) {
+      const packet = JSON.stringify(value);
+      try { return this.ws.send(packet); }
+      catch (error) {
+        // After a partial write the peer cannot accept the next encrypted packet.
+        this.reconnect();
+        throw error;
+      }
+    }
+    let started = false;
+    try {
+      for (const packet of this.phone.packets(value)) {
+        started = true;
+        this.ws.send(JSON.stringify(packet));
+      }
+    } catch (error) {
+      // A partially sent stream cannot reuse the current key epoch.
+      if (started) this.disconnect?.();
+      throw error;
+    }
+  }
   request(method: string, params: any = {}): Promise<any> {
-    if (this.pending.size >= 32) return Promise.reject(new Error('操作过多，请稍后重试'));
+    if (this.pending.size >= 16) return Promise.reject(new Error('操作过多，请稍后重试'));
     const id = `${Date.now()}-${++this.serial}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('操作等待超时。请查看最新会话，避免重复提交。')); }, 60000);

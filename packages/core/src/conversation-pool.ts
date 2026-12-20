@@ -1,3 +1,4 @@
+import { SessionControls } from './session-controls';
 import { emptyConversation, reduceFrame, type Conversation, type Frame } from './kimi';
 import { noCapabilities, type AgentCapabilities, type ChatAgent } from './agent';
 export type CachedConversation = { conversation: Conversation; capabilities: AgentCapabilities };
@@ -6,18 +7,24 @@ export class ConversationPool {
   private entries = new Map<string, PooledConversation>();
   private retained = new Set<string>();
   private waiters = new Map<string, Set<() => void>>();
+  private live = new WeakMap<PooledConversation, SessionControls>();
   private discovery = new WeakMap<PooledConversation, Promise<unknown>>();
   private catalogs = new WeakMap<PooledConversation, { until: number; value: Promise<AgentCapabilities> }>();
   async controls(entry: PooledConversation) {
     const current = this.catalogs.get(entry);
-    if (current && current.until > Date.now()) return current.value;
+    if (current && current.until > Date.now()) {
+      await current.value;
+      if (this.entries.get(entry.key) !== entry) throw Error('会话已切换');
+      return entry.capabilities;
+    }
     if (!entry.client.controls) {
       await this.discovery.get(entry);
       return entry.capabilities;
     }
+    const apply = this.live.get(entry)!.discovery();
     const value = entry.client.controls(entry.device, entry.session, entry.cwd).then(caps => {
       if (this.entries.get(entry.key) !== entry) throw Error('会话已切换');
-      entry.capabilities = { ...caps, ...(entry.capabilities.readOnly && { readOnly:entry.capabilities.readOnly }) };
+      apply(caps);
       this.changed(entry); this.notify(entry.key);
       return entry.capabilities;
     });
@@ -44,9 +51,11 @@ export class ConversationPool {
   connectedKeys() { return [...this.entries.values()].filter(e => e.loaded && e.status === '已连接').map(e => e.key); }
   hydrate(key: string, value: CachedConversation) {
     const entry = this.entries.get(key);
-    if (!entry || entry.loaded) return;
-    entry.conversation = { ...value.conversation, interactions: [], error: undefined };
-    entry.capabilities = value.capabilities || noCapabilities();
+    if (!entry || entry.loaded || entry.conversation.turns.length) return;
+    // The provider can publish controls and pending requests before history.
+    // A disk snapshot supplies history only, never permissions or live state.
+    const { turns, hasMore, plans, diffs } = value.conversation;
+    entry.conversation = { plans, diffs, ...entry.conversation, turns, hasMore };
     this.changed(entry);
   }
   constructor(private changed: (entry: PooledConversation, frame?: Frame) => void, private limit = 6) {}
@@ -59,15 +68,16 @@ export class ConversationPool {
     const capabilities = { ...noCapabilities(), ...client.attachmentCapabilities };
     entry = { key, client, device, session, cwd, conversation: emptyConversation(), status: '正在连接', capabilities, touched: Date.now(), loaded: false };
     this.entries.set(key, entry); const current = entry;
+    const controls = new SessionControls(current);
+    this.live.set(current, controls);
+    const apply = controls.discovery();
     current.stop = client.watch(device, session, frame => {
       if (this.entries.get(key) !== current) return;
-      if (frame.type === 'capabilities') current.capabilities = { ...frame.capabilities, ...(current.capabilities.readOnly && !frame.capabilities.readOnly ? { readOnly: current.capabilities.readOnly } : {}) };
-      else if (frame.type === 'read_only') { const { readOnly: _, ...rest } = current.capabilities; current.capabilities = frame.reason ? { ...rest, readOnly: frame.reason } : rest; }
-      else current.conversation = reduceFrame(current.conversation, frame);
+      if (!controls.frame(frame)) current.conversation = reduceFrame(current.conversation, frame);
       if (frame.type === 'turns') current.loaded = true;
       this.changed(current, frame); this.notify(key, frame);
     }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
-    const discovery = client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current && !this.catalogs.has(current)) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); this.notify(key); } }).catch(() => {});
+    const discovery = client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current && !this.catalogs.has(current)) { apply(caps); this.changed(current); this.notify(key); } }).catch(() => {});
     if (discovery) this.discovery.set(current,discovery);
     this.trim(key); return current;
   }

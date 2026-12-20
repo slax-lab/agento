@@ -1,3 +1,4 @@
+import { requireWritable } from '@agento/core/presence';
 import type { HubDevice, HubSession } from '@agento/core/hub';
 import type { KimiClient } from '@agento/core/kimi';
 import type { CodexClient } from '@agento/core/codex';
@@ -138,8 +139,7 @@ const adapters: Record<string, Adapter> = {
 // Resolve the transport before choosing an adapter. Only the host may open its own local paths.
 export async function sharing(method: 'sharingOptions' | 'newWorktree', params: Params) {
   const device = hub.device(params.deviceId);
-  if (device.access !== 'ready' || device.status !== 'online' || device.browseOnly)
-    throw Error('请检查共享设备与执行权限');
+  requireWritable(device);
   const roots = workspaceRoots(params.cwd, params.additionalDirs ?? []);
   const row = params.resume && hub.session(params.resume.key);
   if (params.resume && (!row || row.deviceId !== device.id || !row.cwd || row.cwd !== params.resume.cwd))

@@ -2,6 +2,7 @@ import { readdir, realpath } from 'node:fs/promises';
 import { projectPath } from '@agento/core/project-folders';
 import type { AgentCapabilities, ChatAgent } from '@agento/core/agent';
 import type { HubSession } from '@agento/core/hub';
+import { canRewind, attachmentSupport } from '@agento/core/session-controls';
 import { agentProfile } from '@agento/core/agent-profiles';
 import type { NativeRequest } from '@agento/core/session-native';
 
@@ -137,6 +138,7 @@ export function desktopCapabilities(api: ChatAgent, row: HubSession, caps: Agent
   const protocol = agentProfile(row).protocol;
   return {
     ...caps,
+    ...attachmentSupport(row, caps),
     workspaceFiles: !!row.cwd?.startsWith('/') && row.cwd !== '/',
     workspaceDiff: !!api.workspaceDiff && !!caps.workspaceDiff,
     nativeActions: api.native ? filterActions(caps.nativeActions) : [],
@@ -144,7 +146,7 @@ export function desktopCapabilities(api: ChatAgent, row: HubSession, caps: Agent
     nativeWriter: !!api.native && (protocol === 'kimi' || !!api.canQueue?.('localhost', row.remoteId)),
     review: !!api.review && !!caps.review,
     steer: !!api.steer && !!caps.steer,
-    rollback: !!api.revert && (api.canRevert?.('localhost', row.remoteId) ?? !!caps.rollback),
+    rollback: canRewind(api, 'localhost', row.remoteId, caps),
     compact: !!api.compact && !!caps.compact,
     goalControl: !!api.native && !!caps.goalControl,
   };

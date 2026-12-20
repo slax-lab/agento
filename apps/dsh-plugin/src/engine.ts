@@ -31,7 +31,8 @@ import { emptyConversation, type Frame, type KimiClient } from '@agento/core/kim
 import { usesNativeCLI, localAgentIDs } from '@agento/core/local-launch';
 
 import { codexDeliveryPath } from '@agento/core/artifacts';
-import { cloudProviders, sessionMetadata } from '@agento/core/hub';
+import { canRewind } from '@agento/core/session-controls';
+import { sessionMetadata } from '@agento/core/hub';
 import { activity } from '@agento/core/activity';
 import {
   asyncReply,
@@ -50,23 +51,21 @@ function features(key: string) {
   const caps = entry?.capabilities;
   const cached = cachedOptions(device.id);
   const early = device.provider.startsWith('kimi') ? (clients[device.provider] as KimiClient).cachedModels(device.remoteId) : undefined;
-  const sessionCatalog = (usesNativeCLI(row.provider) || row.provider==='hermes-web' || row.provider==='openclaw') && entry?.loaded;
+  const sessionCatalog = agentProfile(row).sessionCatalog && entry?.loaded;
   const models = sessionCatalog || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
     prediction: watches.get(key)?.prediction.value,
     canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
-    ...((row.provider === 'codex' || row.provider.startsWith('kimi') || row.provider==='relay' || usesNativeCLI(row.provider) || cloudProviders.some(id => row.provider === id)) && {
-      reconnecting: !caps?.readOnly && (device.status !== 'online' || !entry?.loaded || entry.status !== '已连接'),
-    }),
+    reconnecting: !caps?.readOnly && (device.status !== 'online' || !!device.reconnecting || !entry?.loaded || entry.status !== '已连接'),
     readOnly: caps?.readOnly,
     permissions: sessionCatalog ? caps?.permissions : caps?.permissions ?? cached?.permissions,
     permission: entry?.conversation.permission,
     nativeWriter: caps?.nativeWriter || row.provider.startsWith('kimi') || clients[row.provider].canQueue?.(device.remoteId,row.remoteId),
     nativeQueue: row.provider.startsWith('codex') || caps?.nativeQueue,
-    rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && entry.client.revert && !caps?.readOnly &&
-      (entry.client.canRevert?.(entry.device, entry.session) ?? caps?.rollback)),
+    rollback: !!(device.status === 'online' && entry?.loaded && entry.status === '已连接' && !caps?.readOnly &&
+      canRewind(entry.client, entry.device, entry.session, entry.capabilities)),
     models,
     ...(caps?.readOnly ? {goal:false} : caps?.goal && {goal:true}),
     workspaceFiles: !!caps?.workspaceFiles,
@@ -487,8 +486,8 @@ async function dispatch(method: string, params: any) {
     watches.get(params.key)?.prediction.clear();
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
-    if ((method === 'send' || method === 'steer') && (row.provider === 'codex' || row.provider === 'relay' || row.provider.startsWith('kimi') || usesNativeCLI(row.provider)) &&
-        (!entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
+    if ((method === 'send' || method === 'steer') &&
+        (device.reconnecting || !entry.loaded || entry.status !== '已连接')) throw Error(device.name + ' 设备重连中，消息尚未发送');
     if (method === 'send' && params.options && (params.options.plan != null || params.options.mode || params.options.swarm != null ||
       params.options.goal || params.options.skillName || /^\/[\w.:-]+(?:\s|$)/.test(params.text || '')))
       await pool.controls(entry);
@@ -527,7 +526,7 @@ async function dispatch(method: string, params: any) {
               messageId: params.messageId,
               options: { ...params.options, replyTurnId: pending.request.asyncTurn },
             })
-          : command('answer', { key: params.key, interaction: pending.id, body }),
+          : command('answer', { key: params.key, interaction: pending.id, body, expected: params.expected }),
       );
     }
   }
@@ -553,7 +552,7 @@ async function dispatch(method: string, params: any) {
     return page;
   }
   watches.get(key)?.close();
-  const sync = new ChatSync();
+  const sync = new ChatSync(true);
   // Kimi won't predict while the just-finished main loop is settling.
   // Codex must request immediately on the existing writer before it detaches.
   const prediction = new PromptPrediction(agentProfile(row).settleMs ?? 0);
@@ -607,9 +606,8 @@ async function dispatch(method: string, params: any) {
     if (!closed && !timer) timer = setTimeout(publish, lastFeatures ? 64 : 12);
   }
   try {
-    const cached = await platformCall<CachedConversation | null>('conversationCacheRead', {
-      key,
-    }).catch(() => null);
+    const cached = pool.get(key)?.conversation.turns.length ? null :
+      await platformCall<CachedConversation | null>('conversationCacheRead', { key }).catch(() => null);
     if (closed) return null;
     const current = hub.findDevice(row.deviceId);
     if (!current || (current.access !== 'ready' && !current.offlineCache)) throw Error('请先完成设备配对');
@@ -626,7 +624,7 @@ async function dispatch(method: string, params: any) {
     entry.client.setSuggestions?.(entry.device, entry.session,watch.suggestions);
     // A cached transcript cannot attest to the active sandbox on a new connection.
     if (cached?.conversation && !entry.loaded && !entry.conversation.turns.length)
-      pool.hydrate(key, { conversation: { ...cached.conversation, permission: entry.conversation.permission }, capabilities: entry.capabilities });
+      pool.hydrate(key, cached);
     function readPool(frame?: Frame) {
       const entry = pool.get(key);
       if (watch.suggestions) prediction.observe(entry, frame, schedule);

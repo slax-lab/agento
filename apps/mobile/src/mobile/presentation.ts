@@ -1,7 +1,7 @@
 import { forwardingPeer, sourceAgent } from '@agento/core/agent-profiles';
 import { visibleItem } from '@agento/core/kimi-progress';
 import { deviceOnline } from '@agento/core/presence';
-import { splitMedia } from '@agento/core/media';
+import { splitMedia, viewedImage } from '@agento/core/media';
 import { answeredQuestions, visibleReplies } from '@agento/core/questions';
 import type { Sidebar } from '@agento/transport/mobile';
 import type { HubDevice, HubSnapshot, HubSession } from '@agento/core/hub';
@@ -233,7 +233,16 @@ export function createTranscriptView() {
           next[i] = headed.get(row)!;
         }
       }
-      rows = next.reverse();
+      // Insertion, deletion and regrouping change turn identity. Preserve
+      // memoized row props wherever membership and presentation are identical.
+      const old = new Map(rows.map(r => [r.id, r]));
+      rows = next.reverse().map(row => {
+        const prior = old.get(row.id);
+        return prior && prior.kind === row.kind && prior.turn === row.turn &&
+          prior.header === row.header && prior.opener === row.opener && prior.last === row.last &&
+          prior.running === row.running && prior.items.length === row.items.length &&
+          prior.items.every((item, i) => item === row.items[i]) ? prior : row;
+      });
     }
     previous = turns;
     return rows;
@@ -308,6 +317,16 @@ export function displayCommand(value: string) {
   }
   return text;
 }
+// Do not stringify megabytes of encoded pixels into the tool log.
+export function activityResult(item: Item) {
+  const media = viewedImage(item);
+  const raw: unknown = item.output;
+  const text = typeof raw === 'string' ? raw : Array.isArray(raw) && media?.images.length
+    ? raw.map(part => typeof part === 'string' ? part : part?.text).filter(Boolean).join('\n')
+    : raw != null ? JSON.stringify(raw, null, 2) : item.error ? String(item.error) : '';
+  return { text, media };
+}
+
 export function activityDetail(item: Item) {
   if (item.type === 'reasoning') return '';
   const kind = activityKind(item), summary = toolSummary(item);

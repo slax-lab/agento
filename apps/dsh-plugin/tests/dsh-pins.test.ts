@@ -84,3 +84,35 @@ test('disappearance is reversible, an archive confirmed on another device clears
   await source.archives.replace('codex', new Map([[codex, sessions[1]]]));
   assert.deepEqual(registry.pinnedSessionIds, ['native']);
 });
+
+test('native reorder returns complete groups and session view, survives restart and is scoped per layout', async () => {
+  const {sidebarRoutes} = await import('../src/sidebar-order.mjs');
+  const {SidebarPreferences} = await import('../src/sidebar-view.mjs');
+  let global: any;
+  const storage = { backend: {get:()=>({kv:{open:async()=>({
+    loadAll: async()=>({global}),setGlobal:async (v:any)=>{global=structuredClone(v);},close:async()=>{}
+  })}})} };
+  const prefs = new SidebarPreferences(storage);
+  await prefs.ready;
+  const rows = new Map(['a','b','c'].map((id,i)=>['agent-connect-'+id,{row:{cwd:'/p'},summary:{updatedAt:i,projections:{values:{
+    agentConnectOrigin:{id:i===2?'z':'y',device:'mac',agent:i===2?'Z':'Y'}
+  }}}}]));
+  const src = {preferences:prefs,nativeProjects:[],rows,localIds:new Set(),invalidateGroups(){}};
+  const routes = sidebarRoutes(src,projectFeed);
+  const [one,two] = projectFeed(src,[]);
+  const original = () => { throw Error('native registry must not see synthetic identities'); };
+  assert.deepEqual(await routes.insertBefore(original,{workspaceId:two.workspaceId,beforeWorkspaceId:one.workspaceId}),{workspaceIds:[two.workspaceId,one.workspaceId]});
+  const {workspace} = await routes.insertSessionBefore(original,{workspaceId:one.workspaceId,sessionId:'agent-connect-a'});
+  assert.deepEqual(workspace.sessionIds,['agent-connect-b','agent-connect-a']);
+  await assert.rejects(routes.insertSessionBefore(original,{workspaceId:one.workspaceId,sessionId:'agent-connect-c'}),/已变化/);
+  await prefs.close();
+  src.preferences = new SidebarPreferences(storage);
+  await src.preferences.ready;
+  assert.deepEqual(projectFeed(src,[]),[two,workspace]);
+  await src.preferences.select('flat');
+  assert.equal(projectFeed(src,[]).length,1);
+  await src.preferences.edit({action:'create', name:'F'},()=> 'f');
+  assert.equal((await routes.rename(original,{workspaceId:'agent-connect-view/folder/f',title:'G'})).workspace.title,'G');
+  assert.deepEqual(await routes.delete(original,{workspaceId:'agent-connect-view/folder/f'}),{deleted:true});
+  await src.preferences.close();
+});

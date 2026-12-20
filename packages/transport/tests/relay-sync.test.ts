@@ -54,3 +54,23 @@ test('session lists send only changed rows', () => {
   phone = applySnapshotPatch(phone, patch); assert.deepEqual(phone.sessions.map(s => s.id), ['ccc', 'a']);
   assert.equal(sync.next(snap([row('a', 'renamed'), row('ccc')])), null);
 });
+
+test('negotiated item patches add, move and remove tools without repeating their output', () => {
+  const sync = new ChatSync(true), legacy = new ChatSync();
+  let c = start();
+  const big = { item_id: 'large', type: 'tool_call', status: 'ended', output: 'x'.repeat(200 * 1024) };
+  const next = { item_id: 'new', type: 'assistant_message', text: 'one' };
+  c.turns[0].items.push(big);
+  let remote = applyChatPatch(emptyConversation(), structuredClone(sync.next(c)!));
+  legacy.next(c);
+  const old = remote.turns[0].items.at(-1);
+  for (const items of [[...c.turns[0].items, next], [next, big], [big, { ...next, text: 'one two' }], []]) {
+    c = { ...c, turns: [{ ...c.turns[0], items }] };
+    const patch = structuredClone(sync.next(c)!);
+    assert.ok(JSON.stringify(patch).length < 300);
+    remote = applyChatPatch(remote, patch);
+    assert.deepEqual(remote, c);
+    if (items.length) assert.equal(remote.turns[0].items.find(i => i.item_id === 'large'), old);
+    assert.ok((legacy.next(c) as any).turns[0].turn);
+  }
+});

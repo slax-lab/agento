@@ -5,7 +5,7 @@ export type Attachment = { id: string; name: string; mime: string; size: number;
 export type Skill = { name: string; description: string; path?: string };
 /** A model the host offers. `efforts` are the reasoning levels it advertises; `group` is its provider. */
 export type ModelOption = { isDefault?: boolean; id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
-export type AgentCapabilities = { mode?: string; permissions?: { id: string; name: string; detail?: string }[]; images: boolean; audio?: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; swarm?: boolean; tower?: boolean; goalControl?: boolean; nativeQueue?: boolean; nativeWriter?: boolean; nativeActions?: string[]; review?: boolean; steer?: boolean; rollback?: boolean; workspaceFiles?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
+export type AgentCapabilities = { mode?: string; permissions?: { id: string; name: string; detail?: string }[]; images: boolean; audio?: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; swarm?: boolean; tower?: boolean; goalControl?: boolean; nativeQueue?: boolean; nativeWriter?: boolean; nativeActions?: string[]; review?: boolean; steer?: boolean; steerAttachments?: boolean; rollback?: boolean; workspaceFiles?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
 export const noCapabilities = (): AgentCapabilities => ({ images: false, files: false, skills: [], modes: [], models: [], goal: false, plan: false });
 export type SendOptions = { workspaceName?: string; workspaceId?: string; workspaceRoots?: string[]; replyTurnId?: string; mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean; swarm?: boolean; tower?: boolean };
 export type SessionAction = 'archive' | 'delete' | 'fork' | 'rename';
@@ -15,6 +15,8 @@ export type CreateOptions = { workspaceName?: string; workspaceId?: string; work
 export type DeviceOptions = { goal?: boolean; namedWorkspaces?: boolean; multiProject?: boolean; permissions?: AgentCapabilities['permissions']; actions: SessionAction[]; models: ModelOption[]; defaults?: { model?: string; effort?: string; permission?: string }; workspace: boolean; dispatch: boolean; note?: string };
 export const dispatchInstructions = 'You are the lead Agent. Only on an explicit user @Agent or named agent mention, use the agent-connect MCP agent_connect tool. Discover targets, request one task per job using its exact device and project, and wait for the result or report background status. Never forward secrets or unrelated messages.';
 export interface ChatAgent {
+  remember?(row: Session): void;
+  rememberProjects?(id: string, roots: string[]): void;
   /** Only attachment types the protocol supports before any session or model lookup. */
   readonly attachmentCapabilities?: Readonly<Pick<AgentCapabilities, 'images' | 'files' | 'binaryFiles'>>;
   createSession(device: string, cwd: string, options?: CreateOptions): Promise<Session>;
@@ -31,7 +33,7 @@ export interface ChatAgent {
   configureDispatch?(session: string, servers: MCPServer[]): void;
   send(device: string, session: string, text: string, messageId: string, options?: SendOptions): Promise<unknown>;
   abort(device: string, session: string): Promise<unknown>;
-  answer(device: string, session: string, interaction: string, body: any): Promise<unknown>;
+  answer(device: string, session: string, interaction: string, body: any, expected?: string): Promise<unknown>;
   older(device: string, session: string, agent: string, ordinal: number): Promise<{ turns: Turn[]; has_more: boolean }>;
   /** Only a provider's own title or its dedicated naming endpoint. */
   initialTitle?(device: string, session: string): Promise<string | null>;

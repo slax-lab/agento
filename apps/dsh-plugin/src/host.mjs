@@ -8,12 +8,13 @@ import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
 import { goalText, installSessionEndpoints } from './session-endpoints.mjs';
 import { SessionAccess } from './session-access.mjs';
+import { installTimeline } from './timeline-edits.mjs';
 import { SessionMirror } from './session-mirror.mjs';
 import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
-import { deviceOnline } from '@agento/core/presence';
+import { deviceOnline, requireWritable } from '@agento/core/presence';
 import { visiblePrompt } from '@agento/core/hub';
 import { originOf } from './origin.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
@@ -26,7 +27,8 @@ import { Uploads } from './uploads.mjs';
 import { PluginRuntime } from './runtime.mjs';
 import { History, sessionId } from './history.mjs';
 import { RemoteArchives } from './archives.mjs';
-import { deviceProjects, followProjects, pinImportedSession } from './workspaces.mjs';
+import { sidebarRoutes } from './sidebar-order.mjs';
+import { deviceProjects, followProjects, projectFeed, pinImportedSession } from './workspaces.mjs';
 import { registerCommands } from './commands.mjs';
 
 export const inject = [
@@ -1013,7 +1015,6 @@ export class SessionSource {
       const { attachments, blocks } = resolved;
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
       const steer = request.mode === 'steer';
-      if (steer && attachments.length && !['codex','kimi','dsh'].includes(agentProfile(row).protocol)) throw Error('追加指令仅支持文本');
       const mediaId = await this.media.remember(id, blocks);
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
@@ -1091,6 +1092,7 @@ export function apply(ctx) {
   source.preferences = new SidebarPreferences(ctx.storage);
   source.preferences.ready.catch((e) => ctx.logger.warn(e.message));
   ctx.effect(() => () => source.preferences.close());
+  installTimeline(ctx, source);
   registerPreferences(ctx, source);
   ctx.on('api-session/added', (s) => {
     if (s.sessionId.startsWith(prefix)) return;
@@ -1199,10 +1201,7 @@ export function apply(ctx) {
       source.warm();
       return followProjects(source, original, signal);
     },
-    rename: groupMutation,
-    delete: groupMutation,
-    insertBefore: groupMutation,
-    insertSessionBefore: groupMutation,
+    ...sidebarRoutes(source, projectFeed),
     pinSession: routed(({ sessionId }) => pinImportedSession(source, sessionId)),
     async archiveAllSessions(original, request, ...args) {
       const result = await groupMutation(original, request, ...args);
@@ -1215,8 +1214,7 @@ export function apply(ctx) {
     async checkTarget({deviceId,worktree,additionalDirs}){
       await source.start();
       const d=(await source.call('index')).devices.find(x=>x.id===deviceId);
-      if(d?.access!=='ready'||d.status!=='online'||d.reconnecting)throw Error('目标设备未就绪');
-      if(d.browseOnly)throw Error('此配对只允许浏览，请在共享端为该 Agent 开启执行权限');
+      requireWritable(d);
       const { checkout } = agentProfile(d);
       if(worktree && !checkout)
         throw Error('该设备无法创建独立工作树');

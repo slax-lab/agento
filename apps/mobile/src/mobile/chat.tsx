@@ -15,6 +15,7 @@ import { deviceOnline } from '@agento/core/presence';
 import { agentName, deviceName, projectName, createTranscriptView, type TranscriptRow } from './presentation';
 import { ChatRow } from './chat-rows';
 import { FileOpener } from './markdown';
+import { approvalIdentity } from '@agento/core/approvals';
 import { Interaction } from './interaction';
 import { deviceActions } from './session-actions';
 import { ComposerMenu } from './ui/composer-menu';
@@ -161,7 +162,7 @@ const Composer = memo(function Composer({ chat, deviceId, provider, connected, o
   const missingModel = connected && caps && options.model && !caps.models.some(m => m.id === options.model);
   const unavailable = missingPermission || missingModel;
   const canSend = connected && !unavailable && !sending && (!!draft.trim() || attachments.length > 0);
-  const steer = running && !goalMode && !!caps?.steer && !!draft.trim() && !attachments.length && !Object.values(options).some(Boolean);
+  const steer = running && !goalMode && !!caps?.steer && (!!draft.trim() || !!attachments.length) && (!attachments.length || !!caps.steerAttachments) && !Object.values(options).some(Boolean);
   const send = useCallback(async () => {
     const text = drafts.get(chat);
     if (!connected || unavailable || sending || inFlight.current || (!text.trim() && !attachments.length)) return;
@@ -173,14 +174,11 @@ const Composer = memo(function Composer({ chat, deviceId, provider, connected, o
       let current = pending.get(chat);
       const signature = JSON.stringify([steer, text, attachments.map(a => a.id), outgoing]);
       if (current?.signature !== signature) { current = { signature, id: Crypto.randomUUID() }; pending.set(chat, current); }
-      if (steer) await request('steer', { key: chat, text, messageId: current.id });
-      else {
-        if (attachments.length) setUpload(0);
-        const ids = attachments.length ? await uploadAttachments(request, chat, attachments, setUpload) : undefined;
-        const clean = Object.fromEntries(Object.entries(outgoing).filter(([, v]) => v != null && v !== false));
-        await request('send', { key: chat, text: goal || text, messageId: current.id, options: Object.keys(clean).length ? clean : undefined, attachmentIds: ids });
-        drafts.keep(chat, []); setAttachments([]); drafts.configure(chat, {}); setOptions({});
-      }
+      if (attachments.length) setUpload(0);
+      const ids = attachments.length ? await uploadAttachments(request, chat, attachments, setUpload) : undefined;
+      const clean = Object.fromEntries(Object.entries(outgoing).filter(([, v]) => v != null && v !== false));
+      await request(steer ? 'steer' : 'send', { key: chat, text: goal || text, messageId: current.id, options: !steer && Object.keys(clean).length ? clean : undefined, attachmentIds: ids });
+      drafts.keep(chat, []); setAttachments([]); drafts.configure(chat, {}); setOptions({});
       pending.delete(chat); if (drafts.get(chat) === text) setDraft(''); success(); scroll.current?.latest();
     } catch (e) { warning(); Alert.alert('消息未发送', errorMessage(e)); }
     finally { if (lease != null) void transfer?.end(lease).catch(() => {}); inFlight.current = false; setUpload(undefined); setSending(false); }
@@ -275,7 +273,7 @@ function Transcript({ chat, provider, subtitle, empty, reuse, scroll, connected,
     {!!conversation?.error && <Text style={{ fontSize: 14, color: color.red }}>{conversation.error}</Text>}
     {!!error && <Text style={{ fontSize: 14, color: color.red }} onPress={() => void select(chat).catch(() => {})}>{error} · 轻点重试</Text>}
     {conversation?.goal && <View style={{ flexDirection: 'row', gap: 8, padding: 12, borderRadius: 14, backgroundColor: color.fill }}><Icon name="target" size={15} color={color.tint} /><Text selectable style={{ flex: 1, fontSize: 14, lineHeight: 20, color: color.label }}><Text style={{ fontWeight: '600' }}>Goal · {String(conversation.goal.status || '')}  </Text>{String(conversation.goal.objective || '')}</Text></View>}
-    {interactions.map(frame => <Interaction key={frame.interaction_id} frame={frame} answer={body => request('answer', { key: chat, interaction: frame.interaction_id, body })} />)}
+    {interactions.map(frame => <Interaction key={JSON.stringify([frame.interaction_id, approvalIdentity(frame.request || {})])} provider={provider} frame={frame} answer={body => request('answer', { key: chat, interaction: frame.interaction_id, body, expected: frame.kind === 'approval' ? approvalIdentity(frame.request || {}) : undefined })} />)}
     {running && connected && !progress && !interactions.length && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" /><Text style={{ fontSize: 14, color: color.secondary }}>{agentName(provider)} 正在处理</Text></View>}
   </View>;
   const bar = connected && (interactions.length ? !atBottom : !!progress) && <Pressable

@@ -45,6 +45,7 @@ const session = (row: HubSession): Session => ({
 type Call = (op: string, p: any) => Promise<any>;
 type Reader = { key:string; title:string; stop: () => void; media: DesktopMedia; device: string; suggestions?: DesktopSuggestions };
 type Watch = {
+  attempt?: number;
   suggestions?: boolean;
   device: string;
   id: string;
@@ -83,6 +84,7 @@ export class DesktopHost {
     private hub: AgentHub,
     private clients: Record<ProviderID, ChatAgent & Pick<HubAdapter, 'archivePage' | 'unarchive'>>,
     private command: Call,
+    private prepare?: (key: string) => void,
   ) {}
   local(deviceId: string) {
     const d = this.hub.device(deviceId);
@@ -261,6 +263,7 @@ export class DesktopHost {
       return;
     }
     if (op === 'watch') {
+      this.prepare?.(row.id);
       const reader = p.reader;
       const readers = this.readers.get(peer) ?? new Map<string, Reader>();
       const media = new DesktopMedia(id);
@@ -354,7 +357,7 @@ export class DesktopHost {
           : { turn: { id: sent.origin } };
       return;
     }
-    if (op === 'answer') return api.answer('localhost', id, p.interaction, p.body);
+    if (op === 'answer') return this.command('answer', { key:row.id, interaction:p.interaction, body:p.body, expected:p.expected, delegated:true });
     if (op === 'abort') return api.abort('localhost', id);
     if (op === 'action' && ['fork', 'rename', 'archive', 'delete'].includes(p.action)) {
       const result = await this.command('sessionAction', { key: row.id, action: p.action, value: p.value });
@@ -526,6 +529,9 @@ export class DesktopAgent implements ChatAgent {
               .catch((e) => {
                 if (!valid()) return;
                 link.error = e.message;
+                // A stale grant must not leave writers active. A new connection
+                // also releases the host's subscriptions before we replay them.
+                if (link.online) return transport.reconnect();
                 retry = setTimeout(discover, 10000);
                 retry.unref();
               })
@@ -538,7 +544,7 @@ export class DesktopAgent implements ChatAgent {
         }
         if (m.type === 'event' && m.event === 'desktop') {
           const w = this.readers.get(m.data.reader);
-          if (!w || forwardingPeer(w.device) !== deviceId) return;
+          if (!link.online || !w || forwardingPeer(w.device) !== deviceId) return;
           if (m.data.frame?.session_id === w.id) w.frame(m.data.frame);
           if (typeof m.data.status === 'string') w.status(m.data.status);
         }
@@ -645,8 +651,8 @@ export class DesktopAgent implements ChatAgent {
   older(device: string, id: string, agent: string, ordinal: number) {
     return this.call(device, 'older', { id, agent, ordinal });
   }
-  answer(device: string, id: string, interaction: string, body: any) {
-    return this.call(device, 'answer', { id, interaction, body });
+  answer(device: string, id: string, interaction: string, body: any, expected?: string) {
+    return this.call(device, 'answer', { id, interaction, body, expected });
   }
   abort(device: string, id: string) {
     return this.call(device, 'abort', { id });
@@ -680,8 +686,11 @@ export class DesktopAgent implements ChatAgent {
     }
   }
   private subscribe(reader: string, w: Watch) {
+    const attempt = w.attempt = (w.attempt ?? 0) + 1;
     void this.call(w.device, 'watch', { id: w.id, reader, suggestions: w.suggestions }).catch((e) => {
-      if (this.readers.has(reader)) w.frame({ type: 'turns.failed', session_id: w.id, msg: e.message });
+      if (this.readers.get(reader) !== w || w.attempt !== attempt) return;
+      w.status('订阅失败，请重试');
+      w.frame({ type: 'turns.failed', session_id: w.id, msg: e.message });
     });
   }
   watch(device: string, id: string | undefined, frame: Watch['frame'], status: Watch['status']) {

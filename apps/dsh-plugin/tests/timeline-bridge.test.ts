@@ -75,3 +75,49 @@ test('only confirmed ACP mutations appear in the file review',()=>{
   const files=turnFiles({items:[item,{...item,outcome:'failed'},{...item,outcome:'in_progress'}]},'');
   assert.deepEqual(files.map((x:any)=>[x.path,x.kind,x.additions,x.deletions]),[['a','update',1,1],['new','add',2,0]]);
 });
+
+test('native timeline edits persist separately from a provider plan, with idempotent dispatch', async () => {
+  const { editTimeline, withEdits } = await import('../src/timeline-edits.mjs');
+  const plan = { plans:{ t:{entries:[{step:'build',status:'pending'}]} } };
+  const view = timelineView(plan,'Build');
+  const tree = view.trees[0].id, task = view.trees[0].tasks[0].id;
+  const [edits] = editTimeline(view,{}, { action:'priority',tree,task,priority:'P0' });
+  const target = { kind:'task',tree,task };
+  const [notes,result] = editTimeline(view,edits,{ action:'annotate',id:'a',target,text:'verify' });
+  assert.equal(result.context.taskTitle,'build');
+  const control = {action:'control',intent:'pause',target,id:'b',text:'pause'};
+  const [saved,first] = editTimeline(view,notes,control);
+  assert.equal(first.dispatch,true);
+  assert.equal(editTimeline(view,saved,control)[1].dispatch,false);
+  const [updated] = editTimeline(view,saved,{action:'delivery',id:'b',delivery:'accepted'});
+  const restored = withEdits(timelineView(plan,'Build'),structuredClone(updated));
+  assert.equal(restored.trees[0].tasks[0].priority,'P0');
+  assert.equal(restored.annotations[1].control.delivery,'accepted');
+  assert.throws(()=>editTimeline(view,notes,{...control,target:{...target,task:'gone'}}));
+  assert.equal(view.trees[0].tasks[0].priority,null);
+});
+
+test('timeline activation delegates native sessions and reloads local edits after teardown', async () => {
+  const { installTimeline } = await import('../src/timeline-edits.mjs');
+  const sessionId = 'agent-connect-test';
+  const view = timelineView({ plans:{ t:{entries:[{ step:'build',status:'pending' }] } } },'Build');
+  let persisted: any;
+  const original = () => 'native';
+  const timeline: any = { edit: original };
+  for (let i = 0; i < 2; i++) {
+    const effects: any[] = [];
+    const store = { loadAll:async()=>({global:persisted}), setGlobal:async(v:any)=>{persisted=structuredClone(v);}, close:async()=>{} };
+    const ctx: any = { timeline, inject:(_:any,activate:any)=>activate(ctx),effect:(fn:any)=>effects.push(fn()),
+      storage:{ backend:{ get:()=>({kv:{open:async()=>store}}) }} };
+    const thread = {mirror:{values:{timeline:view},update:()=>{}}};
+    const source: any = {rows:new Map([[sessionId,{}]]),threads:new Map([[sessionId,thread]])};
+    installTimeline(ctx,source);
+    assert.equal(timeline.edit({sessionId:'local'}),'native');
+    const target = {kind:'tree',tree:view.trees[0].id};
+    await timeline.edit({sessionId,action:'annotate',id:String(i),text:'note',target});
+    assert.equal(source.timelineEdits[sessionId].annotations.length,i+1);
+    for (const dispose of effects.reverse()) await dispose();
+    assert.equal(timeline.edit,original);
+    assert.equal(source.timelineEdits,undefined);
+  }
+});

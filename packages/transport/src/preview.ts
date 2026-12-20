@@ -36,6 +36,7 @@ export class RecentChats {
     this.entries.set(key, preview);
     if (this.entries.size > 8) this.entries.delete(this.entries.keys().next().value!);
   }
+  has(key: string) { return this.entries.has(key); }
   take(key: string) {
     const value = this.entries.get(key);
     this.entries.delete(key);

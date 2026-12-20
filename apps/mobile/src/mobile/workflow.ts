@@ -1,3 +1,5 @@
+import { agentProfile } from '@agento/core/agent-profiles';
+import { writeBlock } from '@agento/core/presence';
 import type { HubDevice, HubSession } from '@agento/core/hub';
 import { artifactPath } from '@agento/core/artifacts';
 import { textPatch } from '@agento/core/diff';
@@ -5,8 +7,8 @@ import type { Conversation, Turn } from '@agento/core/kimi';
 import type { ModelOption } from '@agento/core/agent';
 
 export const canCreate = (d: HubDevice, repositoryLaunch = false) =>
-  d.status === 'online' && !d.browseOnly && !d.reconnecting && d.access === 'ready' && (d.provider !== 'cursor' || repositoryLaunch);
-export const projectOptional = (provider: string) => provider === 'openclaw' || provider === 'hermes-web';
+  !writeBlock(d) && (!agentProfile(d).repositoryPicker || repositoryLaunch);
+export const projectOptional = (provider: string) => !!agentProfile({provider}).projectOptional;
 export const validPath = (path: string) => path.trim().startsWith('/') && !path.includes('\0');
 
 export function modelRows(models: ModelOption[]) {

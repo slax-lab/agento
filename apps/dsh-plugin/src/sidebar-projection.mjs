@@ -1,3 +1,4 @@
+import { orderedGroups } from './sidebar-order.mjs';
 import { visibleView } from './enhancements.mjs';
 import { folderPrefix } from './folders.mjs';
 
@@ -12,7 +13,7 @@ const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !
 export function projectSidebar(workspaces, byId, prefs) {
   if (!prefs) return workspaces;
   prefs = visibleView(prefs);
-  if (!prefs.folders?.length) return baseGroups(workspaces, byId, prefs);
+  if (!prefs.folders?.length) return orderedGroups(baseGroups(workspaces, byId, prefs), prefs);
   const assigned = new Set(), top = [], rest = [];
   for (const f of prefs.folders) {
     const sessionIds = f.members.filter(id => Object.hasOwn(byId, id) && !byId[id].parentSessionId);
@@ -25,7 +26,7 @@ export function projectSidebar(workspaces, byId, prefs) {
   // Only project the sidebar. DSH keeps the actual workspace and pin records.
   const available = Object.fromEntries(Object.entries(byId).filter(([id]) => !assigned.has(id)));
   const projects = workspaces.map(w => ({ ...w, sessionIds: w.sessionIds.filter(id => !assigned.has(id)) }));
-  return [...top, ...baseGroups(projects, available, prefs), ...rest];
+  return orderedGroups([...top, ...baseGroups(projects, available, prefs), ...rest], prefs);
 }
 
 function baseGroups(workspaces, byId, prefs) {

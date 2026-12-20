@@ -33,3 +33,31 @@ test('Cache hydrates while disconnected, never enables sending, and live snapsho
   const stop = pool.observe('a', () => {}); pool.open('b', client, 'd', 'b', '/'); assert.equal(pool.get('a'), entry);
   stop(); pool.closeAll(); assert.equal(closed, 2);
 });
+
+test('Late disk history keeps live model, sandbox, locks and pending approvals intact', () => {
+  const client = {
+    watch(_d: string, _s: string, update: any) {
+      update({ type: 'model', model: 'real', permission: 'read-only' });
+      update({ type: 'read_only', reason: 'busy' });
+      return () => {};
+    },
+  } as unknown as ChatAgent;
+  const pool = new ConversationPool(() => {});
+  const entry = pool.open('a', client, 'd', 'a', '/');
+  entry.conversation.interactions = [{ interaction_id: 'current' }];
+  pool.hydrate('a', {
+    capabilities: { ...noCapabilities(), goal: true },
+    conversation: {
+      ...emptyConversation(),
+      turns: [{ turn_id: 'old', ordinal: 0, items: [] }],
+      model: 'stale', permission: 'full', interactions: [{ interaction_id: 'stale' }],
+    },
+  });
+  assert.equal(entry.conversation.turns[0].turn_id, 'old');
+  assert.equal(entry.conversation.model, 'real');
+  assert.equal(entry.conversation.permission, 'read-only');
+  assert.equal(entry.conversation.interactions[0].interaction_id, 'current');
+  assert.equal(entry.capabilities.readOnly, 'busy');
+  assert.ok(!entry.capabilities.goal);
+  pool.closeAll();
+});

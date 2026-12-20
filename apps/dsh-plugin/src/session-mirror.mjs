@@ -1,3 +1,4 @@
+import { withEdits } from './timeline-edits.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { enabled } from './enhancements.mjs';
 import { agentActivity } from './agent-activity.mjs';
@@ -24,12 +25,15 @@ const status = {
 };
 function tree(id, name, progress) {
   const at = Math.max(0, progress.at || 0);
+  const occurrences = new Map();
   const tasks = progress.entries
     .filter((p) => p.step?.trim())
-    .map((step, i) => {
+    .map(step => {
+      const occurrence = occurrences.get(step.step) ?? 0;
+      occurrences.set(step.step, occurrence + 1);
       const phase = status[step.status] || 'pending';
       return {
-        id: String(i + 1),
+        id: sessionId(JSON.stringify([id, step.step, occurrence])).slice(-32),
         parent: null,
         title: step.step.trim().slice(0, 120),
         description: '',
@@ -79,20 +83,28 @@ function reports(turns, now, interval) {
       if (!(at > 0 && at <= now)) continue;
       const start = Math.floor(at / interval) * interval;
       if ((turn.status === 'running' || item.status === 'running') && now < start + interval) continue;
-      const bucket = buckets.get(start) || {progress:[],toolCount:0,end:at};
+      const bucket = buckets.get(start) || {progress:[],uncertainties:[],userActions:[],toolCount:0,end:at};
       buckets.set(start, bucket);
       bucket.end = Math.max(bucket.end,at);
-      if (item.type === 'tool_call') bucket.toolCount++;
-      else if (typeof item.text === 'string' && item.text.trim() && !item.questions?.length) {
+      if (item.type === 'tool_call') {
+        bucket.toolCount++;
+        if (item.outcome === 'failed' || item.status === 'failed')
+          bucket.uncertainties.push((String(item.name || '工具') + ' 执行失败').slice(0, 600));
+      } else if (Array.isArray(item.questions) && item.questions.length) {
+        for (const q of item.questions) {
+          const title = q?.title || q?.question;
+          if (typeof title === 'string' && title.trim()) bucket.userActions.push(title.trim().slice(0, 600));
+        }
+      } else if (typeof item.text === 'string' && item.text.trim()) {
         bucket.progress.push(item.text.trim().slice(0,600).trim());
       }
     }
   }
   return [...buckets].filter(([,b])=>b.progress.length).sort(([a],[b])=>a-b).slice(-96)
-    .map(([start,{progress,toolCount,end}])=>({
+    .map(([start,{progress,uncertainties,userActions,toolCount,end}])=>({
       id:'interval-'+start, level:0,start,end:Math.max(start+1,end),policy:JSON.stringify([interval]),children:[],
       source:'model',toolCount,covered:progress.length,contextSeq:0,
-      summary:{progress:progress.slice(-4),uncertainties:[],userActions:[]},
+      summary:{progress:progress.slice(-4),uncertainties:uncertainties.slice(-5),userActions:userActions.slice(-5)},
     }));
 }
 // DSH 0.3 Timeline's public wire view. Keep provider snapshots separate from
@@ -144,7 +156,7 @@ export function timelineView(value, title, now = Date.now(), live = true, interv
       if (!plan?.entries.length) continue;
       nested.add(id);
       const steps = tree(id,row.text,plan).tasks;
-      work.tasks.push(...steps.map(step=>({...step,id:task.id+'-'+step.id,parent:task.id})));
+      work.tasks.push(...steps.map(step=>({...step,id:sessionId(task.id+'-'+step.id).slice(-64),parent:task.id})));
       work.lastTaskUpdate = Math.max(work.lastTaskUpdate,plan.at||0);
     }
     if (!activeTreeId && work.tasks.some(t=>t.status==='active')) activeTreeId = work.id;
@@ -245,7 +257,7 @@ export class SessionMirror {
         patch?.reset ||
         patch?.order ||
         patch?.meta ||
-        patch?.turns?.some((t) => t.turn || t.head || t.items?.some((i) => i.debug)))
+        patch?.turns?.some((t) => t.turn || t.head || t.itemOrder || t.items?.some((i) => i.debug)))
     ) {
       for (const [key, value] of Object.entries(this.stats.read(thread.history))) set(key, value);
     }
@@ -253,7 +265,7 @@ export class SessionMirror {
     // Text appends do not affect jobs, questions or plan steps.
     if (data.features) this.pending = data.features.approvals?.[0]?.kind;
     if (this.activityLive !== thread.live || data.features || patch?.reset || patch?.meta || patch?.order ||
-        patch?.turns?.some(t => t.turn || t.head || t.items?.length)) {
+        patch?.turns?.some(t => t.turn || t.head || t.itemOrder || t.items?.length)) {
       this.activityLive = thread.live;
       const view = agentActivity(c, thread.live);
       const pending = thread.live && this.pending;
@@ -299,7 +311,8 @@ export class SessionMirror {
           !c.plans && c.plan?.length ? { ...c, plans: { main: { entries: c.plan } }, planTurn: 'main' } : c;
         set(
           'timeline',
-          timelineView(view, this.source.rows.get(this.id)?.summary.projections.values.title || '任务计划',Date.now(),thread.live,interval),
+          withEdits(timelineView(view, this.source.rows.get(this.id)?.summary.projections.values.title || '任务计划',
+            Date.now(),thread.live,interval), this.source.timelineEdits?.[this.id]),
         );
       }
     }

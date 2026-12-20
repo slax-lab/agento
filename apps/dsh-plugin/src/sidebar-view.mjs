@@ -50,6 +50,7 @@ export class SidebarPreferences {
         this.unit = unit;
         const { global } = await unit.loadAll();
         if (supported(global?.mode)) this.state = { mode: global.mode };
+        if (global?.orders && typeof global.orders === 'object') this.state.orders = global.orders;
         const features = savedFeatures(global?.features);
         if (Object.keys(features).length) this.state.features = features;
         if (Array.isArray(global?.folders) && global.folders.length) this.state.folders = global.folders;

@@ -37,7 +37,7 @@ export class RelayMobile {
     const sync = () => {
       const revision = this.snapshotRevision, connection = ++this.connectionRevision;
       // Older Mac builds do not know `sync`; they answer with an error and keep pushing full snapshots.
-      void this.transport.request('sync', { initial: true, thin: true }).then((patch: SnapshotPatch | null) => {
+      void this.transport.request('sync', { initial: true, thin: true, itemDelta: true }).then((patch: SnapshotPatch | null) => {
         if (connection === this.connectionRevision && revision === this.snapshotRevision && this.state.online && patch) this.snapshot(applySnapshotPatch(this.state.snapshot, patch));
       }, () => this.transport.request('snapshot').then(snapshot => {
         if (connection === this.connectionRevision && revision === this.snapshotRevision && this.state.online) this.snapshot(snapshot);
@@ -90,8 +90,18 @@ export class RelayMobile {
     if (connection === this.connectionRevision && revision === this.sidebarRevision) this.publish({ sidebar });
   }
   hydrate(snapshot: HubSnapshot, chats: [string, Conversation][], sidebar?: Sidebar) {
-    if (this.snapshotRevision || this.state.listReady) return;
-    for (const [key, c] of chats) this.recent.remember(key, c);
+    const live = this.snapshotRevision || this.state.listReady;
+    const allowed = new Set((live ? this.state.snapshot : snapshot).sessions.map(s => s.id));
+    for (const [key, c] of chats) {
+      if (!allowed.has(key) || this.recent.has(key)) continue;
+      if (this.state.key !== key) this.recent.remember(key, c);
+      else if (!this.state.capabilities && this.state.chatStatus !== '已连接' && !this.state.conversation.turns.length) {
+        this.recent.remember(key, c);
+        const conversation = this.recent.take(key);
+        if (conversation) this.publish({ conversation });
+      }
+    }
+    if (live) return;
     this.publish({ snapshot, ...(this.sidebarRevision === 0 && { sidebar }), listReady: true });
   }
   get current() { return this.state; }

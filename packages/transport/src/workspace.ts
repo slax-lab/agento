@@ -1,3 +1,5 @@
+import { approvalIdentity, checkedAnswer } from '@agento/core/approvals';
+import { SessionControls, canRewind, attachmentSupport, checkAttachments } from '@agento/core/session-controls';
 import {agentProfile,projectOptions} from '@agento/core/agent-profiles';
 import {workspaceName, workspaceRoots} from '@agento/core/project-folders';
 import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent, type SendOptions } from '@agento/core/agent';
@@ -9,7 +11,7 @@ import { ChatSync, SnapshotSync } from './sync';
 import { previewTurns } from './preview';
 import { leadingThrottle } from '@agento/core/throttle';
 
-type Shared = { device: string; conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
+type Shared = { capabilities?: Frame; lock?: Frame; provider?: string; device: string; conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
 // A desktop tab and several phones can read the same conversation. Subscribe
 // to the provider once, so a second reader cannot reset Codex's history cursor
 // or erase a pending approval in the first reader.
@@ -24,7 +26,12 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
       const current = entry;
       current.stop = watch(device, session, frame => {
         if (entries.get(key) !== current) return;
-        if (frame.session_id === session) { current.conversation = reduceFrame(current.conversation, frame); if (frame.type === 'turns') current.pages.clear(); }
+        if (frame.session_id === session) {
+          if (frame.type === 'capabilities') current.capabilities = frame;
+          if (frame.type === 'read_only') current.lock = frame;
+          current.conversation = reduceFrame(current.conversation, frame);
+          if (frame.type === 'turns') { current.pages.clear(); current.provider = frame.provider; }
+        }
         for (const l of current.listeners) l.frame(frame);
       }, status => { current.status = status; for (const l of current.listeners) l.status(status); });
     } else {
@@ -32,9 +39,15 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
       const c = entry.conversation;
       // A second reader joins an existing provider stream. Replay settings
       // before the first turns frame so the phone paints the right model.
-      if (c.model || c.effort || c.permission || c.planMode != null || c.swarm != null)
+      if (entry.capabilities) onFrame(entry.capabilities);
+      if (entry.lock) onFrame(entry.lock);
+      if (c.status || c.compacting != null)
+        onFrame({ type: 'agent', session_id: session, agent_id: 'main', status: c.status, compacting: c.compacting });
+      if (c.notice) onFrame({ type: 'notice', session_id: session, ...c.notice });
+      if (c.queueRevision) onFrame({ type: 'queue.changed', session_id: session });
+      if (c.tower != null || c.profileRevision != null || c.model || c.effort || c.permission || c.planMode != null || c.swarm != null)
         onFrame({ type: 'model', session_id: session, agent_id: 'main', model: c.model, effort: c.effort, permission: c.permission, plan_mode: c.planMode, swarm_mode: c.swarm, tower_mode: c.tower, profile_revision: c.profileRevision });
-      if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, turns: c.turns, has_more: c.hasMore });
+      if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, provider: entry.provider, turns: c.turns, has_more: c.hasMore });
       // task.list replaces a single owner's tasks. Flattening all owners into
       // "main" loses child tasks and can conflate two unrelated task IDs.
       for (const task of [...(c.endedTasks || [])].reverse().concat(c.tasks || []))
@@ -42,9 +55,18 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
       for (const frame of c.interactions) onFrame(frame);
       if (c.usage) onFrame({type:'usage', session_id:session,usage:c.usage});
       if (c.context) onFrame({type:'context',session_id:session,context_tokens:c.context.used,max_context_tokens:c.context.total,estimated:c.context.estimated});
-      if (c.plan) onFrame({ type: 'plan', session_id: session, turn_id: c.planTurn, entries: c.plan, explanation: c.planTurn && c.plans?.[c.planTurn]?.explanation });
+      for (const [turn_id, diff] of Object.entries(c.diffs || {}))
+        onFrame({ type: 'turn.diff', session_id: session, turn_id, diff });
+      const progress = (p: { entries: any[]; explanation?: string; at?: number }) => ({
+        type: 'plan', session_id: session, entries: p.entries, explanation: p.explanation,
+        event_created_at: p.at ? new Date(p.at).toISOString() : undefined,
+      });
+      for (const [turn_id, plan] of Object.entries(c.plans || {}))
+        onFrame({ ...progress(plan), turn_id });
+      if (c.plan && (!c.planTurn || !c.plans?.[c.planTurn]))
+        onFrame({ ...progress({ entries: c.plan }), turn_id: c.planTurn });
       for (const [agent_id, plan] of Object.entries(c.childPlans || {}))
-        onFrame({ type: 'plan', session_id: session, agent_id, entries: plan.entries });
+        onFrame({ ...progress(plan), agent_id });
       if (c.goal) onFrame({ type: 'goal', session_id: session, goal: c.goal });
     }
     const current = entry;
@@ -57,8 +79,8 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
     if (!page) { page = older(device, session, agent, ordinal); entry.pages.set(ordinal, page); void page.catch(() => entry.pages.delete(ordinal)); }
     return page;
   };
-  client.answer = async (device, session, interaction, body) => {
-    const result = await answer(device, session, interaction, body), entry = entries.get(identity(device, session));
+  client.answer = async (device, session, interaction, body, expected) => {
+    const result = await answer(device, session, interaction, body, expected), entry = entries.get(identity(device, session));
     if (entry) { const frame = { type: 'interaction', session_id: session, status: 'resolved', interaction_id: interaction }; entry.conversation = reduceFrame(entry.conversation, frame); for (const l of entry.listeners) l.frame(frame); }
     return result;
   };
@@ -70,7 +92,7 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
   });
 }
 
-export type WorkspaceMethod = 'cloudProjects' | 'sessionOutput' | 'kanban' | 'forwarding' | 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
+export type WorkspaceMethod = 'workspaceDiff' | 'compact' | 'review' | 'send' | 'steer' | 'stop' | 'answer' | 'cloudProjects' | 'sessionOutput' | 'kanban' | 'forwarding' | 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
@@ -81,7 +103,7 @@ type ReplyCache = {
 };
 export class RelayWorkspace {
   private readers = new Map<string, Reader>();
-  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void, private cache?: ReplyCache) {}
+  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void, private cache?: ReplyCache, private prepare?: (key: string) => void) {}
   readonly interactions = new InteractionState(key => {
     for (const [peer, r] of this.readers) if (r.key === key) this.publish(peer, r);
     this.changed?.(key);
@@ -206,10 +228,38 @@ export class RelayWorkspace {
       }
     });
     if (d.status !== 'online') { r.status = d.status === 'offline' ? '设备离线，等待恢复连接' : '正在核实设备状态'; this.publish(peer, r); return; }
+    try { this.prepare?.(key); }
+    catch (error) {
+      // A changed workspace must not break the snapshot loop for other phones.
+      r.status = error instanceof Error ? error.message : '工作区已变化，请重新打开会话';
+      this.publish(peer, r);
+      return;
+    }
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
     r.capabilities = { ...r.capabilities, ...client.attachmentCapabilities };
-    void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...r.capabilities, note: error.message }; if (r.ready) update(); } });
+    const controls = new SessionControls(r);
+    const refine = () => {
+      r.capabilities = { ...r.capabilities, ...attachmentSupport(s, r.capabilities) };
+      if (client.canRevert) r.capabilities = { ...r.capabilities, rollback: canRewind(client, d.remoteId, s.remoteId, r.capabilities) };
+    };
+    let full = false;
+    const discover = (catalog = false) => {
+      const apply = controls.discovery();
+      const read = catalog ? client.controls : client.capabilities;
+      void read?.call(client, d.remoteId, s.remoteId, s.cwd).then(caps => {
+        if (!current() || (full && !catalog)) return;
+        if (catalog) full = true;
+        apply(caps);
+        refine();
+        if (r.ready) update();
+      }).catch(error => {
+        if (!current() || full) return;
+        r.capabilities = { ...r.capabilities, note: error.message };
+        if (r.ready) update();
+      });
+    };
+    discover();
     const stop = client.watch(d.remoteId, s.remoteId, frame => {
       if (r.generation !== generation) return;
       if (frame.type === 'session') return this.hub.observeSession(d.id, frame);
@@ -218,10 +268,13 @@ export class RelayWorkspace {
       if (frame.type === 'item.started' || frame.type === 'turn.started' || frame.type === 'turns' || frame.type === 'turn.ended')
         this.hub.observePrompt(key, frame);
       if (frame.type === 'turn.ended' || frame.type === 'read_state') this.hub.observeReading(key, frame);
-      r.conversation = reduceFrame(r.conversation, frame);
+      if (controls.frame(frame)) refine();
+      else r.conversation = reduceFrame(r.conversation, frame);
       if (frame.type === 'turns') {
         const first = !r.ready;
         r.ready = true; r.preview = undefined; restore();
+        refine();
+        if (first && client.controls) discover(true);
         if (first && readDone) this.cache?.save(key, r);
       }
       if ((frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) || (r.codex && r.ready && frame.type === 'turn.started') ||
@@ -248,7 +301,10 @@ export class RelayWorkspace {
         // join() already sent the full list on this ordered socket. Seed
         // the delta encoder once, but keep explicit recovery authoritative.
         const joined = p.initial === true && !r.delta;
-        if (p.initial === true) r.thin = p.thin === true;
+        if (joined) {
+          r.thin = p.thin === true;
+          r.chat = new ChatSync(p.itemDelta === true);
+        }
         r.delta = true; r.list.reset(); const list = r.list.next(this.hub.snapshot());
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
@@ -299,6 +355,21 @@ export class RelayWorkspace {
         if (action === 'move') return this.bridge(method, { action, key, id: p.id == null ? undefined : str('id', 100) });
         if (action === 'create') return this.bridge(method, { action, key, name: str('name', 64) });
         throw Error('不支持的整理操作');
+      }
+      case 'workspaceDiff': case 'compact': case 'review': {
+        const key = str('key'), row = this.hub.session(key), d = this.hub.device(row.deviceId);
+        if (!this.bridge || r.key !== key || !r.ready || r.status !== '已连接' ||
+            d.access !== 'ready' || d.status !== 'online' || d.reconnecting || d.browseOnly ||
+            !r.capabilities[method]) throw Error('此会话暂不支持该操作');
+        if (method === 'workspaceDiff') return this.bridge(method, { key, refresh: p.refresh === true });
+        if (r.capabilities.readOnly || r.busy.size || this.rewinding.has(key) ||
+            r.conversation.interactions.length || r.conversation.turns.some(t => t.status === 'running'))
+          throw Error('请等待当前操作完成并确认会话可写');
+        r.busy.add(method);
+        try {
+          await this.bridge(method, { key, ...(method === 'review' && { target: { type: 'uncommittedChanges' } }) });
+          return null;
+        } finally { r.busy.delete(method); }
       }
       case 'mobileRewind': {
         const key = str('key'), turn = str('turn', 1000), tail = str('tail', 1000);
@@ -367,9 +438,12 @@ export class RelayWorkspace {
       default: throw new Error('手机端不支持此操作，请在 Mac 中管理账号与连接');
     }
     const key = str('key'); if (!key || r.key !== key) throw new Error('请先打开目标会话');
+    if (r.busy.has('review') || r.busy.has('compact')) throw Error('请等待当前操作完成');
     if (this.rewinding.has(key)) throw Error('正在撤回消息，请稍后再试');
     const s = this.hub.session(key), d = this.hub.device(s.deviceId), client = this.client(s.provider);
     if (d.access !== 'ready' || d.status !== 'online' || !r.ready || r.status !== '已连接') throw new Error('会话尚未连接，请稍后重试');
+    if (method !== 'older' && (d.reconnecting || d.browseOnly || r.capabilities.readOnly))
+      throw Error(r.capabilities.readOnly || '设备正在重连或仅可浏览');
     const operation = method + key; if (r.busy.has(operation)) throw new Error('上一项操作尚未完成'); r.busy.add(operation);
     const generation = r.generation;
     try {
@@ -390,43 +464,63 @@ export class RelayWorkspace {
         if ([...r.uploads.values()].reduce((n, u) => n + u.content.length, 0) + chunk.length > 16 * 1024 * 1024) throw new Error('附件合计过大');
         upload.content += chunk; upload.updated = Date.now(); return { received: upload.content.length };
       }
-      if (method === 'send') {
+      if (method === 'send' || method === 'steer') {
+        if (method === 'steer' && p.options != null) throw Error('运行中不能切换发送选项');
         const text = str('text', 100000), messageId = str('messageId', 100);
         if (!messageId || !p.options || typeof p.options !== 'object' || Array.isArray(p.options)) { if (p.options != null || !messageId) throw new Error('消息参数无效'); }
-        const options: SendOptions = { ...(p.options || {}) }, caps = r.capabilities;
+        const options: SendOptions = {}, caps = r.capabilities;
+        // Only composer fields can enter the desktop command path. In particular
+        // workspaceRoots and dispatch flags belong to the owner on the host.
+        for (const field of ['model','effort','permission','mode','goal'] as const)
+          if (p.options?.[field] != null) {
+            const value = p.options[field];
+            if (typeof value !== 'string' || value.length > (field === 'goal' ? 100000 : 512)) throw Error('消息参数无效');
+            options[field] = value;
+          }
+        for (const field of ['plan','swarm','tower'] as const)
+          if (p.options?.[field] != null) {
+            if (typeof p.options[field] !== 'boolean' || !caps[field]) throw Error('当前 Agent 不支持所选模式');
+            options[field] = p.options[field];
+          }
+        if (p.options?.skill) {
+          options.skill = caps.skills.find(v => v.name === p.options.skill.name && v.path === p.options.skill.path);
+          if (!options.skill) throw Error('当前 Agent 不支持所选技能');
+        }
+        if (p.options?.attachments != null) throw Error('请先上传附件');
         if (p.attachmentIds != null) {
-          if (!Array.isArray(p.attachmentIds) || p.attachmentIds.length > 8) throw new Error('附件格式无效');
+          if (!Array.isArray(p.attachmentIds) || p.attachmentIds.length > 8 || new Set(p.attachmentIds).size !== p.attachmentIds.length) throw new Error('附件格式无效');
           options.attachments = p.attachmentIds.map((id: string) => { const u = r.uploads.get(id); if (!u || u.key !== key || u.content.length !== u.total) throw new Error('附件尚未传输完成'); return { ...u.value, [u.field]: u.content }; });
         }
         if (!text.trim() && !options.attachments?.length) throw new Error('消息不能为空');
         if (options.goal && !caps.goal || options.plan && !caps.plan || options.skill && !caps.skills.some(v => v.name === options.skill!.name && v.path === options.skill!.path)) throw new Error('当前 Agent 不支持所选能力');
         for (const [value, choices] of [[options.permission, caps.permissions], [options.model, caps.models], [options.mode, caps.modes]] as const) if (value && !choices?.some(v => v.id === value)) throw new Error('当前 Agent 不支持所选选项');
         if (options.effort != null) { const efforts = caps.models.find(v => v.id === (options.model || r.conversation.model))?.efforts || caps.models.flatMap(v => v.efforts || []); if (typeof options.effort !== 'string' || !efforts.includes(options.effort)) throw new Error('当前模型不支持所选思考强度'); }
-        if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
-        for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || agentProfile(s).protocol === 'kimi' || caps.binaryFiles))))) throw new Error('当前 Agent 不支持这个附件类型');
+        checkAttachments(s, caps, options.attachments, method === 'steer');
         const submittedAt = Date.now();
+        if (method === 'steer' && (!caps.steer || !client.steer)) throw Error('该 Agent 不支持运行中追加指令');
         const before = r.conversation;
-        await client.send(d.remoteId, s.remoteId, text, messageId, options);
-        this.hub.acceptedMessage(key,text);
+        if (this.bridge) await this.bridge(method, { key, text, messageId, options, submittedAt });
+        else if (method === 'steer') {
+          await client.steer!(d.remoteId, s.remoteId, text, messageId, options);
+          this.hub.userSent(key, submittedAt);
+        }
+        else {
+          await client.send(d.remoteId, s.remoteId, text, messageId, options);
+          this.hub.acceptedMessage(key,text);
+          this.hub.userSent(key, submittedAt);
+        }
         if (r.generation === generation && (options.model || options.effort) &&
             before.model === r.conversation.model && before.effort === r.conversation.effort) {
           r.conversation = reduceFrame(r.conversation, { type: 'model', agent_id: 'main', session_id: s.remoteId, model: options.model, effort: options.effort });
           this.cache?.save(key, r);
           this.publish(peer, r);
         }
-        this.hub.userSent(key, submittedAt);
-        for (const id of p.attachmentIds || []) r.uploads.delete(id);
-      }
-      if (method === 'steer') {
-        if (!r.capabilities.steer || !client.steer) throw new Error('该 Agent 不支持运行中追加指令');
-        const text = str('text', 100000); if (!text.trim()) throw new Error('消息不能为空');
-        const submittedAt = Date.now();
-        await client.steer(d.remoteId, s.remoteId, text, str('messageId', 100));
-        this.hub.userSent(key, submittedAt);
+        if (generation === r.generation) for (const id of p.attachmentIds || []) r.uploads.delete(id);
       }
       if (method === 'stop') {
         if (r.codex && r.ready && r.conversation.turns.length) this.cache?.save(key, r);
-        await client.abort(d.remoteId, s.remoteId);
+        if (this.bridge) await this.bridge('stop', { key });
+        else await client.abort(d.remoteId, s.remoteId);
       }
       if (method === 'answer') {
         const id = str('interaction', 256);
@@ -436,12 +530,19 @@ export class RelayWorkspace {
           const prompt = r.codex && this.interactions.pending(key, r.conversation.turns.at(-1)).find(q => q.interaction_id === id);
           if (!prompt || !client.steer) throw new Error('问题或审批已失效，请刷新会话');
           const text = checkedAsyncReply(prompt.request, p.body);
-          await this.interactions.submit(key, id, true, () => client.steer!(d.remoteId, s.remoteId, text, id));
+          await this.interactions.submit(key, id, true, () => {
+            const options = { replyTurnId: prompt.request.asyncTurn };
+            return this.bridge
+              ? this.bridge('steer', { key, text, messageId: id, options })
+              : client.steer!(d.remoteId, s.remoteId, text, id, options);
+          });
           return null;
         }
-        if (pending.kind === 'approval' && pending.request?.can_approve === false && p.body.decision === 'approved')
-          throw new Error('当前请求不能批准');
-        await this.interactions.submit(key, id, false, () => client.answer(d.remoteId, s.remoteId, id, p.body));
+        const body = checkedAnswer(s.sourceProvider || s.provider, pending, p.body, p.expected);
+        const expected = approvalIdentity(pending.request || {});
+        await this.interactions.submit(key, id, false, () => this.bridge
+          ? this.bridge('answer', { key, interaction: id, body, expected })
+          : client.answer(d.remoteId, s.remoteId, id, body, expected));
         // All phones viewing this conversation immediately lose the resolved prompt.
         for (const [other, value] of this.readers) if (value.key === key) { value.conversation = { ...value.conversation, interactions: value.conversation.interactions.filter(i => i.interaction_id !== id) }; this.publish(other, value); }
       }

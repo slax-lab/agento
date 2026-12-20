@@ -422,3 +422,100 @@ test('Cursor on phone requires explicit first prompt and scopes repository and a
  assert.deepEqual(calls[2],{method:'sessionOutput',params:{key,id:'file'}});
  workspace.leave('phone');
 });
+
+test('second reader restores all plans, file changes, model and active write lock; desktop owns mobile sends', async () => {
+  const calls: any[] = [];
+  const f = fixture('codex', undefined, async (method, args) => calls.push({ method, args }));
+  const caps = { images: true, files: false, skills: [], modes: [], models: [{ id:'live', name:'Live' }], goal:true, plan:true };
+  let resolve!: (v:any)=>void;
+  f.agent.capabilities = () => new Promise(done => { resolve = done; });
+  f.agent.controls = async () => caps;
+  f.agent.canRevert = () => false;
+  await f.hub.restore(); await f.hub.refresh();
+  const { id:key, remoteId:session_id } = f.hub.snapshot().sessions[0];
+  const select = async (id:string) => {
+    f.workspace.join(id);
+    await f.workspace.command(id,'select',{key});
+  };
+  await select('first');
+  const emit = (frame:any) => f.streams.get(session_id)!({session_id,...frame});
+  emit({type:'turns', agent_id:'main', turns:['t1','t2'].map((turn_id, ordinal)=>({turn_id,ordinal,items:[]}))});
+  for (const turn_id of ['t1','t2']) emit({type:'plan', turn_id, entries:[{step:turn_id,status:'pending'}]});
+  emit({ type:'turn.diff', turn_id:'t1', diff:'change' });
+  emit({ type:'read_only', reason:'other writer' });
+  emit({ type:'capabilities', capabilities:caps });
+  await select('second');
+  resolve({ ...caps, models:[], goal:false });
+  await new Promise(done => setTimeout(done, 65));
+  const data = f.events.filter(e => e.peer==='second' && e.event==='chat').at(-1)!.data;
+  assert.deepEqual(Object.keys(data.conversation.plans), ['t1','t2']);
+  assert.deepEqual(data.conversation.diffs, {t1:'change'});
+  assert.equal(data.capabilities.goal,true);
+  assert.equal(data.capabilities.rollback,false);
+  assert.equal(data.capabilities.models[0].id,'live');
+  const send = () => f.workspace.command('second','send',{key, text:'ok', messageId:'once',
+    options:{model:'live',goal:'task',workspaceRoots:['/bad']},delegated:true});
+  await assert.rejects(send(),/other writer/);
+  emit({type:'read_only',reason:''});
+  await send();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].method,'send');
+  assert.deepEqual(calls[0].args.options,{model:'live',goal:'task'});
+  assert.equal(calls[0].args.delegated,undefined);
+  f.workspace.leave('first'); f.workspace.leave('second');
+});
+
+test('phone steers with uploaded images and only requests scoped review or workspace actions', async () => {
+  const calls: any[] = [];
+  const f = fixture('codex',undefined,async(method,args)=>{calls.push({method,args});});
+  f.agent.steer = async()=>{};
+  await f.hub.restore(); await f.hub.refresh();
+  const [row,other] = f.hub.snapshot().sessions, key = row.id;
+  const call = (method:string,params:any={})=>f.workspace.command('phone',method,{key,...params});
+  f.workspace.join('phone');
+  await call('select');
+  const caps = {models:[],skills:[],modes:[],images:true,files:false,goal:false,plan:false,steer:true,
+    compact:true,review:true,workspaceDiff:true};
+  f.streams.get(row.remoteId)!({type:'capabilities',session_id:row.remoteId,capabilities:caps});
+  await call('attachment',{id:'a',offset:0,total:4,chunk:'eA==',size:1,name:'x.png',mime:'image/png',field:'data'});
+  const steer = {text:'',messageId:'M',attachmentIds:['a']};
+  await assert.rejects(call('steer',{...steer,options:{permission:'full'}}));
+  await call('steer',steer);
+  assert.equal(calls[0].args.options.attachments[0].data,'eA==');
+  await assert.rejects(call('steer',steer),/传输完成/);
+  await assert.rejects(call('workspaceDiff',{key:other.id}));
+  await call('workspaceDiff',{refresh:true,forge:true});
+  await call('review',{target:{type:'custom',instructions:'not allowed'}});
+  await call('compact');
+  assert.deepEqual(calls.slice(1),[
+    {method:'workspaceDiff',args:{key,refresh:true}},
+    {method:'review',args:{key,target:{type:'uncommittedChanges'}}},
+    {method:'compact',args:{key}},
+  ]);
+  f.streams.get(row.remoteId)!({type:'read_only',session_id:row.remoteId,reason:'locked'});
+  await assert.rejects(call('review'));
+  await assert.rejects(call('compact'));
+  f.workspace.leave('phone');
+});
+
+test('a failed workspace restore cannot stop another reader or publish writable controls', async () => {
+  const f = fixture();
+  await f.hub.restore(); await f.hub.refresh();
+  const [a,b] = f.hub.snapshot().sessions;
+  const latest = new Map<string, any>();
+  const w = new RelayWorkspace(f.hub, () => f.agent, (peer, event, data) => {
+    if (event === 'chat') latest.set(peer,data);
+  }, undefined, undefined, undefined, key => {
+    if (key === a.id) throw Error('工作区已变化');
+  });
+  for (const [peer,key] of [['a',a.id],['b',b.id]]) {
+    w.join(peer);
+    await w.command(peer,'select',{key});
+  }
+  w.snapshot(f.hub.snapshot());
+  assert.equal(latest.get('a').status,'工作区已变化');
+  assert.equal(latest.get('a').preview,true);
+  assert.equal(latest.get('b').status,'已连接');
+  await assert.rejects(w.command('a','send',{key:a.id,text:'no',messageId:'no'}),/尚未连接/);
+  w.leave('a'); w.leave('b');
+});

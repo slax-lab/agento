@@ -354,7 +354,7 @@ export class History {
     if (!patch) return [];
     const part = patch.turns?.[0], last=tail?.items.at(-1);
     if (this.active && tail?.status==='running' && !patch.reset && !patch.order && !patch.diffs && !patch.meta &&
-        patch.turns?.length===1 && part.id===tail.turn_id && !part.turn && !part.head && !part.items && part.append?.length===1 &&
+        patch.turns?.length===1 && part.id===tail.turn_id && !part.itemOrder && !part.turn && !part.head && !part.items && part.append?.length===1 &&
         part.append[0][0]===last?.item_id && part.append[0][1]==='text' && !last.questions && !part.append[0][2].includes('\uE200') &&
         last.text === this.active.text + part.append[0][2] &&
         sessionId(JSON.stringify([this.row.id,tail.turn_id,last.item_id])) === this.active.id) {
@@ -368,7 +368,7 @@ export class History {
     // Project only that turn, retaining the original journal and event IDs.
     if (tail && this.active && !patch.reset && !patch.order && !patch.diffs &&
         patch.turns?.length === 1 && patch.turns[0].id === tail.turn_id &&
-        patch.turns[0].append && !patch.turns[0].turn && !patch.turns[0].head && !patch.turns[0].items &&
+        patch.turns[0].append && !patch.turns[0].itemOrder && !patch.turns[0].turn && !patch.turns[0].head && !patch.turns[0].items &&
         this.ordinals.has(tail.turn_id) && !this.closed.has(tail.turn_id)) return this.project(tail);
     return this.project();
   }

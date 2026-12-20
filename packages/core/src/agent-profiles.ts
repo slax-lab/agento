@@ -11,6 +11,11 @@ type Profile = {
   forkPoint?: 'turn' | 'number';
   remoteFolders?: boolean;
   goal?: boolean;
+  steerAttachments?: boolean;
+  binaryFiles?: boolean;
+  sessionCatalog?: boolean;
+  projectOptional?: boolean;
+  filesVia?: 'host' | 'agent';
   composerGoalOnly?: boolean;
   archives?: boolean;
   repositoryPicker?: boolean;
@@ -22,6 +27,8 @@ type Profile = {
 };
 const codex: Profile = {
   protocol: 'codex',
+  binaryFiles: true,
+  steerAttachments: true,
   prediction: 'codexPrediction',
   archives: true,
   projects: 'named',
@@ -33,6 +40,8 @@ const codex: Profile = {
 };
 const kimi: Profile = {
   protocol: 'kimi',
+  binaryFiles: true,
+  steerAttachments: true,
   partialActivity: true,
   prediction: 'kimiPrediction',
   settleMs: 400,
@@ -52,6 +61,7 @@ const openCode: Profile = {
   share: { chat: 'read-only', execute: 'edit' },
 };
 const localCLI = {
+  filesVia: 'host',
   composerGoalOnly: true,
   messageTurns: true,
   projects: 'multiple',
@@ -59,12 +69,12 @@ const localCLI = {
   share: { chat: 'plan', execute: 'default' },
 } as const;
 const profiles: Record<ProviderID, Profile> = {
-  codex,
-  'codex-local': codex,
-  kimi,
-  'kimi-local': kimi,
-  opencode: openCode,
-  'opencode-web': openCode,
+  codex: { ...codex, filesVia: 'agent' },
+  'codex-local': { ...codex, filesVia: 'host' },
+  kimi: { ...kimi, filesVia: 'agent' },
+  'kimi-local': { ...kimi, filesVia: 'host' },
+  opencode: { ...openCode, sessionCatalog: true, filesVia: 'host' },
+  'opencode-web': { ...openCode, filesVia: 'agent' },
   claude: {
     ...localCLI,
     protocol: 'claude',
@@ -72,9 +82,15 @@ const profiles: Record<ProviderID, Profile> = {
     archives: true,
     forkPoint: 'turn',
   },
-  'qwen-local': { ...localCLI, protocol: 'qwen' },
-  'hermes-local': { protocol: 'hermes', checkout: 'single' },
-  'hermes-web': { protocol: 'hermes', archives: true },
+  'qwen-local': { ...localCLI, protocol: 'qwen', sessionCatalog: true },
+  'hermes-local': { filesVia: 'host', protocol: 'hermes', sessionCatalog: true, checkout: 'single' },
+  'hermes-web': {
+    filesVia: 'agent',
+    projectOptional: true,
+    protocol: 'hermes',
+    sessionCatalog: true,
+    archives: true,
+  },
   cursor: {
     protocol: 'cursor',
     partialActivity: true,
@@ -83,8 +99,21 @@ const profiles: Record<ProviderID, Profile> = {
     archives: true,
     outputs: true,
   },
-  openclaw: { protocol: 'openclaw', composerGoalOnly: true, forkPoint: 'turn', outputs: true },
-  deepseek: { protocol: 'dsh', archives: true, forkPoint: 'turn', remoteFolders: true },
+  openclaw: {
+    projectOptional: true,
+    protocol: 'openclaw',
+    sessionCatalog: true,
+    composerGoalOnly: true,
+    forkPoint: 'turn',
+    outputs: true,
+  },
+  deepseek: {
+    steerAttachments: true,
+    protocol: 'dsh',
+    archives: true,
+    forkPoint: 'turn',
+    remoteFolders: true,
+  },
   relay: { protocol: 'relay', remoteFolders: true },
 };
 type Target = { provider?: string; sourceProvider?: string; hostName?: string };
@@ -98,7 +127,13 @@ export function agentProfile(target?: Target): Readonly<Profile> {
   const key = sourceAgent(target);
   return key && Object.hasOwn(profiles, key) ? profiles[key as ProviderID] : { protocol: 'unknown' };
 }
-export function projectOptions(target?: Target, live?: { multiProject?: boolean; namedWorkspaces?: boolean }) {
+export function artifactRoute(target: Target) {
+  return target.provider === 'relay' ? 'agent' : agentProfile(target).filesVia;
+}
+export function projectOptions(
+  target?: Target,
+  live?: { multiProject?: boolean; namedWorkspaces?: boolean },
+) {
   if (!target) return { multi: false, named: false, browse: false };
   const profile = agentProfile(target);
   const multi = live?.multiProject ?? !!profile.projects;

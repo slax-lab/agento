@@ -113,6 +113,8 @@ const host: RelayHost = new RelayHost({ random, load: async () => saved, save: a
 });
 const local=agent('Local');
 const forwarded:string[]=[];
+const largeFile = randomBytes(8 * 1024 * 1024).toString('base64');
+const largeOptions = { attachments: [{id:'smoke', name:'capture.png', mime:'image/png', size:8 * 1024 * 1024, data:largeFile}] };
 local.controls=async()=>({...noCapabilities(),goal:true,goalControl:true,rollback:true,review:true,steer:true,compact:true,nativeActions:['usage','login']});
 Object.assign(local,{terminals:async (_device:string,id:string,cursor:string)=>({data:[{id,cursor}]})});
 local.goal=async(d,id,text)=>[d,id,text];
@@ -133,8 +135,15 @@ const agents = {
 for (const adapter of Object.values(agents)) adapter.devices = local.devices;
 const desktopHub:AgentHub=new AgentHub(agents,()=>desktopHost.syncTitles());
 const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,agents as any,async(method,p)=>{
+  if (method === 'answer') {
+    assert.equal(p.expected, 'fixture-request');
+    assert.equal(p.delegated, true);
+    return true;
+  }
   if(method==='deviceOptions') return {models:[],actions:[],goal:true,dispatch:false,workspace:true};
   const target=agents[(p.key?desktopHub.session(p.key):desktopHub.device(p.deviceId)).provider as keyof typeof agents];
+  if (p.messageId === 'large-steer' || p.messageId === 'relay-write')
+    assert.equal(p.options.attachments[0].data === largeFile, true);
   if(method==='send')return target.send('localhost','demo',p.text,p.messageId,p.options);
   if(method==='create')return desktopHub.upsert(desktopHub.device(p.deviceId),await target.createSession('localhost',p.cwd));
   if(['review','compact','rollback','steer'].includes(method)){
@@ -230,6 +239,7 @@ try {
       }else{
         for(const field of ['goal','goalControl','rollback','review','steer','compact'])assert.ok(controls[field],field);
         assert.deepEqual(controls.nativeActions,['usage']);
+        await desktop.answer(device, 'demo', 'test-approval', { decision: 'rejected' }, 'fixture-request');
         assert.deepEqual(await desktop.native(device,'demo','/',{op:'discover'}),{actions:['usage']});
         await assert.rejects(desktop.native(device,'demo','/',{op:'login'}),/未开放/);
         assert.deepEqual(await desktop.goal(device,'demo','finish'),['localhost','demo','finish']);
@@ -237,7 +247,12 @@ try {
         for(const op of operations)await op();
         assert.deepEqual(forwarded,['review','compact','rollback','steer']);
         assert.ok((await desktop.createSession(device,'/demo/test')).id);
-        await desktop.send(device,'demo','test','relay-write');
+        await desktop.send(device,'demo','test','relay-write',largeOptions);
+        await desktop.steer(device,'demo','image','large-steer',largeOptions);
+        const results = await Promise.allSettled(Array.from({ length: 20 }, () => desktop.sessions(device)));
+        assert.equal(results.filter(r => r.status === 'fulfilled').length, 16);
+        assert.ok(results.every(r => r.status === 'fulfilled' || /过多/.test(r.reason.message)));
+        console.log('PASS: 8 MiB sends and steering over bounded frames, explicit backpressure.');
         await waitFor(()=>events.some(f=>f.type==='turn.ended'),'desktop stream');
       }
       if (write) {

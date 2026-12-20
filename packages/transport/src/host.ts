@@ -1,4 +1,4 @@
-import { SealedChannel, secureVersion, validSecret } from './sealed';
+import { framing, SealedChannel, secureVersion, validSecret } from './sealed';
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
 // `server` is kept in saved credentials so an identity registered elsewhere is not reused.
@@ -19,7 +19,7 @@ export class RelayHost {
     const device=this.sessions.get(peer)?.device;
     return device ? this.credentials?.grants?.[device] : undefined;
   }
-  private sessions = new Map<string, { device: string; channel: SealedChannel; ready: boolean }>();
+  private sessions = new Map<string, { device: string; channel: SealedChannel; ready: boolean; multipart?: boolean }>();
   private saving: Promise<void> = Promise.resolve();
   private peers = new Set<string>();
   private inflight = new Map<string, Set<string>>();
@@ -87,7 +87,17 @@ export class RelayHost {
   private send(peer: string, message: RelayMessage) {
     const session = this.sessions.get(peer);
     if (!session?.ready) return;
-    this.transport?.send({ type: 'event', event: secureVersion, peer, data: session.channel.seal(message) });
+    try {
+      for (const data of session.channel.boxes(message, !!session.multipart))
+        this.transport?.send({ type: 'event', event: secureVersion, peer, data });
+    } catch (e) {
+      const error = errorMessage(e).slice(0, 300);
+      const failure = message.type === 'response'
+        ? { type: 'response', id: message.id, error }
+        : { type: 'event', event: 'sync.failed', error };
+      this.transport?.send({ type: 'event', event: secureVersion, peer, data: session.channel.seal(failure) });
+      if (message.type !== 'response') this.drop(peer);
+    }
   }
   private packet(peer: string, m: RelayMessage) {
     const credentials = this.credentials!;
@@ -100,16 +110,22 @@ export class RelayHost {
       const hostNonce = this.io.random();
       const channel = new SealedChannel({ hostId: credentials.hostId, deviceId: device, secret }, nonce, hostNonce, true);
       this.sessions.set(peer, { channel, device, ready: false });
-      this.transport!.send({ type: 'event', event: secureVersion, peer, data: { nonce: hostNonce, box: channel.seal({ type: 'welcome' }) } });
+      this.transport!.send({ type: 'event', event: secureVersion, peer, data: { nonce: hostNonce, box: channel.seal({ type: 'welcome', framing }) } });
       return;
     }
     const session = this.sessions.get(peer);
     if (!session || m.id !== 'data') return;
-    const data = session.channel.open(m.params);
+    const data = session.channel.receive(m.params, !!session.multipart);
+    if (!data) return;
     if (!session.ready) {
       if (data.type !== 'confirm') throw Error('配对确认失败');
+      session.multipart = data.framing === framing;
       session.ready = true;
       this.io.join(peer);
+      return;
+    }
+    if (data.type === 'probe' && session.multipart) {
+      this.send(peer, { type: 'event', event: 'heartbeat' });
       return;
     }
     if (data.type !== 'request' || typeof data.id !== 'string' || !data.id || data.id.length > 100 ||
@@ -161,7 +177,11 @@ export class RelayHost {
       if (!request) return;
       const id = request.id!, session = this.sessions.get(peer);
       const pending = this.inflight.get(peer) || new Set<string>(); this.inflight.set(peer, pending);
-      if (pending.has(id) || pending.size >= 16) return;
+      if (pending.has(id)) return;
+      if (pending.size >= 16) {
+        this.send(peer, { type: 'response', id, error: '操作过多，请稍后重试' });
+        return;
+      }
       pending.add(id);
       const respond = (result: any, error?: string) => { pending.delete(id); if (session === this.sessions.get(peer)) { try { this.send(peer, { type: 'response', id, result: result ?? null, error }); } catch { /* Connection closed; writes are never replayed. */ } } };
       void this.io.command(peer, request.method!, request.params || {}).then(result => respond(result), error => respond(null, errorMessage(error)));

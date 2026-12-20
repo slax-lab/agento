@@ -79,6 +79,9 @@ export default function ConversationInfo() {
     else if (a === 'fork') router.replace({ pathname: '/chat/[key]', params: { key: result.id } });
   });
   const saveTitle = () => { const v = title?.trim(); if (!v || v === session.title) return; void request('sessionAction', { key, action: 'rename', value: v }).then(success, e => Alert.alert('无法重命名', errorMessage(e))); };
+  const workspaceDiff = online && features.includes('workspaceDiff') && caps?.workspaceDiff && session.cwd?.startsWith('/');
+  const idle = online && caps && !caps.readOnly && !conversation?.interactions.length && !conversation?.turns.some(t => t.status === 'running');
+  const tools = (['review', 'compact'] as const).filter(op => idle && features.includes(op) && caps?.[op]);
   const actions = options?.actions || [], usage = conversation?.context;
   return <>
     <Stack.Screen options={{ title: '对话信息' }} />
@@ -97,9 +100,21 @@ export default function ConversationInfo() {
       {!!jobs.length && <Group title={`后台任务 · ${jobs.filter(j => j.active).length} 进行中`}>
         {jobs.map(j => <Row key={j.id} title={j.command || j.kind || j.task} value={progress[j.status] || j.status} detail={[j.owner === 'main' ? '' : j.owner, j.message].filter(Boolean).join(' · ')} />)}
       </Group>}
-      {!!changes.length && <Group title="文件改动">
+      {(!!changes.length || !!workspaceDiff) && <Group title="文件改动">
+        {workspaceDiff && <Row title="工作区改动" detail={session.cwd} chevron
+          onPress={() => router.push({ pathname: '/changes', params: { key, workspace: '1' } })} />}
         {changes.map(({ turn, ordinal, detail }) => <Row key={turn} title={ordinal == null ? turn : '第 ' + (ordinal + 1) + ' 轮'} detail={detail} icon="chevron.left.forwardslash.chevron.right" chevron
           onPress={() => router.push({ pathname: '/changes', params: { key, turn } })} />)}
+      </Group>}
+      {!!tools.length && <Group title="会话工具">
+        {tools.map(op => {
+          const label = op === 'review' ? '审查未提交的改动' : '压缩上下文';
+          return <Action key={op} title={label} onPress={() => Alert.alert(label, '由当前 Agent 执行，可能消耗模型额度。', [
+            { text: '取消', style: 'cancel' }, { text: '继续', onPress: () => void request(op, { key }).then(() => {
+              success(); router.back();
+            }, e => Alert.alert('操作失败', errorMessage(e))) },
+          ])} />;
+        })}
       </Group>}
       <Group title="标题">
         {actions.includes('rename') ? <TitleField value={title ?? session.title} change={setDraftTitle} focus={rename === '1'} /> : <Row title={session.title || '新对话'} />}

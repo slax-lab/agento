@@ -1,7 +1,10 @@
-import { projectOptions } from '@agento/core/agent-profiles';
+import { requireWritable } from '@agento/core/presence';
+import { approvalIdentity, checkedAnswer } from '@agento/core/approvals';
+import { canRewind, checkAttachments } from '@agento/core/session-controls';
+import { artifactRoute, projectOptions } from '@agento/core/agent-profiles';
 import { DesktopAgent, DesktopHost } from './desktop';
 import { relayServer } from '@agento/transport/protocol';
-import { localKimi } from './kimi-web';
+import { registerProviders } from './providers';
 import { workspaceRoots, workspaceName } from '@agento/core/project-folders';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { version as pluginVersion } from '../../manifest.json';
@@ -14,23 +17,22 @@ import { DSHRemoteClient } from '@agento/core/dsh-remote';
 import { ClaudeClient } from '@agento/core/claude';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '@agento/core/conversation-pool';
 import { BackgroundConnections } from '@agento/core/background-connections';
-import { type ChatAgent, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from '@agento/core/agent';
+import { type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from '@agento/core/agent';
 import { KimiCalls } from '@agento/core/kimi-mcp';
 import { mentionNames } from '@agento/core/mentions';
 import { RemoteTools, remoteTool } from '@agento/core/remote-tools';
 import { validateModel } from '../controls';
 import { DispatchJournal } from '@agento/core/dispatch-journal';
-import { qwenHistory } from './native-local';
 import { nativeCLIIDs, localAgentIDs, localAgentSettings, type LocalAgentID } from '@agento/core/local-launch';
 import { handoffPrompt, type HandoffMode } from '@agento/core/handoff';
 import { agentTools, TaskDeduplicator } from '@agento/core/ai-tools';
-import { localAvailable, processRPC, processTransport } from './process';
+import { processRPC } from './process';
 import { platform, platformCall, emit, socket } from './platform';
 import { CodexAccounts } from '@agento/core/codex-accounts';
 import { CodexClient, type CodexIO } from '@agento/core/codex';
-import { KimiClient, interrupted, type Runtime, type Session } from '@agento/core/kimi';
+import { KimiClient, interrupted, type Runtime } from '@agento/core/kimi';
 import { CloudAgent } from './cloud';
-import { cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '@agento/core/hub';
+import { cloudProviders, AgentHub, providers, type ProviderID, type HubSnapshot } from '@agento/core/hub';
 import { alertBody } from '@agento/transport/alerts';
 import { RelayHost } from '@agento/transport/host';
 import { RequestMeter } from '@agento/core/request-governor';
@@ -76,44 +78,7 @@ export const desktops = new DesktopAgent({
     return JSON.parse(response.text);
   },
 });
-const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
-  ...remote,
-  relay:desktops,
-  'codex-local': new CodexClient(codexIO, { available: () => localAvailable('codex-local'), connect: async () => {
-    // Only the plugin's private child. Leave the user's Codex config and
-    // the remote host's unload policy untouched.
-    const rpc = await processRPC('codex-local', undefined, ['-c', 'thread_unload_delay_secs=0']);
-    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agento', version: pluginVersion }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.platformOs = init?.platformOs; rpc.notify('initialized'); return rpc; }
-    catch (e) { rpc.close(); throw e; }
-  } }),
-  deepseek: dsh,
-  'opencode-web': new CloudAgent('opencode-web', base),
-  'openclaw': new CloudAgent('openclaw', base),
-  'cursor': new CloudAgent('cursor', base),
-  'hermes-web': new CloudAgent('hermes-web', base),
-
-  'kimi-local': localKimi(() => localAvailable('kimi-local'), () => {
-    const {local} = platform();
-    return {...local.launch('kimi-local', []), cwd:local.home};
-  }),
-  opencode: new CloudAgent('opencode-web', base, 'opencode'),
-  'hermes-local': new CloudAgent('hermes-web', base, 'hermes-local'),
-  'qwen-local': new ClaudeClient({qwen:true,catalogCwd:()=>platform().local.home,available:()=>localAvailable('qwen-local'),process:(cwd,args)=>processTransport('qwen-local',cwd,args), ...qwenHistory(()=>platform().local.home),uuid:base.uuid}),
-  claude: Object.assign(new ClaudeClient({
-    catalogCwd:()=>platform().local.home,rename:true,
-    available: () => localAvailable('claude'),
-    process: (cwd, args) => processTransport('claude', cwd, args),
-    sessions: () => platformCall('claudeSessions'),
-    history: session => platformCall('claudeHistory', {session}),
-    manage: (session, action) => platformCall('claudeManage', {session, action}),
-    fork: (session, turn) => platformCall('claudeFork', {session, turn}),
-    uuid: base.uuid,
-  }), {
-    archivePage: async () => ({ items: await platformCall<Session[]>('claudeArchives'), has_more: false }),
-    unarchive: (_device: string, session: string) => platformCall<Session>('claudeRestore', {session}),
-  }),
-};
-for (const client of Object.values(clients)) shareConversations(client);
+const clients = registerProviders({remote, codexIO, desktops, dsh, base});
 for (const provider of ['codex', 'codex-local'] as const) {
   (clients[provider] as CodexClient).onTitle = (device, thread, title) => {
     const key = JSON.stringify([provider, device, thread]);
@@ -256,7 +221,7 @@ const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as P
   key => { emit('dshInteraction', { key }); }, {
     read: async key => (await platformCall<CachedConversation | null>('conversationCacheRead', { key }))?.conversation,
     save: (key, value) => { if (!pool.get(key)?.loaded) saveTranscript(key, value); },
-  });
+  }, prepareConversation);
 export const interactionState = relayWorkspace.interactions;
 const relay: RelayHost = new RelayHost({
   random: () => randomBytes(32).toString('base64url'),
@@ -269,7 +234,7 @@ const relay: RelayHost = new RelayHost({
     ? relay.registerNotifications(peer, params?.token)
     : relayWorkspace.command(peer, method, params),
 });
-export const desktopHost = new DesktopHost(relay,hub,clients,command);
+export const desktopHost = new DesktopHost(relay,hub,clients,command,prepareConversation);
 const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), rows => { emit('quotas', { rows }); relayWorkspace.broadcast('quotas', { rows }); });
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
   if ((frame.type === 'item.started' || frame.type === 'turn.started' || frame.type === 'turn.ended') && frame.session_id)
@@ -298,20 +263,22 @@ function restoreProjects(key: string) {
   const roots = preferences.projectRoots?.[key];
   if (!roots) return;
   const row = hub.session(key), client = clients[row.provider];
-  if (client instanceof ClaudeClient) {
+  if (client.rememberProjects) {
     if (row.cwd !== roots[0]) throw Error('会话主目录已变化，请重新确认项目');
     client.rememberProjects(row.remoteId, workspaceRoots(row.cwd!,roots.slice(1)));
   }
+}
+function prepareConversation(key: string) {
+  const s = hub.session(key), client = clients[s.provider];
+  restoreProjects(key);
+  client.remember?.({ id: s.remoteId, title: s.title, cwd: s.cwd, updated_at: s.updatedAt });
 }
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');
   if (d.status !== 'online' && !offlineReadable(s.provider)) throw new Error('设备离线，请确认 Agent 正在运行');
   const client = clients[s.provider];
-  restoreProjects(key);
-  if (client instanceof ClaudeClient) {
-    client.remember({ id: s.remoteId, title: s.title, cwd: s.cwd, updated_at: s.updatedAt });
-  }
+  prepareConversation(key);
   return pool.open(key, client, d.remoteId, s.remoteId, s.cwd, force);
 }
 /** Claude Code transcripts on this Mac open read-only while the agent is off. */
@@ -657,6 +624,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
         const d = hub.device(deviceId);
+        requireWritable(d);
         const record = { id: base.uuid(), requestKey, source, ...input, delegated:!firstSend, deviceName: d.name, provider: d.provider, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         let created = false;
@@ -685,8 +653,10 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
             origin = sent?.origin;
             conversationId = sent?.key || row.id;
           } else {
-            const entry = await pool.ready(open(row.id));
-            await entry.client.send(entry.device, entry.session, prompt, record.id, { model, effort });
+            hub.expectFirstMessage(row);
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id,
+              delegated: true, options: { model, effort } }) as {key?:string} | null;
+            conversationId = sent?.key || row.id;
           }
           if (conversationId !== row.id) dispatchJournal.update(record.id, { taskId: conversationId });
           if (dispatchJournal.rows.find(r => r.id === record.id)?.status === 'submitting') dispatchJournal.update(record.id, { status: 'accepted' });
@@ -724,7 +694,7 @@ export const phoneBridge = {
 };
 function mobileWorkspace() {
   return { descriptions: preferences.descriptions || {}, workspaces: preferences.workspaces || [], dispatchTasks: dispatchJournal.rows,
-    features: ['repositoryLaunch', 'projectFolders', 'projectSets', 'createPermission', 'push', ...(phoneBridge.action ? ['sidebar', 'mobileRewind','kanban','forwarding','sessionOutput'] : []), 'deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
+    features: ['workspaceDiff', 'compact', 'review', 'repositoryLaunch', 'projectFolders', 'projectSets', 'createPermission', 'push', ...(phoneBridge.action ? ['sidebar', 'mobileRewind','kanban','forwarding','sessionOutput'] : []), 'deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
 }
 async function relayCommand(method: import('@agento/transport/workspace').WorkspaceMethod, p: any) {
   if(method==='forwarding'){
@@ -746,7 +716,7 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
   return command(method, p);
 }
 async function createConversation(p: any) {
-      const d = hub.device(p.deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
+      const d = hub.device(p.deviceId); requireWritable(d);
       const options: CreateOptions = p.model ? { model: required(p.model, 'model', 200) } : {};
       if (p.workspaceName !== undefined) {
         if (!projectOptions(d, deviceOptionCache.get(d.id)).named || !clients[d.provider].namedWorkspaces) throw Error('该 Agent 不支持命名工作区');
@@ -791,7 +761,9 @@ async function createConversation(p: any) {
       }
       return item;
 }
+const writes = new Set(['send', 'steer', 'answer', 'review', 'compact', 'rollback', 'sessionAction']);
 async function command(method: string, p: any) {
+  if (writes.has(method)) requireWritable(hub.device(hub.session(p.key).deviceId));
   switch (method) {
     case 'mcpStatus': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider];
@@ -973,10 +945,13 @@ async function command(method: string, p: any) {
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
-      if (!['codex', 'kimi', 'kimi-local', 'codex-local', 'claude', 'relay','opencode-web','hermes-web', ...nativeCLIIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
+      // A relayed local client is local only on the sharing computer.
+      const via = artifactRoute(s);
+      const api = clients[s.provider];
+      if (!via || (via === 'agent' && !api.readFile)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path);
-      const value = s.provider === 'codex' || ['kimi','relay','opencode-web','hermes-web'].includes(s.provider)
-        ? await clients[s.provider].readFile!(d.remoteId, s.remoteId, path, s.cwd)
+      const value = via === 'agent'
+        ? await api.readFile!(d.remoteId, s.remoteId, path, s.cwd)
         : await platformCall('localArtifact', { path, cwd: s.cwd });
       return { ...checkedArtifact(value), path };
     }
@@ -1019,10 +994,13 @@ async function command(method: string, p: any) {
       const item = await createConversation({ deviceId: target.id, cwd: from.cwd, model: p.model });
       const brief = handoffPrompt(mode, { title: from.title, agent: hub.device(from.deviceId).name, device: hub.device(from.deviceId).name, cwd: from.cwd, conversationId: from.id }, sourceConversation, typeof p.text === 'string' ? p.text : '');
       preferences.handoffs = { ...preferences.handoffs, [item.id]: { from: from.id, mode, at: Date.now() } }; await platformCall('preferencesSave', preferences);
-      const entry = await pool.ready(open(item.id));
-      const sent = await entry.client.send(entry.device, entry.session, brief, base.uuid()) as any;
-      let key = item.id;
-      if (sent?.session?.id && sent.session.id !== entry.session) { pool.close(item.id); hub.remove(item.id); key = hub.upsert(target, sent.session).id; preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] }; delete preferences.handoffs[item.id]; await platformCall('preferencesSave', preferences); }
+      const sent = await command('send', { key: item.id, messageId: base.uuid(), text: brief, delegated: true }) as {key?:string} | null;
+      const key = sent?.key || item.id;
+      if (key !== item.id) {
+        preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] };
+        delete preferences.handoffs[item.id];
+        await platformCall('preferencesSave', preferences);
+      }
       { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && row.title === '新对话') hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
       return { key };
     }
@@ -1053,7 +1031,8 @@ async function command(method: string, p: any) {
     }
     case 'send': {
       const entry = await pool.ready(open(p.key)), options: SendOptions = {...p.options};
-      if (options.goal || options.plan != null || options.skill || options.swarm != null || options.tower != null || options.mode) await pool.controls(entry);
+      if (options.attachments?.length && !entry.capabilities.images && !entry.capabilities.files || options.goal || options.plan != null || options.skill || options.swarm != null || options.tower != null || options.mode) await pool.controls(entry);
+      if (entry.capabilities.readOnly) throw Error(entry.capabilities.readOnly);
       const roots = preferences.projectRoots?.[p.key];
       if (roots) {
         if (roots[0] !== hub.session(p.key).cwd || (options.workspaceRoots && JSON.stringify(roots) !== JSON.stringify(options.workspaceRoots)))
@@ -1069,13 +1048,7 @@ async function command(method: string, p: any) {
           ? await permissionsFor(row.deviceId, entry.cwd) : entry.capabilities.permissions;
         if (!permissions.some(v => v.id === options.permission)) throw Error('当前 Agent 不支持所选权限');
       }
-      for (const a of options.attachments || []) {
-        const allowed = a.mime.startsWith('audio/') ? entry.capabilities.audio && a.data
-          : a.mime.startsWith('image/') ? entry.capabilities.images
-          : entry.capabilities.files && (a.text != null ||
-            (a.data != null && (entry.capabilities.binaryFiles||['codex', 'codex-local', 'kimi', 'kimi-local', 'relay'].includes(hub.session(p.key).provider))));
-        if (!allowed) throw new Error('当前 Agent 不支持这个附件类型');
-      }
+      checkAttachments(hub.session(p.key), entry.capabilities, options.attachments);
       const text = p.text;
       dispatchJournal.cancelWaits(p.key);
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? text ?? '', p.messageId);
@@ -1103,9 +1076,10 @@ async function command(method: string, p: any) {
     }
     case 'steer': {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
+      if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
       if (!e.conversation.turns.some(t => t.status === 'running'))
         throw Object.assign(Error('当前一轮已经结束'), { code: 'turn-inactive' });
-      if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi', 'kimi-local','relay'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
+      checkAttachments(hub.session(p.key), e.capabilities, p.options?.attachments, true);
       const submittedAt = p.submittedAt ?? Date.now();
       dispatchJournal.cancelWaits(p.key);
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? p.text ?? '', p.messageId);
@@ -1115,7 +1089,9 @@ async function command(method: string, p: any) {
       hub.userSent(p.key, submittedAt); return null;
     }
     case 'review': {
-      const e = await pool.ready(open(p.key)); if (!e.client.review) throw new Error('该 Agent 不支持代码审查');
+      const e = await pool.ready(open(p.key));
+      if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
+      if (!e.client.review) throw new Error('该 Agent 不支持代码审查');
       const t = p.target || {}, target: ReviewTarget = t.type === 'baseBranch' ? { type: 'baseBranch', branch: required(t.branch, 'branch', 300) } : t.type === 'commit' ? { type: 'commit', sha: required(t.sha, 'sha', 80), ...(t.title ? { title: String(t.title).slice(0, 200) } : {}) } : t.type === 'custom' ? { type: 'custom', instructions: required(t.instructions, 'instructions', 20000) } : { type: 'uncommittedChanges' };
       return e.client.review(e.device, e.session, target, !!p.detached);
     }
@@ -1125,7 +1101,7 @@ async function command(method: string, p: any) {
       if (p.fromDesktop) await pool.ready(entry);
       const { client, device, session, conversation } = entry;
       if (!entry.loaded || entry.status !== '已连接' || entry.capabilities.readOnly) throw Error('请等待会话连接完成');
-      if (!client.revert || !(client.canRevert?.(device, session) ?? entry.capabilities.rollback))
+      if (!client.revert || !canRewind(client, device, session, entry.capabilities))
         throw Error('当前会话不支持撤回');
       if (conversation.turns.at(-1)?.turn_id !== p.tail) throw Error('对话已变化，请重新选择撤回位置');
       if (conversation.turns.some(t => t.status === 'running') || conversation.interactions.length || dshPending(key).length)
@@ -1148,7 +1124,10 @@ async function command(method: string, p: any) {
       } finally { unlock(); }
     }
     case 'compact': {
-      const e = await pool.ready(open(p.key)); if (!e.client.compact || !e.capabilities.compact) throw new Error('该 Agent 不支持压缩上下文');
+      const e = await pool.ready(open(p.key));
+      if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
+      if (!e.capabilities.compact && e.client.controls) await pool.controls(e);
+      if (!e.client.compact || !e.capabilities.compact || e.capabilities.readOnly) throw new Error('该 Agent 不支持压缩上下文');
       await e.client.compact(e.device, e.session, typeof p.instruction === 'string' ? p.instruction.slice(0, 4000) : undefined); return null;
     }
     case 'workspaceDiff': {
@@ -1161,8 +1140,21 @@ async function command(method: string, p: any) {
       workspaceDiffs.set(s.id, { value, until: Date.now() + 120000 }); return value;
     }
     case 'answer': {
-      if (p.interaction?.startsWith('remote-task:')) { remoteTools.answer(p.key, p.interaction, p.body?.decision === 'approved'); return null; }
-      const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); return null; }
+      if (p.interaction?.startsWith('remote-task:')) {
+        if (p.delegated) throw Error('不允许转发此调度审批');
+        remoteTools.answer(p.key, p.interaction, p.body?.decision === 'approved');
+        return null;
+      }
+      const e = await pool.ready(open(p.key)), row = hub.session(p.key);
+      if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
+      const pending = e.conversation.interactions.find(i => i.interaction_id === p.interaction);
+      if (!pending) throw Error('问题或审批已失效，请刷新会话');
+      const body = checkedAnswer(row.sourceProvider || row.provider, pending, p.body, p.expected);
+      const submit = () => e.client.answer(e.device, e.session, p.interaction, body, approvalIdentity(pending.request || {}));
+      if (p.delegated) await interactionState.submit(p.key, p.interaction, false, submit);
+      else await submit();
+      return null;
+    }
     case 'older': {
       const e = open(p.key), c = e.conversation; if (!c.turns.length || !c.agentId) return null;
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);

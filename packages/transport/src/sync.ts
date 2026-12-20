@@ -4,7 +4,7 @@ import type { Conversation, Item, Turn } from '@agento/core/kimi';
 // Incremental relay sync. The Mac keeps what it last sent to each phone and
 // sends only changed turns, items and appended streaming text. The phone keeps
 // object identity for everything unchanged, so its rows skip re-rendering.
-export type TurnPatch = { id: string; turn?: Turn; head?: Omit<Turn, 'items'>; items?: Item[]; append?: [string, string, string][] };
+export type TurnPatch = { id: string; itemOrder?: string[]; turn?: Turn; head?: Omit<Turn, 'items'>; items?: Item[]; append?: [string, string, string][] };
 type Meta = Omit<Conversation, 'turns' | 'diffs'>;
 export type ChatPatch = { reset: Conversation } | { meta?: Meta; order?: string[]; turns?: TurnPatch[]; diffs?: Record<string, string | null> };
 export type SnapshotPatch = { reset: HubSnapshot } | { accounts?: HubSnapshot['accounts']; devices?: HubSnapshot['devices']; hasMore?: boolean; refreshing?: boolean; upsert?: HubSession[]; remove?: string[] };
@@ -23,6 +23,7 @@ type SentItem = ReturnType<typeof split>;
 type SentTurn = { ref: Turn; status?: string; head: string; order: string; items: Map<string, SentItem> };
 
 export class ChatSync {
+  constructor(private itemDelta = false) {}
   private turns = new Map<string, SentTurn>();
   private order = '';
   private meta = '';
@@ -50,12 +51,23 @@ export class ChatSync {
       const sent = this.turns.get(t.turn_id);
       // Finished turns that were not replaced cannot change; skip the comparison.
       if (sent && sent.ref === t && sent.status && sent.status !== 'running') continue;
-      const itemOrder = json(t.items.map(i => i.item_id));
-      if (!sent || sent.order !== itemOrder) { this.remember(t, itemOrder); turns.push({ id: t.turn_id, turn: t }); continue; }
+      const itemIds = t.items.map(i => i.item_id), itemOrder = json(itemIds);
+      if (!sent || (sent.order !== itemOrder && (!this.itemDelta || new Set(itemIds).size !== itemIds.length))) { this.remember(t, itemOrder); turns.push({ id: t.turn_id, turn: t }); continue; }
       const p: TurnPatch = { id: t.turn_id }, head = json(headOf(t));
+      if (sent.order !== itemOrder) {
+        p.itemOrder = itemIds;
+        sent.order = itemOrder;
+        const remaining = new Set(itemIds);
+        for (const id of sent.items.keys()) if (!remaining.has(id)) sent.items.delete(id);
+      }
       if (head !== sent.head) { sent.head = head; p.head = headOf(t); }
       for (const item of t.items) {
-        const before = sent.items.get(item.item_id)!;
+        const before = sent.items.get(item.item_id);
+        if (!before) {
+          (p.items ||= []).push(item);
+          sent.items.set(item.item_id, split(item));
+          continue;
+        }
         if (item === before.ref && item.status === 'ended') continue;
         const now = split(item);
         const grown = now.rest === before.rest && Object.keys(before.text).every(k => typeof now.text[k] === 'string' && now.text[k].startsWith(before.text[k]));
@@ -64,7 +76,7 @@ export class ChatSync {
         sent.items.set(item.item_id, now);
       }
       sent.ref = t; sent.status = t.status;
-      if (p.head || p.items || p.append) turns.push(p);
+      if (p.itemOrder || p.head || p.items || p.append) turns.push(p);
     }
     for (const id of this.turns.keys()) if (!seen.has(id)) this.turns.delete(id);
     if (turns.length) patch.turns = turns;
@@ -74,7 +86,7 @@ export class ChatSync {
 export function applyChatPatch(c: Conversation, patch: ChatPatch): Conversation {
   if ('reset' in patch) return patch.reset;
   const p=patch.turns?.[0], tail=c.turns.at(-1);
-  if (!patch.order && !patch.diffs && patch.turns?.length===1 && tail && p?.id===tail.turn_id && !p.head && !p.items && !p.turn && p.append?.length===1) {
+  if (!patch.order && !patch.diffs && patch.turns?.length===1 && tail && p?.id===tail.turn_id && !p.itemOrder && !p.head && !p.items && !p.turn && p.append?.length===1) {
     const [id,field,delta]=p.append[0], last=tail.items.at(-1);
     if (last && id===last.item_id) {
       const items=tail.items.slice(), turns=c.turns.slice();
@@ -90,12 +102,16 @@ export function applyChatPatch(c: Conversation, patch: ChatPatch): Conversation 
       if (p.turn) { byId.set(p.id, p.turn); continue; }
       const old = byId.get(p.id); if (!old) throw new SyncError('missing turn');
       let turn: Turn = p.head ? { ...p.head, items: old.items } as Turn : old;
-      if (p.items || p.append) {
+      if (p.itemOrder || p.items || p.append) {
         const items = turn.items.slice(), index = new Map(items.map((item, n) => [item.item_id, n]));
         const at = (id: string) => { const n = index.get(id); if (n == null) throw new SyncError('missing item'); return n; };
-        for (const item of p.items || []) items[at(item.item_id)] = item;
+        for (const item of p.items || []) {
+          if (p.itemOrder && !index.has(item.item_id)) index.set(item.item_id, items.length);
+          items[at(item.item_id)] = item;
+        }
         for (const [id, field, text] of p.append || []) { const n = at(id); items[n] = { ...items[n], [field]: (items[n][field] || '') + text }; }
-        turn = { ...turn, items };
+        if (p.itemOrder && new Set(p.itemOrder).size !== p.itemOrder.length) throw new SyncError('duplicate item');
+        turn = { ...turn, items: p.itemOrder ? p.itemOrder.map(id => items[at(id)]) : items };
       }
       byId.set(p.id, turn);
     }
@@ -108,17 +124,25 @@ export function applyChatPatch(c: Conversation, patch: ChatPatch): Conversation 
 
 // Session lists can hold thousands of rows; only changed rows cross the relay.
 export class SnapshotSync {
-  private rows = new Map<string, string>();
+  // HubSession values are replaced by AgentHub on every update.
+  private rows = new Map<string, { ref: HubSession; text: string }>();
   private head = '';
   private started = false;
   reset() { this.rows.clear(); this.head = ''; this.started = false; }
   next(s: HubSnapshot): SnapshotPatch | null {
     const head = { accounts: s.accounts, devices: s.devices, hasMore: s.hasMore, refreshing: s.refreshing }, headText = json(head);
-    if (!this.started) { this.started = true; this.head = headText; this.rows = new Map(s.sessions.map(r => [r.id, json(r)])); return { reset: s }; }
+    if (!this.started) { this.started = true; this.head = headText; this.rows = new Map(s.sessions.map(ref => [ref.id, { ref, text: json(ref) }])); return { reset: s }; }
     const patch: Exclude<SnapshotPatch, { reset: HubSnapshot }> = {};
     if (headText !== this.head) { this.head = headText; Object.assign(patch, head); }
     const seen = new Set<string>();
-    for (const row of s.sessions) { seen.add(row.id); const text = json(row); if (this.rows.get(row.id) !== text) { this.rows.set(row.id, text); (patch.upsert ||= []).push(row); } }
+    for (const row of s.sessions) {
+      seen.add(row.id);
+      const old = this.rows.get(row.id);
+      if (old?.ref === row) continue;
+      const text = json(row);
+      this.rows.set(row.id, { ref: row, text });
+      if (old?.text !== text) (patch.upsert ||= []).push(row);
+    }
     for (const id of [...this.rows.keys()]) if (!seen.has(id)) { this.rows.delete(id); (patch.remove ||= []).push(id); }
     return Object.keys(patch).length ? patch : null;
   }

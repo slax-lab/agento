@@ -1,10 +1,11 @@
-import { memo, useState } from 'react';
+import { memo, useContext, useState } from 'react';
 import { embeddedImages } from '@agento/core/media';
-import { ActionSheetIOS, Alert, Image, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
+import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { Item } from '@agento/core/kimi';
-import { activityDetail, activityIcon, activityKind, activitySummary, activityTitle, agentName, toolInput, userBubble, type TranscriptRow } from './presentation';
-import { Markdown } from './markdown';
+import { activityDetail, activityResult, activityIcon, activityKind, activitySummary, activityTitle, agentName, toolInput, userBubble, type TranscriptRow } from './presentation';
+import { InlineMedia } from './inline-media';
+import { Markdown, FileOpener } from './markdown';
 import { AgentIcon } from './ui/agent-icon';
 import { Icon } from './icon';
 import { color, mono } from './theme';
@@ -31,9 +32,7 @@ function UserBubble({ item, reuse, rewind }: { rewind?: () => void; item: Item; 
   }
   const [open, setOpen] = useState(false), long = text.length > 600;
   return <View style={{ alignItems: 'flex-end', paddingLeft: 48 }}>
-    {embeddedImages(item).map((image, index) => <Image key={index} accessible accessibilityLabel={image.name}
-      source={{ uri: 'data:' + image.mime + ';base64,' + image.data }} resizeMode="contain"
-      style={{ width: 180, height: 132, marginBottom: 6, borderRadius: 12 }} />)}
+    <InlineMedia images={embeddedImages(item)} />
     {!!names.length && <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginBottom: 6 }}>{names.map((n, i) => <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: color.fill }}><Icon name="paperclip" size={11} /><Text numberOfLines={1} style={{ fontSize: 12, color: color.secondary, maxWidth: 180 }}>{n}</Text></View>)}</View>}
     {!!questions.length && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? '收起原问题' : '展开原问题'}
       accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} hitSlop={5}
@@ -53,17 +52,22 @@ function UserBubble({ item, reuse, rewind }: { rewind?: () => void; item: Item; 
   </View>;
 }
 function Reply({ item, provider, header, reuse }: { item: Item; provider: string; header: boolean; reuse(text: string, quote: boolean): void }) {
+  const images = embeddedImages(item);
   const text = item.text || (Array.isArray(item.questions) ? item.questions.map((q: any) => q.title || q.question).filter(Boolean).join('\n') : '');
   return <Pressable onLongPress={() => text && messageActions(text, reuse, false)} delayLongPress={350} style={{ gap: 8 }}>
     {header && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}><AgentIcon provider={provider} size={20} /><Text style={{ fontSize: 14, fontWeight: '600', color: color.secondary }}>{agentName(provider)}</Text></View>}
-    {text ? <Markdown text={text} /> : <Text style={{ fontSize: 17, color: color.tertiary }}>…</Text>}
+    <InlineMedia images={images} />
+    {text ? <Markdown text={text} /> : !images.length && <Text style={{ fontSize: 17, color: color.tertiary }}>…</Text>}
   </Pressable>;
 }
 const Step = memo(function Step({ item }: { item: Item }) {
   const [open, setOpen] = useState(false), [tab, setTab] = useState<'output' | 'input'>('output');
   const kind = activityKind(item), title = activityTitle(item), detail = activityDetail(item), prose = item.type === 'reasoning' || item.type === 'plan';
-  const output = !open ? '' : prose ? item.text || '' : typeof item.output === 'string' ? item.output : item.output != null ? JSON.stringify(item.output, null, 2) : item.error ? String(item.error) : '';
-  const input = open && !prose ? toolInput(item) : '', content = prose ? output : tab === 'input' || !output ? input : output;
+  const openFile = useContext(FileOpener);
+  const result = open && !prose ? activityResult(item) : undefined, media = result?.media;
+  const output = prose ? item.text || '' : result?.text || '';
+  const input = result ? toolInput(item) : '', hasOutput = !!(output || media);
+  const content = prose ? output : tab === 'input' || !hasOutput ? input : output;
   return <View>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => { setOpen(!open); tap(); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, opacity: pressed ? 0.5 : 1 })}>
       <Icon name={activityIcon(kind)} size={14} color={color.tertiary} />
@@ -73,8 +77,11 @@ const Step = memo(function Step({ item }: { item: Item }) {
     </Pressable>
     {open && (prose ? <Text selectable style={{ fontSize: 15, lineHeight: 22, color: color.secondary, paddingLeft: 22, paddingBottom: 6 }}>{output.slice(0, 24000) || '…'}</Text>
       : <View style={{ marginLeft: 22, marginBottom: 6, borderRadius: 10, backgroundColor: color.code, overflow: 'hidden' }}>
-        {!!input && !!output && <View style={{ flexDirection: 'row', gap: 16, paddingHorizontal: 12, paddingTop: 8 }}>{(['output', 'input'] as const).map(t => <Text key={t} onPress={() => setTab(t)} style={{ fontSize: 13, fontWeight: tab === t ? '600' : '400', color: tab === t ? color.label : color.secondary }}>{t === 'output' ? '结果' : '输入'}</Text>)}<View style={{ flex: 1 }} /><Text onPress={() => { void Clipboard.setStringAsync(content); tap(); }} style={{ fontSize: 13, color: color.tint }}>复制</Text></View>}
-        <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled><ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}><Text selectable style={{ fontFamily: mono, fontSize: 12, lineHeight: 18, color: color.secondary, padding: 12 }}>{content.slice(0, 40000) || (item.status === 'running' ? '等待工具返回…' : '没有文本输出')}</Text></ScrollView></ScrollView>
+        {!!input && hasOutput && <View style={{ flexDirection: 'row', gap: 16, paddingHorizontal: 12, paddingTop: 8 }}>{(['output', 'input'] as const).map(t => <Text key={t} onPress={() => setTab(t)} style={{ fontSize: 13, fontWeight: tab === t ? '600' : '400', color: tab === t ? color.label : color.secondary }}>{t === 'output' ? '结果' : '输入'}</Text>)}<View style={{ flex: 1 }} /><Text onPress={() => { void Clipboard.setStringAsync(content); tap(); }} style={{ fontSize: 13, color: color.tint }}>复制</Text></View>}
+        {tab === 'output' && media && (media.images.length
+          ? <InlineMedia images={media.images} />
+          : openFile && <Text accessibilityRole="link" onPress={() => openFile(media.path)} style={{ padding: 12, color: color.tint }}>查看图片</Text>)}
+        {(!!content || !media) && <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled><ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}><Text selectable style={{ fontFamily: mono, fontSize: 12, lineHeight: 18, color: color.secondary, padding: 12 }}>{content.slice(0, 40000) || (item.status === 'running' ? '等待工具返回…' : '没有文本输出')}</Text></ScrollView></ScrollView>}
       </View>)}
   </View>;
 });

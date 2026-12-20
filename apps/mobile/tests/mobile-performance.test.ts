@@ -4,7 +4,7 @@ import { emptyConversation, type Turn } from '@agento/core/kimi';
 import type { HubSnapshot } from '@agento/core/hub';
 import { applyChatPatch } from '@agento/transport/sync';
 import { createMarkdownParser, parseBlocks } from '../src/mobile/markdown-parser';
-import { createSectionView, createTranscriptView, transcriptRows } from '../src/mobile/presentation';
+import { activityResult, createSectionView, createTranscriptView, transcriptRows } from '../src/mobile/presentation';
 
 const turn = (n: number): Turn => ({
   turn_id: 't' + n, ordinal: n, status: n === 79 ? 'running' : 'ended', items: [
@@ -89,4 +89,24 @@ test('NotifyUser stream, structured completion and history share a single readab
   assert.equal(rows[0].items[0].item_id, 'progress');
   assert.deepEqual(rows, transcriptRows({ turns: done }).reverse());
   assert.equal(view(frame({ name: 'Bash', input_text: '{"message":"test"}' }))[0].kind, 'activity');
+});
+
+test('adding a tool keeps all transcript rows except the former tail mounted', () => {
+  const render = createTranscriptView();
+  const items = Array.from({length:53}, (_,i) => ({type:i%2?'tool_call':'assistant_message', item_id:String(i), text:'abc'}));
+  const t = {turn_id:'one', ordinal:1, status:'running', items};
+  const before = render([t]);
+  const after = render([{...t,items:[...items,{item_id:'more',type:'tool_call'}]}]);
+  assert.equal(before.length,53);
+  assert.equal(after.filter(r => before.includes(r)).length,52);
+});
+
+test('tool output keeps captions, not image bytes, in selectable text', () => {
+  const data = 'a'.repeat(60000);
+  const {media,text} = activityResult({item_id:'i',type:'tool_call',output:[
+    {type:'text',text:'result'}, {type:'image',source:{media_type:'image/png',data}},
+  ] as any});
+  assert.equal(text,'result');
+  assert.equal(media?.images[0].data,data);
+  assert.equal(activityResult({item_id:'i',type:'tool_call',name:'shell',output:'/etc/file.png'}).media,undefined);
 });
