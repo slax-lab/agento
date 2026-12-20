@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { Board } from './store.mjs';
 import { Feishu, identity, groups, settings, botSettings } from './feishu.mjs';
 import { destinations, editWithTarget, analyze } from './recommend.mjs';
-import { launch, bind, fail, catalog, track, runAutomation } from './runner.mjs';
+import { followRuns } from './tracking.mjs';
+import { launch, bind, fail, catalog, runAutomation } from './runner.mjs';
 export const inject = [
   'connection',
   'sessionController',
@@ -38,19 +39,13 @@ export function apply(ctx) {
   const setup = new BotSetup();
   const gh = new GitHub(b);
   const life = new AbortController();
+  const refreshRuns = followRuns(ctx,b,life.signal);
   let busy = false;
   const timer = setInterval(async () => {
     if (busy) return;
     busy = true;
     try {
-      const active=b.active();
-      // An offline conversation must not stall every other timeout or review.
-      for(let i=0;i<active.length;i+=6){
-        if(life.signal.aborted)return;
-        const results=await Promise.allSettled(active.slice(i,i+6).map(c=>
-          track(ctx,b,c,AbortSignal.any([life.signal,AbortSignal.timeout(12000)]))));
-        for(const r of results)if(r.status==='rejected'&&!life.signal.aborted)ctx.logger.warn('Kanban: '+r.reason?.message);
-      }
+      refreshRuns();
       if (!life.signal.aborted) await runAutomation(ctx,b,life.signal);
     } catch (e) {
       ctx.logger.warn('Kanban: ' + e.message);
@@ -67,10 +62,13 @@ export function apply(ctx) {
     gh.stop();
     b.db.close();
   });
-  async function command(v) {
+  async function command(v, signal) {
     switch (v.action) {
       case 'list':
+        if (v.wait && v.revision) await b.wait(v.revision, signal);
+        signal.throwIfAborted();
         return {
+          waitSupported: b.listeners.size < 64,
           ...(v.revision === b.revision ? {} : b.snapshot()),
           botStatus: Object.fromEntries([...bots].map(([id, bot]) => [id, bot.status])),
           status: { ...fs.status, ...personal.status, ...gh.status },
@@ -274,7 +272,7 @@ export function apply(ctx) {
           if (!request.headers.get('content-type')?.startsWith('application/json'))
             throw Error('请求格式错误');
           return Response.json(
-            { ok: true, value: await command(await request.json()) },
+            { ok: true, value: await command(await request.json(), request.signal ? AbortSignal.any([life.signal, request.signal]) : life.signal) },
             { headers: { 'cache-control': 'no-store' } },
           );
         } catch (e) {

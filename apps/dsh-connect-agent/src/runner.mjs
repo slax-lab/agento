@@ -281,7 +281,7 @@ export function progress(records, pending, id, key, continued = false) {
   const steps = events.slice(Math.max(0, start)).filter((e) => e.type === 'step/start').length;
   return { status: steps ? '执行中 · 第 ' + steps + ' 步' : '执行中' };
 }
-export async function track(ctx, b, card, signal) {
+export async function track(ctx, b, card, signal, live) {
   const { run, id } = card;
   if (run.shared) return;
   if (run.status === '准备派发') {
@@ -294,7 +294,11 @@ export async function track(ctx, b, card, signal) {
   const req = { address: { kind: 'session', sessionId: sid }, maxMessages: 16 };
   try {
     let page, pending, native;
-    if (run.deviceId) {
+    if (live) {
+      page = live;
+      pending = live.pending;
+      native = ctx.get('agentConnect')?.messageProgress?.(sid, taskMarker(id,run.key,run.continued));
+    } else if (run.deviceId) {
       const bridge = ctx.get('agentConnect')?.session.routes;
       if (!bridge) throw Error();
       const subscription = new AbortController();
@@ -324,6 +328,7 @@ export async function track(ctx, b, card, signal) {
   } catch {
     result = { status: '连接中断' };
   }
+  if (signal.aborted) return;
   if (!result?.stage && run.automatic && run.minutes && Date.now() - run.at >= run.minutes * 60000) {
     const current = b.card(id);
     if (current.run?.key !== run.key || !current.run.live) return;

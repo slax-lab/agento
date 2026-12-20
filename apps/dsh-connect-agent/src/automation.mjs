@@ -1,30 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { commentAllowed } from './comments.mjs';
 
-import { eligible, sources, sourceOf } from './rule-sources.mjs';
-function binding(b, kind, s) {
-  if (kind === 'local') return 'local';
-  const gh = ['issue', 'pr'].includes(kind);
-  const cfg = b.setting(gh ? 'github' : kind === 'group' ? 'feishu' : 'inbox');
-  const account = gh ? cfg.id : cfg.account;
-  if (!cfg.enabled || !account || (s && (s.account !== account || (!gh && s.profile !== cfg.profile))))
-    return;
-  if (gh) {
-    if (!(kind === 'issue' ? cfg.issues : cfg.reviews) || (s && !cfg.repos.split(', ').includes(s.repo)))
-      return;
-  } else if (kind === 'group') {
-    if (cfg.groupEnabled === false || !cfg.groups?.length || (s && !cfg.groups.some((g) => g.id === s.chat)))
-      return;
-  } else if (!cfg[{ task: 'tasks', dm: 'privateChats', mention: 'mentions' }[kind]]) return;
-  return JSON.stringify([account, cfg.profile]);
-}
+import { eligible, sources, sourceOf, binding } from './rule-sources.mjs';
 export function matches(b, c, r) {
   const s = c.source;
   return (
     eligible(c) &&
     r.enabled &&
     r.kind === sourceOf(s) &&
-    r.binding === binding(b, r.kind, s) &&
+    !!r.binding && r.binding === binding(b, r.kind, s) &&
     (!r.scope || r.scope === (s?.repo || s?.creator || s?.sender)) &&
     (!r.keyword || [c.title, c.description].join('\n').toLowerCase().includes(r.keyword.toLowerCase()))
   );

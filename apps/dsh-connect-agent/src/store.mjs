@@ -11,6 +11,25 @@ export function clean(s, max = 180) {
 }
 export { taskText } from './task-context.mjs';
 export class Board {
+  listeners = new Set();
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  wait(revision, signal, ms = 15000) {
+    if (this.revision !== revision || signal.aborted || this.listeners.size >= 64) return;
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        off();
+        resolve();
+      };
+      const off = this.subscribe(finish);
+      const timer = setTimeout(finish, ms);
+      signal.addEventListener('abort', finish, { once:true });
+    });
+  }
   constructor(path) {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;
@@ -45,6 +64,9 @@ export class Board {
       const value = fn();
       this.db.exec('COMMIT');
       this.revision = randomUUID();
+      for (const fn of this.listeners) {
+        queueMicrotask(() => { if (this.listeners.has(fn)) fn(); });
+      }
       return value;
     } catch (e) {
       this.db.exec('ROLLBACK');

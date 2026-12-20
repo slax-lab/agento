@@ -54,9 +54,10 @@ function Icon({ name = 'board', size = 16 }) {
   const Glyph = icons[name];
   return <Glyph size={size} strokeWidth={1.8} />;
 }
-async function rpc(action, input = {}, route = 'connect-kanban') {
+async function rpc(action, input = {}, route = 'connect-kanban', signal) {
   const r = await fetch('/api/' + route, {
     method: 'POST',
+    signal,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...input, action }),
   });
@@ -1471,10 +1472,10 @@ function Panel({ ctx }) {
       left: sign * ((grid.current.querySelector('.kb-col:not(.mini)')?.offsetWidth || 310) + 16),
       behavior: 'smooth',
     });
-  async function refresh() {
+  async function refresh(wait = false, signal) {
     const seq = ++ticket.current;
-    const next = await rpc('list', { revision: revision.current });
-    if (seq !== ticket.current) return;
+    const next = await rpc('list', { revision: revision.current, wait: wait === true }, 'connect-kanban',signal);
+    if (seq !== ticket.current) return next.waitSupported;
     if (next.revision) revision.current = next.revision;
     set((d) =>
       !next.revision &&
@@ -1483,14 +1484,27 @@ function Panel({ ctx }) {
         ? d
         : { ...d, ...next },
     );
+    return next.waitSupported;
   }
   useEffect(() => {
-    const tick = () => {
-      if (!document.hidden) refresh().catch((e) => warn(e.message));
+    let current, timer;
+    const tick = async () => {
+      if (document.hidden) return;
+      const request = current = new AbortController();
+      let delay = 150;
+      try { if (!await refresh(true, request.signal)) delay = 3500; }
+      catch (e) {
+        if (request.signal.aborted) return;
+        warn(e.message);
+        delay = 3500;
+      }
+      if (!request.signal.aborted) timer = setTimeout(tick,delay);
     };
-    tick();
-    const timer = setInterval(tick, 3500);
-    return () => clearInterval(timer);
+    const stop = () => { clearTimeout(timer); current?.abort(); ticket.current++; };
+    const visibility = () => { stop(); void tick(); };
+    document.addEventListener('visibilitychange',visibility);
+    void tick();
+    return () => { stop(); document.removeEventListener('visibilitychange',visibility); };
   }, []);
   useEffect(() => {
     if (detail) dialog.current?.showModal();
