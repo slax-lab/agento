@@ -1,31 +1,60 @@
-# Agento client capabilities · 客户端功能对照
+# Agento 0.4.110 · Client capabilities / 客户端功能对照
 
-DSH plugin 0.4.105. This is a map of implemented adapters. A host may disable individual operations. A project name refers to a reusable project on the target host. A handoff copies conversation text and is separate from a native fork.
+Generated from the registered adapters with `npm run --silent capabilities`. These are implemented paths. A connected host can restrict them. A dash means no dedicated path in this column.
 
-本表按插件接入能力整理。具体功能还取决于主机版本、登录方式与权限。命名指可在目标主机复用的项目。跨 Agent 接手传递的是对话文本，原生分叉单独列出。
+由接入配置生成，表中列出代码已对接的能力。实际可用项还取决于主机版本、登录、授权和会话状态。横线表示没有该列对应的专用接口。
 
-For the current development tree, see the [native agent profiles](../packages/core/src/agent-profiles.ts) and [service capabilities](../apps/dsh-plugin/src/runtime/cloud-capabilities.ts). Device permissions, installed versions and gateway declarations determine which actions are available. The historical 0.4.105 comparison below describes that release only.
+| Connection / 接入 | Protocol or launcher / 协议或启动方式 | Workspace / 工作区 | Tab suggestion / 输入建议 | Worktree / 工作树 | Shared bot chat → execute / 共享聊天 → 执行 | File reader / 文件读取 |
+|---|---|---|---|---|---|---|
+| Codex · remote | codex | Named / 命名多目录 | ✓ | Multi / 多个 | read-only → workspace-write | Remote / 远端 |
+| Kimi Code · remote | kimi | Named / 命名多目录 | ✓ | Multi / 多个 | manual → manual | Remote / 远端 |
+| Codex · local | codex app-server | Named / 命名多目录 | ✓ | Multi / 多个 | read-only → workspace-write | Local / 本机 |
+| Kimi Code · local | kimi web | Named / 命名多目录 | ✓ | Multi / 多个 | manual → manual | Local / 本机 |
+| OpenCode · local | opencode serve | Single / 单目录 | — | One / 单个 | read-only → edit | Local / 本机 |
+| Qwen Code · local | qwen stream-json | Multi / 多目录 | — | Multi / 多个 | plan → default | Local / 本机 |
+| Hermes · local TUI | hermes -I -m tui_gateway.entry | Single / 单目录 | — | One / 单个 | — | Local / 本机 |
+| Claude Code · local | claude stream-json | Multi / 多目录 | ✓ | Multi / 多个 | plan → default | Local / 本机 |
+| OpenCode · Web | opencode | Single / 单目录 | — | One / 单个 | read-only → edit | Remote / 远端 |
+| OpenClaw · Gateway | openclaw | Host / 主机默认 | — | — | — | — |
+| Cursor · Cloud | cursor | Repos / 选仓库 | — | — | — | — |
+| Hermes · Web | hermes | Host / 主机默认 | — | — | — | Remote / 远端 |
+| DSH · remote | dsh | Single / 单目录 | — | — | — | — |
 
-当前开发版可查看[本机及远程协议配置](../packages/core/src/agent-profiles.ts)和[服务端功能映射](../apps/dsh-plugin/src/runtime/cloud-capabilities.ts)。设备授权、客户端版本和服务端声明会影响实际可用功能。下面的记录仅对应 0.4.105 版本。
+- A paired PC inherits its selected agents. Files stay on the source PC. A read-only grant blocks dispatch. Native local DSH sessions stay in DSH.
+- 配对电脑按共享的 Agent 显示能力，文件由来源电脑读取。只读授权不能派单。本机 DSH 会话由 DSH 管理。
+- A shared bot also needs a matching workspace, permissions and a supported isolation method. Tab suggestions are desktop options, independent of title updates.
+- 共享机器人还需工作区、权限和隔离方式满足要求。Tab 建议是桌面端选项，与标题更新相互独立。
 
-| Client / 客户端 | Workspace / 工作区 | Model & permission / 模型与权限 | Title / 标题 | Tab suggestion / 补全 | Native fork & rewind / 分叉与撤回 | Files & terminal / 文件与终端 | Shared bot / 共享 Agent |
-|---|---|---|---|---|---|---|---|
-| DSH | Native + extra folders / 原生加附加目录 | Native / 原生 | DSH | DSH | Fork + archive and continue / 分叉、归档后续接 | Native / 原生 | — |
-| Codex local / 本机 | Named multi-root / 多目录、命名 | Both / 均支持 | Sync + save / 同步写回 | ✓ | Both / 均支持 | Both / 均支持 | ✓ |
-| Codex remote / 远程 | Named multi-root / 多目录、命名 | Both / 均支持 | Sync + save / 同步写回 | ✓ | Both / 均支持 | Host files / 主机文件 | ✓ |
-| Kimi Code remote / 远程 | Named multi-root / 多目录、命名 | Both / 均支持 | Host service / 主机生成 | Host flag / 主机需开启 | Both / 均支持 | Host files / 主机文件 | ✓ |
-| Claude Code local / 本机 | Extra folders / 附加目录 | Both / 均支持 | No generation / 不发起生成 | — | — | Both / 均支持 | — |
-| Local ACP / 本机 Kimi Code, OpenCode, Qwen, Hermes | Negotiated / 按声明 | Negotiated / 按声明 | Host updates / 跟随上报 | — | Fork if advertised / 按声明分叉 | Both / 均支持 | — |
-| OpenCode Web | Project / 单项目 | Model / 模型 | Host / 跟随上报 | — | — | — | — |
-| Cursor Cloud | Repository / 单仓库 | Model at creation / 新建时选模型 | Host / 跟随上报 | — | — | — | — |
-| OpenClaw, Hermes Web | Server default / 服务端默认 | Server default / 服务端默认 | Host / 跟随上报 | — | — | — | — |
-| Remote DSH / 远程 DSH | Server default / 服务端默认 | Model / 模型 | Host / 跟随上报 | — | Fork / 分叉 | — | — |
+## Host requirements / 原生接口条件
 
-- Codex checks for an existing name first. An unnamed new thread can use a short inference to set its name. If the prediction RPC is unimplemented, a separate request can sample the same turn. Disable predictions independently in Agento Enhancements.
-- Codex 先读原名，缺失时可用原会话短推理写回标题。预测接口未实现时也可能额外推理，可在「Agento 增强」独立关闭预测。
-- Kimi Code title generation needs managed OAuth. Prompt prediction requires host support. A local ACP connection uses the capabilities negotiated by that executable.
-- 远程 Kimi Code 标题服务需要托管账号。输入建议需主机支持。本机 ACP 根据程序声明的能力开放附加目录、模型、权限和分叉。
-- Shared bot means the Kanban shared Agent. Leading a dispatch through @Agent requires a verified tool binding. A host may accept tasks without being able to lead one.
-- 共享 Agent 指看板的机器人入口。通过 @Agent 发起调度需要确认工具已绑定。可作为调度目标不代表可以发起调度。
+| Agent | Fork / 分叉 | Rewind / 撤回 | Goal / 目标 |
+|---|---|---|---|
+| Codex | thread/fork | thread/rollback | thread/goal |
+| Kimi Code | sessions:fork | sessions:undo | goal_objective |
+| Claude Code | Host fork / 本机分叉 | Requires rewind flag / 需声明撤回 | Built-in goal / 内置指令 |
+| Qwen Code | Session branch / 会话分支 | — | Built-in goal / 内置指令 |
+| OpenCode | Session fork / 会话分叉 | Requires revert endpoint / 需提供 revert | — |
+| Hermes | TUI or WebApp | TUI only / 仅 TUI | TUI only / 仅 TUI |
+| OpenClaw | sessions.fork + sessions.create | sessions.rewind + admin | sessions.goal.update + chat.send |
+| Cursor Cloud | — | — | — |
+| DSH · remote | DSH fork | — | — |
 
-[Codex](codex-capabilities.md) · [Kimi Code](kimi-capabilities.md)
+- Forking into a different agent transfers conversation text. It does not copy the source project or tool state.
+- 跨 Agent 接手传递对话文本。工作区文件和正在运行的工具保留在原设备。
+- Codex can request a title when a thread has no name. Kimi title generation depends on host authentication. Other adapters use titles from the host when available.
+- Codex 可为未命名会话请求标题。Kimi 依赖主机登录状态。其他接入读取主机提供的标题。
+
+## Cloud sessions / 云端会话
+
+| Connection / 接入 | Session actions / 会话管理 | Extra tools / 附加工具 |
+|---|---|---|
+| OpenCode · Web | rename, archive, fork, delete | — |
+| OpenClaw · Gateway | fork, rename, delete | artifacts, branches |
+| Cursor · Cloud | archive, delete | branches, artifacts, usage |
+| Hermes · Web | rename, archive, fork, delete | context, usage |
+
+OpenClaw shows the upper bound with all gateway methods and grants. Hermes Web here means WebApp. TUI can also provide goals and rewind. The basic Hermes API has neither session management nor these extra tools.
+
+OpenClaw 一行按网关开放全部相关方法和权限列出。Hermes Web 指 WebApp。TUI 还可能提供目标和撤回。基础 API 没有表中这些会话管理和附加工具。
+
+[Codex](codex-capabilities.md) · [Kimi Code](kimi-capabilities.md) · [Profiles / 接入配置](../packages/core/src/agent-profiles.ts)

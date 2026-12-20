@@ -6,7 +6,7 @@
 
 ## 发布准备
 
-1. 在[发布清单](../apps/dsh-plugin/manifest.json)中填写**新的稳定版本号**，检查 `engines.dsh`，并添加 `docs/releases/X.Y.Z.md`，英文在前，简体中文在后。
+1. 在[发布清单](../apps/dsh-plugin/manifest.json)中填写**新的稳定版本号**，检查 `engines.dsh`，并添加 `docs/releases/X.Y.Z.md`，英文在前，简体中文在后。运行 `npm run --silent capabilities >docs/client-capabilities.md` 更新对照表，按改动的接入方式核对原生接口条件。
 2. 运行 `npm ci`、`npm run lint`、`npm run typecheck`、`npm test` 和 `npm run release:dsh`。最后一条命令构建安装包、验证两种架构并模拟 npm 发布。
 3. 检查 `apps/dsh-plugin/release/` 下的安装包。脚本会打包工作区代码和中英文指南，并将发布清单写成包内的 package.json。不要在源码目录直接运行 npm publish。
 4. 提交改动，将提交和对应的 `vX.Y.Z` 标签推到 `origin`。正式发布要求工作区干净，当前提交与远端标签一致。

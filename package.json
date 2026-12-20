@@ -28,6 +28,8 @@
     "lint": "eslint apps/mobile apps/dsh-plugin apps/dsh-connect-agent packages scripts tests",
     "typecheck": "tsc --noEmit && npm run typecheck --workspace @agento/mobile",
     "test": "tsx --test apps/*/tests/*.test.ts packages/*/tests/*.test.ts tests/integration/*.test.ts",
+    "capabilities": "tsx scripts/agent-capabilities.ts",
+    "replay:mobile": "tsx scripts/replay-mobile.ts",
     "smoke:live": "tsx scripts/live-smoke.ts",
     "relay:dev": "node scripts/relay-dev.mjs",
     "relay:test": "cd apps/relay && go test -race ./...",
