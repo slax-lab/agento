@@ -106,7 +106,9 @@ function Confirmation({ ctx, sid, messageId, close }) {
         <strong>从这条消息开始撤回？</strong>
         {error ? <p role="alert">{error}</p> : !preview ? <p>正在核对会话记录…</p> : <>
           <blockquote>{preview.text || '附件消息'}</blockquote>
-          {preview.native
+          {preview.logical
+            ? <p>Claude Code 将从这条提问之前继续。撤回的内容仍保留在本地记录中，工作区文件保持不变。部分版本仅允许撤回最近一轮。</p>
+            : preview.native
             ? <p>将在这轮提问之前继续，不带入本轮及后续内容（共 {preview.count} 轮）。原会话会保留在归档中，工作区文件保持不变。</p>
             : <p>将从原会话删除这条消息、对应回复{preview.count > 1 ? '及之后的所有内容' : ''}，共 {preview.count} 轮。此操作无法撤销，工作区文件保持不变。</p>}
           {preview.span ? <label><input type="checkbox" checked={restore} disabled={busy}

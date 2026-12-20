@@ -1,12 +1,13 @@
+import { projectOptions, sourceAgent } from '@agento/core/agent-profiles';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Input, Menu, MenuItemButton, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
-import { isACP } from '@agento/core/local-launch';
+import { usesNativeCLI } from '@agento/core/local-launch';
 import { rpc } from './requests.jsx';
 import { WorkspaceDialog } from './workspace-dialog.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
 
-const canBrowse = d => d && !d.local && ['codex', 'kimi','relay'].includes(d.provider);
+const canBrowse = d => d && !d.local && projectOptions(d).browse;
 const leaf = (path) => path?.split('/').filter(Boolean).at(-1) || path;
 const Mark = ({ provider, size = 16 }) => (
   <img className="ac-seat-mark" src={brandIcon(provider)} alt="" width={size} height={size} aria-hidden="true" />
@@ -284,8 +285,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   }, [deviceId, draft, picked]);
   const remote = !!selection.deviceId;
   const native = !remote && !!catalog?.nativeRoots && !!draft.cwd;
-  const multiProject = picked && (['codex','codex-local','kimi','kimi-local','claude','relay'].includes(picked.provider) ||
-    (draft.catalog?.id === picked.id && draft.catalog.choices?.multiProject));
+  const projects = projectOptions(picked, draft.catalog?.id === picked?.id ? draft.catalog?.choices : undefined);
   const extras = !remote && selection.nativeCwd !== draft.cwd ? [] : selection.additionalDirs || [];
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);
@@ -311,7 +311,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   function chooseFolder(device) {
     if (['opencode-web','cursor'].includes(device.provider)) setMenu('project');
     else if (canBrowse(device)) setMenu('project');
-    else if (device.local && isACP(device.provider) && pickLocal) void pickLocal();
+    else if (device.local && usesNativeCLI(device.provider) && pickLocal) void pickLocal();
   }
   function apply(roots, name, id) {
     if (draft.get().deviceId !== selection.deviceId) throw Error('设备已变更，请重新选择');
@@ -330,7 +330,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
   const agentItems = [
     { id: 'dsh', label: menuLabel('当前 DSH', '本机'), icon: <Mark provider="deepseek" /> },
     ...(online.length ? [{ id: 'sep', type: 'separator' }] : []),
-    ...online.map((d) => ({ id: d.id, label: <span onPointerEnter={() => { if (d.provider === 'kimi' || d.provider === 'codex') warm(d); }}>{menuLabel(d.agent, shortDevice(d.device))}</span>, icon: <Mark provider={d.provider} /> })),
+    ...online.map((d) => ({ id: d.id, label: <span onPointerEnter={() => { if (['kimi','codex','relay'].includes(d.provider)) warm(d); }}>{menuLabel(d.agent, shortDevice(d.device))}</span>, icon: <Mark provider={sourceAgent(d)} /> })),
     ...(!online.length
       ? [{ id: 'status', label: error || (catalog ? '暂无在线 Agent' : '正在读取…'), disabled: true }]
       : []),
@@ -355,7 +355,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
             disabled={selection.sending}
             onClick={() => setMenu(menu === 'agent' ? '' : 'agent')}
           >
-            <Mark provider={remote ? picked?.provider : 'deepseek'} />
+            <Mark provider={remote ? sourceAgent(picked) : 'deepseek'} />
             <span>{remote ? (picked ? picked.agent + ' · ' + shortDevice(picked.device) : 'Agent 已离线') : '当前 DSH'}</span>
             <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
           </button>
@@ -388,15 +388,15 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       {!!catalog?.recent?.length && <Menu dense portal align="start" open={menu === 'recent'} onClose={close}
         anchor={<button type="button" disabled={selection.sending} className="ac-seat" onClick={() => setMenu(menu === 'recent' ? '' : 'recent')}>最近<IconChevronDownOutlineRegular size={12}/></button>}
         items={[...devices.filter(d => d.online && d.projects.length).slice(0,6).map(d => ({
-          id:'project:'+d.id, label:menuLabel('新建 · '+leaf(d.projects[0]),d.label), icon:<Mark provider={d.provider}/> })),
+          id:'project:'+d.id, label:menuLabel('新建 · '+leaf(d.projects[0]),d.label), icon:<Mark provider={sourceAgent(d)}/> })),
           {id:'divider',type:'separator'}, ...catalog.recent.map(r => { const d = devices.find(x => x.id === r.deviceId);
-            return { id:r.id, label:menuLabel(r.title, [d?.label,leaf(r.cwd)].join(' · ')), icon:<Mark provider={d?.provider}/> }; })]}
+            return { id:r.id, label:menuLabel(r.title, [d?.label,leaf(r.cwd)].join(' · ')), icon:<Mark provider={sourceAgent(d)}/> }; })]}
         onSelect={id => { close(); if (id.startsWith('project:')) {
             const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]}, d);
           } else open(id); }}/>}
       {(error || draft.catalog?.error) && <small role="alert">{error || draft.catalog.error}</small>}
-      {menu === 'project' && picked && (multiProject ?
-        <WorkspaceDialog key={picked.id} device={picked} selection={selection} apply={apply}
+      {menu === 'project' && picked && (projects.multi ?
+        <WorkspaceDialog key={picked.id} device={picked} names={projects.named} selection={selection} apply={apply}
           browse={browse} browseLocal={browseLocal} cancel={close}/> :
         <ProjectPopover key={picked.id} anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
       )}

@@ -20,8 +20,11 @@ export function dshHistory(snapshot: any): DSHHistoryPage {
       turn.status = event.type === 'turn/start' ? 'running' : 'ended';
     } else if (event.type === 'user/message') {
       if (['agent-instructions', 'plugin', 'skill-catalog', 'environment', 'context'].includes(data.source?.kind)) continue;
-      const text = textContent(data.content);
-      if (text) add(number, event.seq, { item_id: 'dsh-event:' + event.seq, type: 'user_message', text });
+      const parts=Array.isArray(data.content)?data.content:[];
+      const attachments=parts.filter((c:any)=>c.type==='image' && typeof c.attachment?.attachmentId==='string')
+        .map(({attachment:a}:any)=>({kind:'image',file_id:a.attachmentId,name:a.name,size:a.bytes,media_type:a.mediaType}));
+      const text = textContent(attachments.length?parts.filter((c:any)=>c.type!=='image'||!c.attachment?.attachmentId):data.content);
+      if (text || attachments.length) add(number, event.seq, { item_id: 'dsh-event:' + event.seq, type: 'user_message', text,...(attachments.length&&{attachments}) });
     } else if (event.type === 'assistant/message') {
       const content = data.message?.content || [];
       const reasoning = content.filter((c: any) => c.type === 'reasoning').map((c: any) => c.text || '').join('\n');

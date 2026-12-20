@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { artifactPath } from '@agento/core/artifacts';
 import { branchText } from './branch-text.mjs';
 import { visualizeMarkdown } from './visualize.mjs';
@@ -126,8 +127,9 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   add('turn', 'turn/start', { turn: number }, start);
   add('step', 'step/start', step, start);
   let active;
+  const kimi = agentProfile(row).protocol === 'kimi';
   for (const [index, raw] of items.entries()) {
-    const item = row.provider?.startsWith('kimi') ? visibleItem(raw) : raw;
+    const item = kimi ? visibleItem(raw) : raw;
     if (!item) continue;
     const id = sessionId(JSON.stringify([row.id, source.turn_id, item.item_id]));
     if (item.type === 'user_message') {
@@ -412,7 +414,8 @@ export class History {
         text: this.receipts.get(messageId)?.text ?? visibleUserText(media.text),
         attachments: !!(media.names.length || item.attachments?.length || item.images?.length ||
           this.receipts.get(messageId)?.blocks?.length || item[mediaBlocks]?.length),
-        count: turns.length - index,
+        count: turns.slice(index).filter(t=>this.rewindOpener(t)).length,
+        ...((this.row.sourceProvider || this.row.provider) === 'claude' && {logical:true}),
       },
     };
   }

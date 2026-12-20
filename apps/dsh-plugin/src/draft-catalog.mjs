@@ -1,6 +1,6 @@
 // One in-flight read per device, even when a draft is reused or /model opens
 // during a prefetch. The engine shares the underlying Kimi model request.
-import { acpAgentIDs } from '@agento/core/local-launch';
+import { nativeCLIIDs } from '@agento/core/local-launch';
 export function draftCatalogs(rpc) {
   const entries = new Map();
   const life = new AbortController();
@@ -16,7 +16,7 @@ export function draftCatalogs(rpc) {
     const requests = device.provider?.startsWith('kimi') ? [fetch(true), full] : [full];
     entry.ready = Promise.any(requests.map(async result => {
       const options = await result;
-      if (!options?.models?.length && !(options && acpAgentIDs.includes(device.provider))) throw Error(options?.note || '暂时没有可选模型');
+      if (!options?.models?.length && !(options && nativeCLIIDs.includes(device.provider))) throw Error(options?.note || '暂时没有可选模型');
       return options;
     })).then(choices => {
       entry.choices = choices;

@@ -1,3 +1,5 @@
+import { repositoryPath } from '@agento/core/repositories';
+import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -41,11 +43,11 @@ function Label({ path, name }) {
 }
 
 // Keep a private edit buffer. Only the final confirmation changes the destination.
-export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel, apply }) {
+export function WorkspaceDialog({ device, names = projectOptions(device).named, selection, browse, browseLocal, cancel, apply }) {
   const native = device.provider === 'dsh',
     remote = !device.local;
-  const heading = native ? '附加目录' : '选择工作区';
-  const names = ['codex', 'codex-local', 'kimi'].includes(device.provider);
+  const repositories = agentProfile(device).repositoryPicker;
+  const heading = repositories ? '选择 GitHub 仓库' : native ? '附加目录' : '选择工作区';
   const dialog = useRef(null),
     search = useRef(null),
     list = useRef(null);
@@ -56,6 +58,18 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
   const [saved, setSaved] = useState(selection.workspaceId);
   const [spaces, setSpaces] = useState(null);
   const [visited, visit] = useState([]);
+  const [repoList, setRepoList] = useState([]);
+  const [repoHint, setRepoHint] = useState('正在读取仓库，也可以直接输入 owner/repo');
+  useEffect(() => {
+    if (!repositories) return;
+    const controller = new AbortController();
+    rpc('targets', {action:'cloudProjects',deviceId:device.id}, controller.signal).then(paths => {
+      if(controller.signal.aborted)return;
+      setRepoList(paths);
+      setRepoHint('搜索仓库或直接输入 owner/repo');
+    }, () => { if(!controller.signal.aborted)setRepoHint('读取仓库失败，可直接输入 owner/repo'); });
+    return () => controller.abort();
+  }, [device.id,repositories]);
   const [query, filter] = useState('');
   const [folder, open] = useState(null);
   const [error, fail] = useState('');
@@ -80,11 +94,13 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
   }, [device.id, names]);
   const q = query.trim(),
     match = (s) => s.toLowerCase().includes(q.toLowerCase());
-  const paths = [...new Set([...visited, ...device.projects, ...roots])].filter(
-    (p) => p?.startsWith('/') && p !== '/' && match(p),
+  const direct = repositories ? repositoryPath(q) : '';
+  const paths = [...new Set([...visited, ...device.projects, ...roots, ...repoList])].filter(
+    (p) => p?.startsWith('/') && p !== '/' && (!repositories || repositoryPath(p)) && (direct ? p === direct : match(p)),
   );
+  if (direct && !paths.includes(direct)) paths.unshift(direct);
   const matches = (spaces || []).filter((w) => match(w.name) || w.roots.some(match));
-  const pathQuery = q.startsWith('/') || (remote && q.startsWith('~/'));
+  const pathQuery = !repositories && (q.startsWith('/') || (remote && q.startsWith('~/')));
   function edit(next) {
     if (next.length > 65) return fail('最多添加 64 个附加目录');
     fail('');
@@ -179,7 +195,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
             <input
               ref={search}
               aria-label="搜索项目"
-              placeholder="搜索项目或粘贴目录路径"
+              placeholder={repositories ? '搜索仓库或粘贴 GitHub 链接' : '搜索项目或粘贴目录路径'}
               value={query}
               onChange={(e) => {
                 filter(e.target.value);
@@ -209,7 +225,7 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
                 <small>{w.roots.length} 个目录</small>
               </button>
             ))}
-            {!!paths.length && <h4>{q ? '匹配目录' : '最近项目'}</h4>}
+            {!!paths.length && <h4>{repositories ? '仓库' : q ? '匹配目录' : '最近项目'}</h4>}
             {paths.map((p) => (
               <button
                 key={p}
@@ -225,14 +241,14 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
                 </span>
               </button>
             ))}
-            {!paths.length && !matches.length && !pathQuery && (
+            {!repositories && !paths.length && !matches.length && !pathQuery && (
               <p>{q ? '没有匹配的项目' : '浏览目录，选择第一个项目'}</p>
             )}
           </div>
-          <button className="ac-ws-browse" onClick={choose}>
+          {repositories ? <p>{repoHint}</p> : <button className="ac-ws-browse" onClick={choose}>
             <IconFolderCloseRegular size={16} />
             {remote ? '浏览远程目录…' : pathQuery ? '添加此路径' : '选择本机文件夹…'}
-          </button>
+          </button>}
         </section>
         <section>
           {names && (spaces !== false || name) && (
@@ -250,13 +266,13 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
               />
             </label>
           )}
-          <h4>已选目录 · {roots.length}</h4>
+          <h4>{repositories ? '已选仓库' : '已选目录'} · {roots.length}</h4>
           <div className="ac-ws-scroll">
             {roots.map((p, i) => (
               <div key={p} className="ac-ws-row">
                 <IconFolderCloseRegular size={16} />
                 <Label path={p} />
-                {!i && <span className="ac-ws-primary">主目录</span>}
+                {!i && <span className="ac-ws-primary">{repositories ? '主仓库' : '主目录'}</span>}
                 {(!native || i > 0) && (
                   <>
                     {i > 0 && !native && (
@@ -275,10 +291,10 @@ export function WorkspaceDialog({ device, selection, browse, browseLocal, cancel
                 )}
               </div>
             ))}
-            {!roots.length && <p>先选择一个项目作为主目录。</p>}
+            {!roots.length && <p>{repositories ? '选择本次任务需要的一个或多个仓库。' : '先选择一个项目作为主目录。'}</p>}
             {roots.length === 1 && (
               <p>
-                {native ? '在左侧勾选本次对话可以写入的其他目录。' : '点击项目添加目录，移除主目录可重新选择。'}
+                {repositories ? '可继续选择其他仓库。' : native ? '在左侧勾选本次对话可以写入的其他目录。' : '点击项目添加目录，移除主目录可重新选择。'}
               </p>
             )}
           </div>

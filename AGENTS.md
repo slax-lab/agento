@@ -37,10 +37,9 @@ Run lint and typecheck before declaring any task done.
 - Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
 - Docs: https://docs.expo.dev/router/introduction.md
 
-## Building with EAS
+## Local mobile builds
 
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+Build only on the current Mac. Never start a cloud build or run iOS and Android in parallel. From the root use `npm run mobile:local -- all -- <delivery-command> {platform} {artifact}` or select just one platform. The command runs from apps/mobile, consumes the temporary artifact and must finish before cleanup. Use only an authorized delivery destination. The wrapper uses EAS CLI with `--local`, a user-wide lock, and separate temporary cache and output directories. Do not install simulator runtimes for physical-device builds. After each build check for new stray caches, archives or simulator resources and remove only those created for this build. Keep pre-existing developer data and signing credentials.
 
 ## Rules
 

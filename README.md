@@ -42,7 +42,7 @@ In a native DSH main conversation, hover over the first question of a turn and c
 
 In supported Codex and remote Kimi Code sessions, hover over your message and choose **Rewind from here** (从这里撤回), or open `/ac-rollback`. Confirming permanently removes that turn and all later turns from the same conversation. Workspace files stay unchanged.
 
-To continue on your phone, open **Phone App** in the plugin settings. Scan the one-time code with Agento and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
+To continue on your phone, open **Device pairing** in the plugin settings. Scan the one-time code with Agento and keep the Mac online. The Mac manages your agent accounts. No separate relay setup is required.
 
 [Using the plugin](apps/dsh-plugin/README.md) · [Phone pairing](apps/mobile/README.md) · [Developer guide](docs/README.md) · [License](LICENSE)
 
@@ -54,21 +54,14 @@ Use **Settings → Agento 增强** to choose which conversation controls, file a
 
 Use the native DSH workspace menu to attach extra directories. A +N badge shows how many are attached.
 
-New chats sync titles automatically and preserve existing names. Remote Kimi Code uses its host's title service with managed OAuth. If Codex returns no name, Agento requests a short inference in the original thread and saves the name there. Old chats are not retitled in bulk.
+New conversations sync titles from the agent. Kimi Code uses the host title service. Until Codex supplies a name, the list shows a preview of the first message. Only a manual rename writes a Codex title.
 
-After a live reply, a suggestion may appear inside an empty composer. Press Tab to insert it for editing or Esc to dismiss it. Turn off prediction requests separately for Codex and remote Kimi Code under Agento Enhancements. If the Codex prediction method is unimplemented, a short inference in the same thread can use additional tokens. Turning off predictions does not affect titles. Agento Connections also exposes the native Kimi switch on supported hosts. It affects all sessions using that host profile.
+When Codex, Kimi Code or Claude Code returns a suggestion, press Tab in the empty composer to insert it or Esc to dismiss it. Disable suggestions per agent in Agento Enhancements. If the host supplies no suggestion, Agento skips it without starting another inference.
 
 [Compare client capabilities](docs/client-capabilities.md)
 
-## Local ACP
+## Local agents and desktop forwarding
 
-Configure your CLI in a terminal, then enable it in **Settings → Agento Connections → Local agents**. If it is missing, expand the list of undetected agents and specify its executable path.
+Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code and Qwen Code use streaming JSON, and Hermes uses its TUI gateway.
 
-| Agent | Command |
-| --- | --- |
-| Kimi Code | `kimi acp` |
-| OpenCode | `opencode acp` |
-| Qwen Code | `qwen --acp` |
-| Hermes | `hermes-acp` |
-
-Kimi Code and OpenCode can list models before you create a conversation. If a CLI reports models only after creating a session, the first message uses its configured default. Permissions, commands, forking and deletion depend on the CLI. Automatic approval of single-use tool requests is off by default.
+Update both computers. On the host, open **Device pairing → Share with another computer**. Select one or more local agents and enable execution individually as needed. Paste the single-use code on the receiving computer. Choose **Manage** next to the paired computer on the host to change agents or permissions. Removing a pairing leaves original conversations intact.

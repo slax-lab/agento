@@ -369,3 +369,71 @@ test('multi-project read only shares cannot silently downgrade or resume with di
   await assert.rejects(ask({config:cfg,previous:sessionId('new'),previousCwd:cfg.cwd,previousAdditionalDirs:['/tmp/b']}),/变化/);
   assert.equal(sent.length,1);
 });
+
+test('Kanban separates projects and dispatch targets from a multi-agent desktop pair', async () => {
+  const {source} = setup();
+  const devices = ['kimi-local','codex-local','opencode','claude','qwen-local','hermes-local'].map(hostName => ({
+    provider:'relay', hostName, id:'relay/'+hostName, remoteId:'peer:'+hostName,
+    name:'Studio', status:'online', access:'ready', browseOnly:false
+  }));
+  source.updateIndex({devices,sessions:devices.map(d=>({
+    id:d.id+'/demo', remoteId:'demo', deviceId:d.id, cwd:'/project/'+d.hostName
+  }))});
+  const shared = sharedAgent(source);
+  const targets = await shared.devices();
+  assert.deepEqual(targets.map((d:{agent:string})=>d.agent),['Kimi Code','Codex','OpenCode','Claude Code','Qwen Code']);
+  for (const d of targets) {
+    assert.deepEqual(d.projects,['/project/'+d.sourceProvider]);
+    assert.equal((await shared.options({deviceId:d.id,cwd:d.projects[0]})).device.id,d.id);
+  }
+  devices[1].browseOnly=true;
+  await assert.rejects(shared.options({deviceId:devices[1].id,cwd:'/project/codex-local'}),/连接/);
+  assert.deepEqual((await shared.devices()).map((d:{agent:string})=>d.agent),['Kimi Code','OpenCode','Claude Code','Qwen Code']);
+});
+
+for (const provider of ['claude', 'qwen-local']) {
+  test(provider + ' shared chat uses plan mode and execution requires a fresh worktree', async () => {
+    for (const execute of [false, true]) {
+      const { device, ask, source, sent, created } = setup();
+      device.provider = provider;
+      const invoke = source.call;
+      source.call = async (op, p) => {
+        const result = await invoke(op, p);
+        if (result.permissions) result.permissions = [{ id: 'plan' }, { id: 'default' }];
+        return result;
+      };
+      assert.equal(await ask({ config: { ...config, sessionOnly: true }, execute }), 'answer');
+      assert.equal(sent[0].options.permission, execute ? 'default' : 'plan');
+      assert.equal(sent[0].options.plan, execute ? undefined : true);
+      assert.equal(created[0].cwd, execute ? '/tmp/new' : config.cwd);
+    }
+  });
+}
+
+test('shared OpenCode recognizes its expanded skill arguments and refuses unrelated replies and failed runs', async () => {
+  const { sharedPrompt } = await import('../src/delegated-turn.mjs');
+  const { transcript } = await import('../src/runtime/cloud-history');
+  const { ask, device, source } = setup();
+  device.provider = 'opencode';
+  const saved = source.call;
+  const prefix = 'skill instructions\n\nBase directory for this skill: /tmp/new/.opencode/skills/ui\nRelative paths in this skill (e.g., scripts/, references/) are relative to this base directory.\n\n';
+  let failed=false;
+  source.call = async (op,p) => {
+    const result = await saved(op,p);
+    if(op==='send'){
+      const state = source.acquire('new').thread.history.conversation;
+      state.turns = transcript([
+        {info:{id:'msg_1',role:'user'},parts:[{type:'text',text:prefix+p.text}]},
+        {info:{id:'msg_2',role:'assistant',...(failed&&{error:{name:'APIError'}})},parts:[{type:'text',text:'skill answer'}]},
+      ],false);
+    }
+    return result;
+  };
+  assert.equal(await ask(), 'skill answer');
+  const other='unrelated\n\n[Agento fake]';
+  assert.equal(sharedPrompt(device,'ui',other),other);
+  assert.equal(sharedPrompt({provider:'relay',sourceProvider:'opencode'},'ui',prefix+'test'),'test');
+  source.acquire('new').thread.history.conversation.turns=[];
+  failed=true;
+  await assert.rejects(ask(),/未成功结束/);
+});

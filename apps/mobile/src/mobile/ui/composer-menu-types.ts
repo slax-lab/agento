@@ -3,7 +3,7 @@ import type { ContextUsage } from '@agento/core/context';
 export type ComposerMenuProps = {
   caps: AgentCapabilities | null; options: SendOptions; change(patch: Partial<SendOptions>): void;
   current: { model?: string; effort?: string; permission?: string }; disabled: boolean;
-  attach(source: 'photos' | 'camera' | 'files'): void; goal(): void; context?: ContextUsage;
+  attach(source: 'photos' | 'camera' | 'files'): void; goal(): void; goalMode: boolean; context?: ContextUsage;
 };
 export const effortName = (e: string) => ({ none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极高', persistent: '持续' } as Record<string, string>)[e] || e;
 

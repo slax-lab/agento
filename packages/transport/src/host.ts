@@ -2,7 +2,9 @@ import { SealedChannel, secureVersion, validSecret } from './sealed';
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
 // `server` is kept in saved credentials so an identity registered elsewhere is not reused.
-type Grant = {deviceId:string; write:boolean};
+// Existing installations stored a single deviceId per paired computer.
+import { grantedDevices, type DesktopGrant as Grant } from './desktop-grant';
+export { grantedDevices };
 type HostCredentials = { grants?:Record<string,Grant>; server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
 export type RelayHostState = { desktop?: Grant; server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
@@ -12,6 +14,7 @@ export class RelayHost {
   private grant?: Grant;
   private pairing?: {grant?:Grant};
   get hostId() { return this.credentials?.hostId; }
+  desktopGrant(device: string) { return this.credentials?.grants?.[device]; }
   scope(peer:string) {
     const device=this.sessions.get(peer)?.device;
     return device ? this.credentials?.grants?.[device] : undefined;
@@ -192,9 +195,42 @@ export class RelayHost {
   pair(grant?:Grant) {
     if (!this.state.connected) throw new Error('请先连接中转服务器');
     if (this.pairing) throw Error('正在生成配对码');
+    if (grant && !grantedDevices(grant).length) throw Error('请选择要共享的 Agent');
     this.pairing = {grant};
     this.publish({ qr:'',expiresAt:0 });
     this.transport!.send({type:'pair'});
+  }
+  private readonly grantUpdates = new Set<string>();
+  async changeDesktopGrant(deviceId: string, grant: Grant, reset: (peer: string) => void) {
+    const old = this.desktopGrant(deviceId);
+    if (!old || !this.credentials?.deviceKeys?.[deviceId] || !grantedDevices(grant).length)
+      throw Error('此电脑配对已失效');
+    if (this.grantUpdates.has(deviceId)) throw Error('正在保存这台电脑的共享设置');
+    this.grantUpdates.add(deviceId);
+    try {
+      // Persist before upgrading access. Other device updates, pairing or revocation
+      // may have queued a newer credentials snapshot while this write was in flight.
+      while (this.desktopGrant(deviceId) === old) {
+        const before: HostCredentials = this.credentials!;
+        const next = { ...before, grants: { ...before.grants, [deviceId]: grant } };
+        try {
+          await this.save(next);
+        } catch {
+          throw Error('无法保存共享设置，请重试');
+        }
+        if (before !== this.credentials) continue;
+        this.credentials = next;
+        for (const [peer, session] of this.sessions) {
+          if (session.device !== deviceId || !session.ready) continue;
+          reset(peer);
+          this.event('desktop.grant', {}, peer);
+        }
+        return;
+      }
+      throw Error('此电脑配对已失效');
+    } finally {
+      this.grantUpdates.delete(deviceId);
+    }
   }
   revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId });
     for (const [peer, session] of this.sessions) if (session.device === deviceId) this.drop(peer);

@@ -1,4 +1,5 @@
-import { configure } from './automation.mjs';
+import {phoneBoard} from './phone.mjs';
+import { configure, previewRules } from './automation.mjs';
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
 import { saveShare, removeShare, assertAvailable, invalidateBotReplies } from './shares.mjs';
@@ -27,6 +28,7 @@ export function apply(ctx) {
   const agent = () => ctx.get('agentConnect')?.sharedAgent;
   ctx.inject(['agentConnect'], scope => {
     scope.agentConnect.recordDelegated?.(b.generatedSessions());
+    if(scope.agentConnect.registerBoard)scope.effect(()=>scope.agentConnect.registerBoard(input=>phoneBoard(ctx,b,input)));
   });
   migrateInbox(b);
   const start = (id) => new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal), id);
@@ -41,9 +43,13 @@ export function apply(ctx) {
     if (busy) return;
     busy = true;
     try {
-      for (const c of b.active()) {
-        if (life.signal.aborted) return;
-        await track(ctx, b, c, AbortSignal.any([life.signal, AbortSignal.timeout(12000)]));
+      const active=b.active();
+      // An offline conversation must not stall every other timeout or review.
+      for(let i=0;i<active.length;i+=6){
+        if(life.signal.aborted)return;
+        const results=await Promise.allSettled(active.slice(i,i+6).map(c=>
+          track(ctx,b,c,AbortSignal.any([life.signal,AbortSignal.timeout(12000)]))));
+        for(const r of results)if(r.status==='rejected'&&!life.signal.aborted)ctx.logger.warn('Kanban: '+r.reason?.message);
       }
       if (!life.signal.aborted) await runAutomation(ctx,b,life.signal);
     } catch (e) {
@@ -101,6 +107,10 @@ export function apply(ctx) {
         return b.history(v.id);
       case 'catalog':
         return catalog(ctx);
+      case 'previewRules':
+        return previewRules(b,b.card(v.id,v.rev));
+      case 'moveRule':
+      case 'setConcurrency':
       case 'addRule':
       case 'toggleRule':
       case 'removeRule':

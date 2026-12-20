@@ -1,3 +1,5 @@
+import { agentProfile } from '@agento/core/agent-profiles';
+import { enabled } from './enhancements.mjs';
 import { visiblePrompt } from '@agento/core/hub';
 import { nativeCall } from './session-mirror.mjs';
 
@@ -23,7 +25,7 @@ export async function applyControls(source, id, input) {
   };
   const thread = source.threads.get(id);
   const updates = { plan, swarm, tower, goal: goal?.trim() || undefined };
-  if (entry.row.provider?.startsWith('kimi') && f.nativeActions?.includes('configure')) {
+  if (agentProfile(entry.row).protocol === 'kimi' && f.nativeActions?.includes('configure')) {
     if (Object.values(updates).some((v) => v != null)) {
       const agent = await nativeCall(source, id, { op: 'configure', options: updates });
       if (
@@ -49,6 +51,10 @@ const reads = new Set([
   'search',
   'discover',
   'context',
+  'usage', 'dailyUsage', 'workflow',
+  'branches',
+  'artifacts',
+  'artifactBytes',
   'items',
   'changes',
   'file',
@@ -61,6 +67,7 @@ const reads = new Set([
   'wait',
 ]);
 const writes = new Set([
+  'enableWorkflow', 'disableWorkflow',
   'pauseGoal',
   'resumeGoal',
   'clearGoal',
@@ -79,6 +86,7 @@ export async function sessionOperation(source, id, p) {
   const c = thread?.history.conversation;
   if (!thread?.live || !c) throw Error('请等待对话恢复连接');
   const { op } = p;
+  if(op==='artifactBytes'&&!enabled(source.preferences?.state,'download'))throw Error('请先开启远程文件下载');
   if (op === 'approvedPlan') {
     const last = c.turns.at(-1);
     const proposal = last?.items.find((i) => i.type === 'plan' && i.item_id === p.id && i.status === 'ended');
@@ -159,6 +167,7 @@ export async function sessionOperation(source, id, p) {
     thread.authFlow = result.flow_id;
     return { url: url.href, flow: thread.authFlow };
   }
+  if(op==='artifacts'&&!enabled(source.preferences?.state,'download'))for(const item of result.rows)item.download=false;
   if (op === 'authComplete' || op === 'authCancel') thread.authFlow = undefined;
   if (writes.has(op)) return { accepted: true };
   if (op === 'wait')

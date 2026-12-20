@@ -15,6 +15,7 @@ export function originOf(row, device) {
     deviceId: local ? 'localhost' : row.deviceId,
     id: row.deviceId,
     provider: row.provider,
-    agent: agentNames[row.provider] || row.provider,
+    ...(row.sourceProvider && {sourceProvider:row.sourceProvider}),
+    agent: agentNames[row.sourceProvider || row.provider] || row.provider,
   };
 }

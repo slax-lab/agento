@@ -160,3 +160,17 @@ test('remote DSH shares one metadata socket, forwards native reading changes and
   assert.equal(ws.clients.size,1);
   assert.equal(calls.some(m=>m.endpoint==='session/follow'),false);
 });
+
+test('remote DSH uses the native turn boundary and sends real image parts on steer',async()=>{
+ const f=fixture();await f.client.restore(); const frames:any[]=[];
+ const stop=f.client.watch('d','s',v=>frames.push(v),()=>{});await pause();
+ f.stream({type:'snapshot',cursor:77,records:[e(48,'turn/start',{turn:7}),e(49,'user/message',{content:[{type:'image',attachment:{attachmentId:'img',bytes:3,mediaType:'image/png'}}]}),e(70,'turn/end',{turn:7})]});
+ assert.equal(frames.at(-1).turns[0].items[0].attachments[0].file_id,'img');
+ await f.client.sessionAction('d','s','fork','dsh-turn:7');
+ assert.equal(f.writes.at(-1).params.args.request.atSeq,70);
+ await assert.rejects(f.client.sessionAction('d','s','fork','dsh-turn:8'),/重新加载/);
+ await f.client.steer('d','s','','new',{attachments:[{id:'a',mime:'image/png',name:'a.png',data:'YWJj',size:3}]});
+ const r=f.writes.at(-1).params.args.request;
+ assert.equal(r.mode,'steer');assert.deepEqual(r.content,[{type:'image',mediaType:'image/png',data:'YWJj',name:'a.png'}]);
+ stop();f.client.suspend();
+});

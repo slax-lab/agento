@@ -1,3 +1,5 @@
+import {agentProfile,projectOptions} from '@agento/core/agent-profiles';
+import {workspaceName, workspaceRoots} from '@agento/core/project-folders';
 import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent, type SendOptions } from '@agento/core/agent';
 import type { AgentHub, HubSnapshot } from '@agento/core/hub';
 import { emptyConversation, interrupted, reduceFrame, retainReplies, type Turn, type Conversation, type Frame } from '@agento/core/kimi';
@@ -68,7 +70,7 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
   });
 }
 
-export type WorkspaceMethod = 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
+export type WorkspaceMethod = 'cloudProjects' | 'sessionOutput' | 'kanban' | 'forwarding' | 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
@@ -165,7 +167,7 @@ export class RelayWorkspace {
     r.status = '正在连接'; r.chat.reset();
     if (!key) { this.publish(peer, r); return; }
     const s = this.hub.session(key), d = this.hub.device(s.deviceId);
-    r.codex = s.provider === 'codex' || s.provider === 'codex-local';
+    r.codex = agentProfile(s).protocol === 'codex';
     if (d.access !== 'ready' && !d.offlineCache) throw new Error('请先在 Mac 完成这台主机的配对');
     const current = () => this.readers.get(peer) === r && r.generation === generation;
     const update = leadingThrottle(() => { if (current()) this.publish(peer, r); }, 40, Date.now, r);
@@ -251,15 +253,40 @@ export class RelayWorkspace {
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
       }
+      case 'cloudProjects': {
+        const d = this.hub.device(str('deviceId'));
+        if (!this.bridge || !agentProfile(d).repositoryPicker || d.access !== 'ready' || d.status !== 'online' || d.browseOnly)
+          throw Error('此设备未提供仓库列表');
+        return this.bridge(method, {deviceId:d.id});
+      }
       case 'projectFolders': {
         const d = this.hub.device(str('deviceId'));
         const client = this.client(d.provider);
         if (d.access !== 'ready' || d.status !== 'online' || d.reconnecting || d.remoteId === 'localhost' ||
-            !['codex','kimi'].includes(d.provider) || !client.projectFolders) throw Error('此设备不支持远程目录');
+            d.browseOnly || !projectOptions(d).browse || !client.projectFolders) throw Error('此设备不支持远程目录');
         const listing = await client.projectFolders(d.remoteId, p.path == null ? undefined : str('path'));
         const current = this.hub.device(d.id);
         if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId) throw Error('设备连接已变化');
         return listing;
+      }
+      case 'kanban': case 'forwarding': {
+        if(!this.bridge)throw Error('请更新 Mac 插件');
+        const action=str('action',20);
+        if(action==='list')return this.bridge(method,{action});
+        if(method==='forwarding'){
+          if(action==='remove')return this.bridge(method,{action,id:str('id',512)});
+        }else if(action==='review' && Number.isSafeInteger(p.id) && Number.isSafeInteger(p.rev) && ['accept','return'].includes(p.decision)){
+          return this.bridge(method,{action,id:p.id,rev:p.rev,decision:p.decision});
+        }else if(action==='setConcurrency' && Number.isInteger(p.value) && p.value>=1 && p.value<=6){
+          return this.bridge(method,{action,revision:str('revision',100),value:p.value});
+        }else if(action==='moveRule' && [-1,1].includes(p.direction)){
+          return this.bridge(method,{action,revision:str('revision',100),id:str('id',100),direction:p.direction});
+        }else if(action==='toggleRule'&&typeof p.enabled==='boolean'){
+          return this.bridge(method,{action,id:str('id',100),revision:str('revision',100),enabled:p.enabled});
+        }else if(['queue','cancelAuto'].includes(action)&&Number.isSafeInteger(p.id)&&Number.isSafeInteger(p.rev)){
+          return this.bridge(method,{action,id:p.id,rev:p.rev,...(action==='queue'&&{rule:str('rule',100),revision:str('revision',100)})});
+        }
+        throw Error('无效的管理操作');
       }
       case 'sidebar': {
         if (!this.bridge) throw Error('请更新 Mac 插件');
@@ -294,12 +321,16 @@ export class RelayWorkspace {
         if (method === 'createWorkspace') return this.bridge(method, { deviceId: id, path: str('path') });
         return this.bridge(method, { deviceId: id, description: str('description', 500) });
       }
-      case 'sessionAction': case 'readState': case 'mcpStatus': case 'artifact': {
+      case 'sessionAction': case 'readState': case 'mcpStatus': case 'sessionOutput': case 'artifact': {
         const key = str('key'), row = this.hub.session(key), d = this.hub.device(row.deviceId);
         const offlineRead = method === 'readState' && (d.access === 'ready' || d.offlineCache);
         if (!offlineRead && (d.access !== 'ready' || d.status !== 'online')) throw new Error('设备尚未连接');
         if (!this.bridge) throw new Error('Client 尚未开放此操作');
         if (method === 'sessionAction') { const action = str('action', 20); if (!['archive', 'delete', 'fork', 'rename'].includes(action)) throw new Error('会话操作无效'); return this.bridge(method, { key, action, value: action === 'rename' ? str('value', 200) : undefined }); }
+        if (method === 'sessionOutput') {
+          if (!agentProfile(row).outputs) throw Error('该对话没有网关产物');
+          return this.bridge(method,{key,...(p.id?{id:str('id',512)}:p.cursor?{cursor:str('cursor',2048)}:{})});
+        }
         if (method === 'artifact') return this.bridge(method, { key, path: str('path') });
         if (p.readVersion !== undefined && (!Number.isSafeInteger(p.readVersion) || p.readVersion < 0))
           throw new Error('会话已读版本无效');
@@ -314,8 +345,23 @@ export class RelayWorkspace {
         if (d.access !== 'ready' || d.status !== 'online') throw new Error('目标设备未接入或已离线');
         if (!cwd.startsWith('/') || cwd.includes('\0')) throw new Error('请输入有效的项目绝对路径');
         if (r.busy.has('create')) throw new Error('正在创建对话'); r.busy.add('create');
-        try { if (this.bridge) return await this.bridge('create', { deviceId: d.id, cwd, ...(p.permission != null && { permission: str('permission', 100) }), model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true });
-          const session = await this.client(d.provider).createSession(d.remoteId, cwd); return this.hub.upsert(d, session); } finally { r.busy.delete('create'); }
+        try {
+          if(d.browseOnly||d.reconnecting)throw Error('此设备暂不可新建对话');
+          const project=projectOptions(d);
+          if(p.additionalDirs!=null&&(!project.multi||!this.bridge))throw Error('此设备不支持多项目工作区');
+          if(p.workspaceName!=null&&(!project.named||!this.bridge))throw Error('此设备不支持工作区命名');
+          const additionalDirs=p.additionalDirs!=null?workspaceRoots(cwd,p.additionalDirs).slice(1):undefined;
+          const launch = agentProfile(d).repositoryPicker;
+          const prompt = launch ? str('prompt',100000) : undefined;
+          if (launch && (!this.bridge || !prompt?.trim() || p.dispatch || p.permission))
+            throw Error('请填写 Cursor 首条任务并确认发送');
+          const row = this.bridge ? await this.bridge('create', { deviceId: d.id, cwd,
+            ...(launch && {prompt}),
+            ...(additionalDirs?.length&&{additionalDirs}), ...(p.workspaceName!=null&&{workspaceName:workspaceName(p.workspaceName)}), ...(p.permission != null && { permission: str('permission', 100) }), model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true })
+            : this.hub.upsert(d,await this.client(d.provider).createSession(d.remoteId,cwd));
+          if(!launch && row?.id && row.deviceId===d.id) this.hub.expectFirstMessage(row);
+          return row;
+        } finally { r.busy.delete('create'); }
       }
       case 'send': case 'steer': case 'stop': case 'answer': case 'older': case 'attachment': break;
       default: throw new Error('手机端不支持此操作，请在 Mac 中管理账号与连接');
@@ -357,10 +403,11 @@ export class RelayWorkspace {
         for (const [value, choices] of [[options.permission, caps.permissions], [options.model, caps.models], [options.mode, caps.modes]] as const) if (value && !choices?.some(v => v.id === value)) throw new Error('当前 Agent 不支持所选选项');
         if (options.effort != null) { const efforts = caps.models.find(v => v.id === (options.model || r.conversation.model))?.efforts || caps.models.flatMap(v => v.efforts || []); if (typeof options.effort !== 'string' || !efforts.includes(options.effort)) throw new Error('当前模型不支持所选思考强度'); }
         if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
-        for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || s.provider === 'kimi'))))) throw new Error('当前 Agent 不支持这个附件类型');
+        for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || agentProfile(s).protocol === 'kimi' || caps.binaryFiles))))) throw new Error('当前 Agent 不支持这个附件类型');
         const submittedAt = Date.now();
         const before = r.conversation;
         await client.send(d.remoteId, s.remoteId, text, messageId, options);
+        this.hub.acceptedMessage(key,text);
         if (r.generation === generation && (options.model || options.effort) &&
             before.model === r.conversation.model && before.effort === r.conversation.effort) {
           r.conversation = reduceFrame(r.conversation, { type: 'model', agent_id: 'main', session_id: s.remoteId, model: options.model, effort: options.effort });

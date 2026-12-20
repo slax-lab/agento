@@ -1,3 +1,4 @@
+import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
@@ -538,6 +539,9 @@ function Assignment({ ctx, c, run, close }) {
 }
 function Rules({ data, ctx, run, close }) {
   const [adding, add] = useState(false);
+  const [preview, setPreview] = useState();
+  const result = preview?.revision === data.revision ? preview : null;
+  const moveRule = (id,direction)=>run(()=>rpc('moveRule',{id,direction,revision:data.revision}));
   if (adding)
     return <NewAssignment ctx={ctx} c={{}} data={data} mode="addRule" run={run} close={() => add(false)} />;
   return (
@@ -545,9 +549,26 @@ function Rules({ data, ctx, run, close }) {
       <h2>
         <Workflow size={20} /> 自动处理
       </h2>
-      <p>新收录的任务按顺序匹配第一条启用的规则。每次执行一个，完成后等你验收。暂停规则会移除排队任务。</p>
-      {data.rules?.map((r) => (
+      <p>新任务优先命中第一条规则。语义分派只会从同时匹配并已开启语义分派的规则中选择。结果由你验收。</p>
+      <label>同时执行<select value={data.concurrency||1} onChange={e=>run(()=>rpc('setConcurrency',{value:Number(e.target.value)}))}>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} 个任务</option>)}</select></label>
+      {!!data.rules?.length && <label>试算规则
+        <select value={result?.id||''} onChange={e=>{
+          const card=data.cards.find(c=>c.id===Number(e.target.value));
+          if(!card)return setPreview(null);
+          run(async()=>setPreview(await rpc('previewRules',{id:card.id,rev:card.rev})));
+        }}>
+          <option value="">选择任务预览匹配结果，不执行</option>
+          {data.cards.filter(c=>['inbox','todo'].includes(c.stage)).map(c=><option key={c.id} value={c.id}>K-{c.id} · {c.title}</option>)}
+        </select>
+        {result && <small>{result.linked?'任务已绑定或在队列中，仅供参考 · ':''}{result.matched.length?'命中 '+result.matched.length+' 条，'+(result.candidates.length>1?'按语义选择':'使用首条'):'无可用规则'}</small>}
+      </label>}
+      {data.rules?.map((r,index) => (
         <div className="kb-group" key={r.id}>
+          <div className="kb-line">
+            <span>优先级 {index+1}{result?.matched.includes(r.id)?result.candidates.includes(r.id)?result.candidates.length>1?' · 语义候选':' · 将选用':' · 命中但未选用':''}</span>
+            <button disabled={!index} onClick={()=>moveRule(r.id,-1)}>上移</button>
+            <button disabled={index===data.rules.length-1} onClick={()=>moveRule(r.id,1)}>下移</button>
+          </div>
           <Toggle
             label={[sources[r.kind], r.keyword && '包含「' + r.keyword + '」'].filter(Boolean).join(' · ')}
             hint={[r.scope, r.label, r.model, r.cwd].filter(Boolean).join(' · ')}
@@ -559,6 +580,7 @@ function Rules({ data, ctx, run, close }) {
             <p>
               {r.supplement || '按任务内容执行'} · {r.reply ? '按授权回写飞书' : '不额外回写'}
               {r.includeComments ? ' · 附带评论' : ''}
+              {[r.semantic&&'语义分派',r.worktree&&'独立工作树',r.summarize&&'摘要草稿',r.minutes&&r.minutes+' 分钟超时',r.retries&&'派发前重试 '+r.retries+' 次'].filter(Boolean).map(v=>' · '+v)}
             </p>
             {r.additionalDirs?.map((path) => (
               <small key={path}>{path}</small>
@@ -601,10 +623,12 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
     [project, choose] = useState(c.target?.deviceId ? c.target.cwd : c.target?.workspaceId || ''),
     [model, select] = useState(''),
     [models, setModels] = useState([]),
-    [acpRoots, setAcpRoots] = useState(false),
+    [supportsProjects, setSupportsProjects] = useState(),
     [additionalDirs, setDirs] = useState([]),
     [error, fail] = useState('');
   const device = devices.find((d) => d.id === target);
+  const canWorktree = !target || !!agentProfile(device).checkout;
+  const projects = projectOptions(device || {}, {multiProject:supportsProjects});
   const current = target ? models : info?.models || [];
   useEffect(() => {
     let valid = true;
@@ -629,11 +653,11 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
   useEffect(() => {
     let valid = true;
     if (target)
-      remote('tools', { action: 'options', deviceId: target, modelsOnly: true })
+      remote('tools', { action: 'options', deviceId: target })
         .then((data) => {
           if (valid) {
             setModels(data.models || []);
-            setAcpRoots(!!data.multiProject);
+            setSupportsProjects(data.multiProject);
           }
         })
         .catch((e) => {
@@ -744,11 +768,12 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
         missing={c.target?.label}
         change={(id) => {
           pick(id);
+          change({...extra,worktree:false});
           choose('');
           setDirs([]);
           select('');
           setModels([]);
-          setAcpRoots(false);
+          setSupportsProjects(undefined);
           fail('');
         }}
       />
@@ -765,15 +790,12 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
           </select>
         </label>
       )}
-      {device && (device.local || ['codex', 'kimi', 'relay'].includes(device.provider)) ? (
+      {device && (device.local || projects.browse) ? (
         <Projects
           key={target}
           device={{ ...device, projects: dirs.map((d) => d.path) }}
           {...{ ctx, rpc }}
-          multiple={
-            info?.multiProject &&
-            (acpRoots || ['codex', 'codex-local', 'kimi', 'kimi-local', 'claude'].includes(device.provider))
-          }
+          multiple={info?.multiProject && projects.multi}
           paths={project ? [project, ...additionalDirs] : []}
           change={([cwd = '', ...dirs]) => {
             choose(cwd);
@@ -864,6 +886,12 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
               onChange={(reply) => change({ ...extra, reply })}
             />
           )}
+          {rule&&<Toggle label="语义分派" hint="由 DSH 默认模型根据任务内容在已授权的匹配目标中选择。" value={!!extra.semantic} onChange={semantic=>change({...extra,semantic})}/>}
+          {canWorktree && <Toggle label="独立工作树" hint="仅使用新建的 Git 工作树。创建失败时停止派发，工作树保留供验收。" value={!!extra.worktree} onChange={worktree=>change({...extra,worktree})}/>}
+          <Toggle label="生成回复摘要" hint="用 DSH 默认模型为提交人起草回复，由你确认。" value={!!extra.summarize} onChange={summarize=>change({...extra,summarize})}/>
+          {extra.summarize&&<label>回复要求<input maxLength={500} value={extra.replyStyle||''} placeholder="例如，列出修复结果和验收步骤" onChange={e=>change({...extra,replyStyle:e.target.value})}/></label>}
+          <label>派发前失败重试<select value={extra.retries||0} onChange={e=>change({...extra,retries:Number(e.target.value)})}>{[0,1,2,3,4,5].map(n=><option key={n} value={n}>{n?n+' 次':'不重试'}</option>)}</select></label>
+          <label>执行超时<select value={extra.minutes||0} onChange={e=>change({...extra,minutes:Number(e.target.value)})}>{[0,5,15,30,60,120,240,480,1440].map(n=><option key={n} value={n}>{n?n+' 分钟后请求停止':'不限时'}</option>)}</select></label>
           <p>
             将使用所选 Agent
             的权限在此工作区新建对话。请只处理可信任务。执行结果留在看板，已有的来源关联继续生效。
@@ -1021,6 +1049,14 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           优先
         </button>
       </div>
+      {!c?.source?.shared && <label>前置任务
+        <select disabled={!!c?.run?.live} value={v.dependency||''} onChange={e=>patch({dependency:Number(e.target.value)||null})}>
+          <option value="">无需等待</option>
+          {data.cards.filter(item=>item.id!==v.id).map(item=>
+            <option key={item.id} value={item.id}>K-{item.id} · {item.title}{item.stage==='done'?' · 已完成':''}</option>)}
+        </select>
+        {!!v.dependency&&<small>前置任务完成后才可派发。排队期间不占执行名额。</small>}
+      </label>}
       {task && (
         <SourceContext
           task={task}
@@ -1089,7 +1125,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
                   onChange={(e) => patch({ completionReply: e.target.value })}
                 />
                 {c.run?.automatic && c.run.result && !v.completionReply && (
-                  <button onClick={() => patch({ completionReply: c.run.result.slice(0, 1500) })}>
+                  <button onClick={() => patch({ completionReply: (c.run.draft||c.run.result).slice(0, 1500) })}>
                     填入 Agent 答复供审核（最多 1500 字）
                   </button>
                 )}
@@ -1226,14 +1262,14 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           {c.run?.result && (
             <details>
               <summary>验收结果</summary>
-              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>{c.run.draft&&<p>回复草稿 · {c.run.draft}</p>}
             </details>
           )}
         </div>
       )}
       {c?.automation?.pending ? (
         <div className="kb-line">
-          <span>等待自动处理 · {c.automation.label}</span>
+          <span>{c.dependency&&data.cards.find(x=>x.id===c.dependency)?.stage!=='done'?'等待 K-'+c.dependency+' 完成':'等待自动处理'} · {c.automation.label}{c.automation.next && ' · 第 '+c.automation.attempt+' 次重试 '+new Date(c.automation.next).toLocaleTimeString()}</span>
           <button
             onClick={() =>
               run(async () => {
@@ -1257,7 +1293,7 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           {c.run.automatic && c.run.result && (
             <details open={c.stage === 'review'}>
               <summary>Agent 答复 · 仅看板可见</summary>
-              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.run.result}</p>{c.run.draft&&<p>回复草稿 · {c.run.draft}</p>}
             </details>
           )}
           <small>{[c.run.model, c.run.cwd].filter(Boolean).join(' · ')}</small>

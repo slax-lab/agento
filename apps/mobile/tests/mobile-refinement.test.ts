@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RecentChats, previewTurns } from '@agento/transport/preview';
 import { RelayMobile, type MobileState } from '@agento/transport/mobile';
-import { displayGroups, toggleGroup, fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userBubble, userMessage } from '../src/mobile/presentation';
+import { forwardingRows, displayGroups, toggleGroup, fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userBubble, userMessage } from '../src/mobile/presentation';
 import { emptyConversation, type Conversation } from '@agento/core/kimi';
 import { ChatSync, SnapshotSync } from '@agento/transport/sync';
 import type { RelaySocket } from '@agento/transport/protocol';
@@ -364,4 +364,32 @@ test('Mac folder events beat delayed disk and network snapshots, pull to refresh
     f.reply('sidebar', empty); await Promise.resolve();
     assert.deepEqual(f.state().sidebar, empty);
   } finally { f.client.stop(); }
+});
+
+test('one forwarded computer has distinct Agent names, projects and searches on mobile', () => {
+  const data = snapshot();
+  data.devices = ['codex-local','kimi-local'].map((hostName,i) => ({
+    provider:'relay',hostName,id:data.sessions[i].id,remoteId:'peer:'+hostName,name:'Studio',
+    access:'ready',status:'online',loading:false,
+  }));
+  data.sessions.forEach((s,i)=> {
+    s.provider='relay';
+    s.sourceProvider=data.devices[i].hostName;
+  });
+  const filter = {scope:'all',running:false,unread:false,search:''};
+  assert.equal(sessionSections(data,filter,'device').length,1);
+  assert.deepEqual(sessionSections(data,filter,'agent').map(s=>s.title),['Codex · Studio','Kimi Code · Studio']);
+  assert.deepEqual(sessionSections(data,{...filter,search:'Kimi'},'agent').map(s=>s.title),['Kimi Code · Studio']);
+});
+
+test('phone shows each forwarded Agent grant and falls back only for legacy pairs', () => {
+  const peer = {id:'desk',label:'Home',online:true,write:true};
+  const rows = forwardingRows({...peer,agents:[
+    {provider:'kimi-local',online:true,write:false},
+    {provider:'codex-local',online:false,write:true},
+  ]});
+  assert.deepEqual(rows.map(r=>[r.title,r.value,r.detail]),[
+    ['Kimi Code','仅浏览',undefined],['Codex','可执行','Agent 离线'],
+  ]);
+  assert.equal(forwardingRows({...peer,provider:'claude'})[0].value,'可执行');
 });

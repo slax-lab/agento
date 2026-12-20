@@ -1,3 +1,4 @@
+import { forwardingPeer, sourceAgent } from '@agento/core/agent-profiles';
 import { visibleItem } from '@agento/core/kimi-progress';
 import { deviceOnline } from '@agento/core/presence';
 import { splitMedia } from '@agento/core/media';
@@ -20,6 +21,24 @@ export function previewImageType(path: string, mime = '') {
 
 export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek', 'opencode', 'hermes', 'openclaw', 'qwen', 'cursor'].find(name => value.includes(name)) || id; }
 export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', hermes: 'Hermes', openclaw: 'OpenClaw', qwen: 'Qwen Code', cursor: 'Cursor' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
+export type ForwardingPeer = {
+  id: string;
+  label: string;
+  online: boolean;
+  write?: boolean;
+  agents?: { provider: string; online: boolean; write?: boolean }[];
+  provider?: string;
+};
+export function forwardingRows(peer: ForwardingPeer) {
+  const agents = peer.agents ?? (peer.provider ? [{provider:peer.provider,online:peer.online}] : []);
+  return agents.map(agent => ({
+    provider: agent.provider,
+    title: agentName(agent.provider),
+    value: (agent.write ?? peer.write) ? '可执行' : '仅浏览',
+    detail: peer.online && !agent.online ? 'Agent 离线' : undefined,
+  }));
+}
+
 export function deviceName(name: string) {
   return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH)$/i, '').replace(/\.local$/i, '') || name;
 }
@@ -52,6 +71,7 @@ export function matchesFocus(s: HubSession, focus: FocusFilter) {
   }
 }
 export function hostKey(d: HubDevice) {
+  if (d.provider === 'relay') return 'host/relay/' + forwardingPeer(d.remoteId);
   if (d.remoteId === 'localhost') return 'host/local';
   const name = /^([^./]+)\.local\.?$/i.exec(d.name)?.[1];
   return name ? 'host/bonjour/' + name.toLowerCase() : 'host/device/' + d.id;
@@ -67,13 +87,13 @@ export function hostLabels(devices: HubDevice[]) {
   }
   for (const d of devices) {
     const key = hostKey(d), title = labels.get(key)!;
-    if (seen.get(title)! > 1 && key !== 'host/local') labels.set(key, title + ' · ' + agentName(d.provider) + ' ' + d.remoteId.slice(-5));
+    if (seen.get(title)! > 1 && key !== 'host/local') labels.set(key, title + ' · ' + agentName(sourceAgent(d)) + ' ' + d.remoteId.slice(-5));
   }
   return labels;
 }
 export function inScope(s: HubSession, scope: string, devices: Map<string, HubDevice>) {
   const d = devices.get(s.deviceId);
-  return scope === 'all' || s.provider === scope || s.deviceId === scope || (d && hostKey(d) === scope);
+  return scope === 'all' || s.provider === scope || sourceAgent(s) === scope || s.deviceId === scope || (d && hostKey(d) === scope);
 }
 export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, grouping: ListGrouping): SessionSection[] {
   const devices = new Map(snapshot.devices.map(d => [d.id, d])), labels = hostLabels(snapshot.devices);
@@ -85,7 +105,7 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
         (filter.unread && !s.unread) || !inScope(s, filter.scope, devices)) return false;
     if (!terms.length) return true;
     const d = devices.get(s.deviceId);
-    const haystack = [s.title, s.preview, s.cwd, s.remoteId, agentName(s.provider), d?.name, d && labels.get(hostKey(d)), membership.get(s.id)].join(' ').toLowerCase();
+    const haystack = [s.title, s.preview, s.cwd, s.remoteId, agentName(sourceAgent(s)), d?.name, d && labels.get(hostKey(d)), membership.get(s.id)].join(' ').toLowerCase();
     return terms.every(term => haystack.includes(term));
   });
   const showEmpty = filter.scope === 'all' && !filter.focus && !filter.running && !filter.unread;
@@ -131,9 +151,9 @@ function baseSections(rows: HubSession[], devices: Map<string, HubDevice>, label
     const d = devices.get(s.deviceId), host = d ? hostKey(d) : s.deviceId;
     const label = labels.get(host) || '远程设备';
     const project = s.cwd.startsWith('/') && s.cwd !== '/' ? projectName(s.cwd.replace(/\/+$/, '')) : '';
-    const key = grouping === 'agent' ? 'agent/' + (d?.remoteId ? d.id : agentBrand(s.provider)) :
+    const key = grouping === 'agent' ? 'agent/' + (d?.remoteId ? d.id : agentBrand(sourceAgent(s))) :
       grouping === 'device' ? host : 'project/' + (d ? project.toLowerCase() : s.deviceId + '/' + s.cwd);
-    const title = grouping === 'agent' ? agentName(s.provider) + (d && d.remoteId !== 'localhost' ? ' · ' + label : '') :
+    const title = grouping === 'agent' ? agentName(sourceAgent(s)) + (d && d.remoteId !== 'localhost' ? ' · ' + label : '') :
       grouping === 'device' ? label : project || '其他对话';
     if (!groups.has(key)) groups.set(key, { id: key, title, data: [] });
     groups.get(key)!.data.push(s);

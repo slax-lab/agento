@@ -2,7 +2,7 @@ import { sessionId } from './history.mjs';
 import { deviceOnline } from '@agento/core/presence';
 import { originOf } from './origin.mjs';
 
-const supported = new Set(['codex', 'codex-local', 'kimi', 'deepseek']);
+import { agentProfile } from '@agento/core/agent-profiles';
 
 // Keep archived metadata out of the live pool, prompt routes, draft defaults,
 // project suggestions and mobile snapshots. Only the native list sees it.
@@ -19,7 +19,7 @@ export class RemoteArchives {
   reconcile(devices, changes) {
     const online = new Set();
     for (const device of devices.values()) {
-      if (device.status === 'online' && device.access === 'ready' && supported.has(device.provider))
+      if (device.status === 'online' && device.access === 'ready' && agentProfile(device).archives)
         online.add(device.id);
     }
     for (const key of this.readers.keys()) if (!online.has(key)) this.readers.delete(key);

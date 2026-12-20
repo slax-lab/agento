@@ -1,15 +1,24 @@
+import { activityRequest } from './desktop-activity';
+import { localAgentIDs, type LocalAgentID } from '@agento/core/local-launch';
+import { DesktopSuggestions } from './desktop-suggestions';
+import { DesktopMedia } from './desktop-media';
+import type { CodexClient } from '@agento/core/codex';
+import { desktopAction, desktopCapabilities } from './desktop-actions';
+import { agentProfile, forwardingPeer } from '@agento/core/agent-profiles';
+import type { NativeRequest } from '@agento/core/session-native';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import {
   noCapabilities,
   type ChatAgent,
+  type ReviewTarget,
   type SessionAction,
   type SendOptions,
   type CreateOptions,
 } from '@agento/core/agent';
-import type { AgentHub, HubSession, ProviderID } from '@agento/core/hub';
-import type { Frame, Session } from '@agento/core/kimi';
+import type { AgentHub, HubSession, ProviderID, HubAdapter } from '@agento/core/hub';
+import type { Frame, Session, KimiClient } from '@agento/core/kimi';
 import { projectFolders, projectPath } from '@agento/core/project-folders';
 import {
   parsePairingLink,
@@ -19,6 +28,7 @@ import {
   type RelaySocket,
 } from '@agento/transport/protocol';
 import type { RelayHost } from '@agento/transport/host';
+import { grantedDevices, desktopGrant, canExecute, type DesktopGrant } from '@agento/transport/desktop-grant';
 
 const secret = () => randomBytes(32).toString('base64url');
 const session = (row: HubSession): Session => ({
@@ -33,64 +43,162 @@ const session = (row: HubSession): Session => ({
   unread: row.unread,
 });
 type Call = (op: string, p: any) => Promise<any>;
-type Watch = { device: string; id: string; frame: (f: Frame) => void; status: (s: string) => void };
+type Reader = { key:string; title:string; stop: () => void; media: DesktopMedia; device: string; suggestions?: DesktopSuggestions };
+type Watch = {
+  suggestions?: boolean;
+  device: string;
+  id: string;
+  frame: (f: Frame) => void;
+  status: (s: string) => void;
+};
+type Target = { provider: LocalAgentID; online: boolean; write?: boolean; primary?: boolean };
+// One transport per computer. Single-agent pairs keep their existing hub IDs.
+const remoteKey = (pair: string, agent: Target, multi: boolean) =>
+  (agent.primary ?? !multi) ? pair : pair + ':' + agent.provider;
+function primary(scope: DesktopGrant) {
+  const ids = grantedDevices(scope);
+  return scope.primaryId !== undefined ? scope.primaryId : ids.length === 1 ? ids[0] : null;
+}
+const isLocal = (value: string): value is LocalAgentID => localAgentIDs.includes(value as LocalAgentID);
 type Link = {
   pair: MobileCredentials;
   transport: RelayTransport;
   online: boolean;
   label: string;
-  provider?: string;
+  agents?: Target[];
+  refreshedAt?: number;
+  refresh?: () => void;
   write?: boolean;
   error?: string;
 };
 
-// Each pairing is a grant to one local provider on one host. Never pass
+// Authorize every route against the saved provider set on this host. Never pass
 // through a client-supplied device, hub key, arbitrary method or MCP config.
 export class DesktopHost {
-  private readers = new Map<string, Map<string, () => void>>();
+  private readers = new Map<string, Map<string, Reader>>();
   sharing?: Call;
+  activity?: (request: object) => Promise<unknown>;
   constructor(
     private relay: RelayHost,
     private hub: AgentHub,
-    private clients: Record<ProviderID, ChatAgent>,
+    private clients: Record<ProviderID, ChatAgent & Pick<HubAdapter, 'archivePage' | 'unarchive'>>,
     private command: Call,
   ) {}
   local(deviceId: string) {
     const d = this.hub.device(deviceId);
-    if (d.remoteId !== 'localhost' || d.provider === 'relay' || d.access !== 'ready' || d.status !== 'online')
+    if (d.remoteId !== 'localhost' || !isLocal(d.provider) || d.access !== 'ready' || d.status !== 'online')
       throw Error('请选择在线的本机 Agent');
     return d;
+  }
+  pair(ids: unknown, write: boolean, writers?: unknown) {
+    if (!Array.isArray(ids) || !ids.length) throw Error('请选择要共享的本机 Agent');
+    this.relay.pair(desktopGrant(ids.map((id) => this.local(id).id), write, writers));
+  }
+  async update(device: string, ids: unknown, writers: unknown) {
+    const scope = this.relay.desktopGrant(device);
+    if (!scope || !Array.isArray(ids) || !Array.isArray(writers)) throw Error('请重新选择共享的 Agent');
+    // Keep existing offline selections. Only a known local adapter may be added.
+    const prior = new Set(grantedDevices(scope));
+    const next = desktopGrant(ids.map(id => prior.has(id) ? id : this.local(id).id), false, writers);
+    next.primaryId = primary(scope);
+    this.targets(next);
+    await this.relay.changeDesktopGrant(device, next, peer => {
+      const readers = this.readers.get(peer);
+      for (const [reader, active] of readers || []) {
+        if (grantedDevices(next).includes(active.device) &&
+            canExecute(scope, active.device) === canExecute(next, active.device)) continue;
+        readers?.delete(reader);
+        active.stop();
+      }
+    });
+  }
+  private targets(scope: DesktopGrant): Target[] {
+    // The hub can temporarily drop a device while restarting its local adapter.
+    // Keep the original grant and the remote identity stable while it is offline.
+    return grantedDevices(scope).map((id) => {
+      const [provider, device] = JSON.parse(id);
+      if (!isLocal(provider) || device !== 'localhost') throw Error('配对信息无效');
+      const d = this.hub.findDevice(id);
+      return { provider, primary: primary(scope) === id, write: canExecute(scope, id), online: d?.access === 'ready' && d.status === 'online' };
+    });
+  }
+  grants(device: string) {
+    const grant = this.relay.desktopGrant(device);
+    if (grant) return { agents: this.targets(grant), grant, write: grant.write };
+  }
+  syncTitles() {
+    for(const [peer,readers] of this.readers){
+      for(const [reader,watch] of readers){
+        const row=this.hub.findSession(watch.key);
+        if(!row || row.deviceId!==watch.device || row.title===watch.title)continue;
+        watch.title=row.title;
+        this.relay.event('desktop',{reader,frame:{type:'session.title',session_id:row.remoteId,title:row.title}},peer);
+      }
+    }
   }
   leave(peer: string) {
     const readers = this.readers.get(peer);
     this.readers.delete(peer);
-    for (const stop of readers?.values() || []) stop();
+    for (const reader of readers?.values() || []) reader.stop();
   }
   async request(peer: string, op: string, p: any) {
     const scope = this.relay.scope(peer);
     if (!scope) throw Error('未获得电脑配对权限');
     if (op === 'unwatch') {
       const readers = this.readers.get(peer);
-      readers?.get(p.reader)?.();
+      readers?.get(p.reader)?.stop();
       readers?.delete(p.reader);
       return;
     }
-    const d = this.local(scope.deviceId);
-    const api = this.clients[d.provider];
-    if (op === 'info') return { name: hostname(), provider: d.provider, write: scope.write };
-    if (op === 'sessions')
+    const ids = grantedDevices(scope);
+    const agents = this.targets(scope);
+    if (op === 'info')
       return {
-        items: this.hub
-          .snapshot()
-          .sessions.filter((row) => row.deviceId === d.id)
-          .map(session),
-        has_more: false,
+        name: hostname(),
+        agents,
+        write: scope.write,
+        ...(agents.length === 1 && { provider: agents[0].provider }),
       };
+    const target = p.provider ?? (agents.length === 1 ? agents[0].provider : undefined);
+    const index = agents.findIndex((a) => a.provider === target);
+    if (index < 0) throw Error('此配对未共享所选 Agent');
+    const d = this.local(ids[index]);
+    const write = agents[index].write === true;
+    const api = this.clients[d.provider];
+    if (op === 'archives') {
+      if (!api.archivePage) throw Error('该 Agent 未提供归档列表');
+      return api.archivePage(d.remoteId, p.cursor);
+    }
+    if (op === 'restoreArchive' && write) {
+      if (!api.unarchive || typeof p.id !== 'string' || !p.id.trim()) throw Error('该 Agent 无法恢复此归档');
+      const result = await api.unarchive(d.remoteId, p.id);
+      if (result && result.id !== p.id) throw Error('恢复的会话与原会话不匹配');
+      if (result) this.hub.upsert(d, result);
+      else await this.hub.loadDevice(d.id);
+      return result ?? null;
+    }
+    if (op === 'sessions') {
+      // Keep provider cursors private to the host. Each response is the
+      // merged view, so another viewer advancing a page cannot skip rows.
+      if (p.cursor === 'more') await this.hub.loadMore([d.id]);
+      const more = this.hub.listingIncomplete(d.id);
+      return {
+        items: this.hub.snapshot().sessions.filter((row) => row.deviceId === d.id).map(session),
+        has_more: more,
+        ...(more && { next_page_token: 'more' }),
+      };
+    }
     if (op === 'options') {
       const options = await this.command('deviceOptions', { id: d.id, refresh: p.refresh });
-      return { ...options, dispatch: false, ...(!scope.write && { actions: [], note: '此配对仅可浏览会话' }) };
+      return {
+        ...options,
+        goal: write && (options.goal ?? agentProfile(d).goal),
+        dispatch: false,
+        ...(!write && { actions: [], note: '此配对仅可浏览会话' }),
+      };
     }
-    if (scope.write) {
+    if (write) {
+      if (op === 'workspaces' && api.namedWorkspaces) return api.namedWorkspaces('localhost');
       if (op === 'folders') {
         const path = projectPath(p.path ?? homedir());
         return projectFolders(
@@ -107,15 +215,24 @@ export class DesktopHost {
       if (op === 'create')
         return session(
           await this.command('create', {
+            forwarded:true,
             deviceId: d.id,
             cwd: projectPath(p.cwd),
             permission: p.permission,
+            workspaceName: p.workspaceName,
+            workspaceId: p.workspaceId,
             additionalDirs: p.additionalDirs,
             model: p.model,
           }),
         );
       if ((op === 'sharingOptions' || op === 'newWorktree') && this.sharing) {
+        const resume = p.resume && this.hub.session(JSON.stringify([d.provider, d.remoteId, p.resume.id]));
+        if (p.resume && (!resume || resume.deviceId !== d.id || resume.cwd !== p.resume.cwd))
+          throw Error('共享会话或工作区已变化');
         const result = await this.sharing(op, {
+          ...(resume && {
+            resume: { key: resume.id, cwd: resume.cwd, additionalDirs: p.resume.additionalDirs },
+          }),
           deviceId: d.id,
           cwd: projectPath(p.cwd),
           model: p.model,
@@ -125,61 +242,116 @@ export class DesktopHost {
         return result.row ? { ...result, row: session(result.row) } : result;
       }
     }
+    if (!write && !['watch', 'older', 'caps', 'controls'].includes(op))
+      throw Error('此配对仅可浏览会话');
     const row = this.hub.session(JSON.stringify([d.provider, d.remoteId, p.id]));
+    if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
+    if (op === 'terminals' && d.provider === 'codex-local') {
+      if (p.cursor != null && (typeof p.cursor !== 'string' || p.cursor.length > 4096)) throw Error('终端分页无效');
+      return (api as CodexClient).terminals(d.remoteId,id,p.cursor);
+    }
+    if (op === 'activity' && this.activity)
+      return this.activity({ ...activityRequest(p.request), key: row.id });
+    if (op === 'suggestions') {
+      const reader = this.readers.get(peer)?.get(p.reader);
+      if (!reader || reader.device !== d.id || reader.media.session !== id)
+        throw Error('输入建议与会话不匹配');
+      reader.suggestions?.enable(p.enabled === true);
+      return;
+    }
     if (op === 'watch') {
       const reader = p.reader;
-      const readers = this.readers.get(peer) ?? new Map<string, () => void>();
+      const readers = this.readers.get(peer) ?? new Map<string, Reader>();
+      const media = new DesktopMedia(id);
       if (typeof reader !== 'string' || reader.length > 64 || readers.size >= 64 || readers.has(reader))
         throw Error('会话订阅无效');
       this.readers.set(peer, readers);
       const push = (value: object) => this.relay.event('desktop', { reader, ...value }, peer);
-      const stop = api.watch(
+      const suggestions =
+        write && (api.setSuggestions || api.predictPrompt)
+          ? new DesktopSuggestions(api, id, agentProfile(d).settleMs ?? 0, (frame) =>
+              push({ frame }),
+            )
+          : undefined;
+      const unsubscribe = api.watch(
         'localhost',
         id,
         (f) => {
-          if (f.session_id === id) push({ frame: f });
+          if (f.session_id !== id) return;
+          if (f.type === 'capabilities') {
+            const capabilities = write
+              ? desktopCapabilities(api, row, f.capabilities)
+              : { ...noCapabilities(), readOnly: '此配对仅可浏览会话' };
+            return push({ frame: { type: 'capabilities', session_id: id, capabilities } });
+          }
+          if (!write && f.type === 'read_only') return;
+          if (write && agentProfile(d).protocol === 'kimi') media.frame(f);
+          suggestions?.frame(f);
+          if (f.type !== 'prompt_suggestion') push({ frame: f });
         },
-        (status) => push({ status }),
+        (status) => {
+          if (status !== '已连接') suggestions?.clear();
+          push({ status });
+        },
       );
-      if (this.readers.get(peer) !== readers) stop();
-      else readers.set(reader, stop);
+      const stop = () => {
+        suggestions?.enable(false);
+        unsubscribe();
+      };
+      if (this.readers.get(peer) !== readers) return stop();
+      readers.set(reader, { key:row.id,title:row.title,stop, media, device: d.id, suggestions });
+      suggestions?.enable(p.suggestions === true);
       return;
     }
-    if (op === 'older') return api.older('localhost', id, p.agent, p.ordinal);
+    if (op === 'older') {
+      const page = await api.older('localhost', id, p.agent, p.ordinal);
+      if (write && agentProfile(d).protocol === 'kimi')
+        for (const { media, device } of this.readers.get(peer)?.values() || [])
+          if (device === d.id && media.session === id) media.page(page.turns);
+      return page;
+    }
     if (op === 'caps' || op === 'controls') {
-      if (!scope.write) return { ...noCapabilities(), readOnly: '此配对仅可浏览会话' };
+      if (!write) return { ...noCapabilities(), readOnly: '此配对仅可浏览会话' };
       const caps = await ((op === 'controls' && api.controls) || api.capabilities)?.call(
         api,
         'localhost',
         id,
         row.cwd,
       );
-      return {
-        ...(caps || noCapabilities()),
-        workspaceFiles: false,
-        nativeActions: [],
-        nativeQueue: false,
-        review: false,
-        steer: false,
-        rollback: false,
-        compact: false,
-        goalControl: false,
-      };
+      return desktopCapabilities(api, row, caps || noCapabilities());
     }
-    if (!scope.write) throw Error('此配对仅可浏览会话');
+    if (!write) throw Error('此配对仅可浏览会话');
+    if (op === 'sessionImage' && agentProfile(d).protocol === 'codex')
+      return (api as CodexClient).readSessionImage('localhost', id, p.path);
+    if (op === 'attachment' && agentProfile(d).protocol === 'kimi') {
+      for (const { media, device } of this.readers.get(peer)?.values() || []) {
+        if (device !== d.id || media.session !== id) continue;
+        const image = media.image(p.turn, p.item, p.fileId);
+        if (image !== undefined)
+          return (api as KimiClient).readAttachment('localhost', p.fileId, image ? id : undefined);
+      }
+      throw Error('当前对话没有此附件');
+    }
+    const action = desktopAction(op);
+    if (action) return action({ api, row, command: this.command }, p);
     if (op === 'git' && api.workspaceDiff) return api.workspaceDiff('localhost', row.cwd, id, !!p.forge);
     if (op === 'read') return this.command('artifact', { key: row.id, path: p.path });
     if (op === 'send') {
       const { model, effort, permission, attachments, skill, plan, mode, goal, swarm, tower, mediaId } =
         p.options || {};
-      await this.command('send', {
+      const sent = await this.command('send', {
         key: row.id,
         text: p.text,
         messageId: p.messageId,
         delegated: true,
+        trackOrigin: true,
         options: { model, effort, permission, attachments, skill, plan, mode, goal, swarm, tower, mediaId },
       });
+      if (sent?.origin)
+        return agentProfile(row).protocol === 'kimi'
+          ? { prompt_id: sent.origin }
+          : { turn: { id: sent.origin } };
       return;
     }
     if (op === 'answer') return api.answer('localhost', id, p.interaction, p.body);
@@ -202,25 +374,26 @@ export class DesktopAgent implements ChatAgent {
       load: () => Promise<MobileCredentials[] | null>;
       save: (pairs: MobileCredentials[]) => Promise<void>;
       pair: (ticket: string, name: string) => Promise<any>;
-      changed: () => void;
+      changed: (removed?: string[]) => void;
       self: () => string | undefined;
     },
   ) {}
   async restore() {
     if (!this.initialized) {
       const pairs = await this.io.load();
-      for (const pair of pairs || []) if (pair.server === relayServer()) this.connect(pair);
+      for (const pair of pairs || []) if (pair.server === relayServer() && !this.links.has(pair.deviceId)) this.connect(pair);
       this.initialized = true;
     }
     return this.links.size > 0;
   }
   list() {
-    return [...this.links].map(([id, { label, online, error, provider, write }]) => ({
+    return [...this.links].map(([id, { label, online, error, agents, write }]) => ({
       id,
       label,
       online,
       error,
-      provider,
+      agents,
+      provider: agents?.length === 1 ? agents[0].provider : undefined,
       write,
     }));
   }
@@ -249,7 +422,7 @@ export class DesktopAgent implements ChatAgent {
     const link = this.links.get(id);
     this.links.delete(id);
     link?.transport.stop();
-    for (const [key, w] of this.readers) if (w.device === id) this.readers.delete(key);
+    for (const [key, w] of this.readers) if (forwardingPeer(w.device) === id) this.readers.delete(key);
   }
   suspend() {
     for (const link of this.links.values()) link.transport.stop();
@@ -265,9 +438,9 @@ export class DesktopAgent implements ChatAgent {
       generation++;
       clearTimeout(retry);
       const l = this.links.get(deviceId);
-      if (!l?.online) return;
+      if (!l?.online || l.transport !== transport) return;
       l.online = false;
-      for (const w of this.readers.values()) if (w.device === deviceId) w.status('正在重连');
+      for (const w of this.readers.values()) if (forwardingPeer(w.device) === deviceId) w.status('正在重连');
       this.io.changed();
     };
     const transport = new RelayTransport({
@@ -281,43 +454,91 @@ export class DesktopAgent implements ChatAgent {
       unauthorized: () => {
         offline();
         const l = this.links.get(deviceId);
-        if (l) l.error = '配对已撤销';
+        if (l?.transport === transport) l.error = '配对已撤销';
       },
       message: (m) => {
         const link = this.links.get(deviceId);
         if (!link || link.transport !== transport) return;
-        if (m.type === 'host') {
-          if (!m.online) return offline();
+        if (m.type === 'host' || (m.type === 'event' && m.event === 'desktop.grant')) {
+          if (m.type === 'host' && !m.online) return offline();
           clearTimeout(retry);
           const current = ++generation;
           const valid = () => current === generation && this.links.get(deviceId) === link;
+          let pending = false;
           const discover = () => {
-            if (valid())
-              void transport
-                .request('info')
-                .then((data) => {
-                  if (!valid()) return;
-                  if (!data?.provider) throw Error('请使用电脑专用配对码');
-                  link.provider = data.provider;
-                  link.label = data.name;
-                  link.write = data.write === true;
-                  link.online = true;
-                  link.error = undefined;
-                  this.io.changed();
-                  for (const [reader, w] of this.readers) if (w.device === deviceId) this.subscribe(reader, w);
-                })
-                .catch((e) => {
-                  if (!valid()) return;
-                  link.error = e.message;
-                  retry = setTimeout(discover, 10000);
-                  retry.unref();
-                });
+            if (!valid() || pending) return;
+            pending = true;
+            clearTimeout(retry);
+            void transport
+              .request('info')
+              .then((data) => {
+                if (!valid()) return;
+                const agents: Target[] = data?.agents ?? [{ provider: data?.provider, online: true }];
+                if (
+                  !Array.isArray(agents) ||
+                  !agents.length ||
+                  agents.some((a) => !isLocal(a?.provider) || typeof a.online !== 'boolean' ||
+                    (a.write !== undefined && typeof a.write !== 'boolean') ||
+                    (a.primary !== undefined && typeof a.primary !== 'boolean')) ||
+                  agents.filter(a => a.primary).length > 1 ||
+                  new Set(agents.map((a) => a.provider)).size !== agents.length
+                )
+                  throw Error('请使用电脑专用配对码');
+                link.refreshedAt = Date.now();
+                const prior = link.agents ?? [];
+                const previous = link.online ? prior : undefined;
+                const previousWrite = link.write;
+                const changed =
+                  !previous ||
+                  link.error ||
+                  link.label !== data.name ||
+                  link.write !== (data.write === true) ||
+                  JSON.stringify(agents) !== JSON.stringify(previous);
+                link.agents = agents;
+                link.label = data.name;
+                link.write = data.write === true;
+                link.online = true;
+                link.error = undefined;
+                if (!changed) return;
+                const retained = new Set(agents.map(a=>remoteKey(deviceId,a,agents.length>1)));
+                const removed = prior.map(a=>remoteKey(deviceId,a,prior.length>1)).filter(id=>!retained.has(id));
+                this.io.changed(removed);
+                for (const [reader, w] of this.readers) {
+                  if (removed.includes(w.device)) {
+                    this.readers.delete(reader);
+                    w.status('此 Agent 已停止共享');
+                    continue;
+                  }
+                  const agent = agents.find(
+                    (a) => remoteKey(deviceId, a, agents.length > 1) === w.device,
+                  );
+                  if (!agent) continue;
+                  const old = previous?.find(a=>a.provider===agent.provider);
+                  const wasOnline = old?.online;
+                  const changedAccess = (old?.write ?? previousWrite) !== (agent.write ?? link.write);
+                  if (agent.online && (!wasOnline || changedAccess)) this.subscribe(reader, w);
+                  if (!agent.online && wasOnline) {
+                    void this.call(w.device, 'unwatch', { reader }).catch(() => {});
+                    w.status('正在重连');
+                  }
+                }
+              })
+              .catch((e) => {
+                if (!valid()) return;
+                link.error = e.message;
+                retry = setTimeout(discover, 10000);
+                retry.unref();
+              })
+              .finally(() => {
+                pending = false;
+              });
           };
+          link.refresh = discover;
           discover();
         }
         if (m.type === 'event' && m.event === 'desktop') {
           const w = this.readers.get(m.data.reader);
-          if (w?.device !== deviceId) return;
+          if (!w || forwardingPeer(w.device) !== deviceId) return;
           if (m.data.frame?.session_id === w.id) w.frame(m.data.frame);
           if (typeof m.data.status === 'string') w.status(m.data.status);
         }
@@ -327,25 +548,41 @@ export class DesktopAgent implements ChatAgent {
     transport.start();
   }
   async devices() {
-    return {
-      devices: this.list()
-        .filter((l) => l.provider)
-        .map((l) => ({
-          device_id: l.id,
-          browseOnly: !l.write,
-          alias: l.label,
-          host_name: l.provider,
-          status: l.online ? 'online' : 'offline',
-        })),
-    };
+    const devices = [];
+    for (const [id, link] of this.links) {
+      if (link.online && Date.now() - (link.refreshedAt ?? 0) > 5000) link.refresh?.();
+      const targets = link.agents || [];
+      for (const a of targets)
+        devices.push({
+          device_id: remoteKey(id, a, targets.length > 1),
+          browseOnly: !(a.write ?? link.write),
+          alias: link.label,
+          host_name: a.provider,
+          status: link.online && a.online ? 'online' : 'offline',
+        });
+    }
+    return { devices };
   }
   async call(device: string, method: string, params: object = {}) {
-    const link = this.links.get(device);
+    const id = forwardingPeer(device);
+    const link = this.links.get(id);
     if (!link?.online) throw Error('远程电脑未连接');
-    return link.transport.request(method, params);
+    const agents = link.agents || [];
+    const agent = agents.find((a) => remoteKey(id, a, agents.length > 1) === device);
+    if (!agent?.online && method !== 'unwatch') throw Error('该电脑上的 Agent 未连接');
+    return link.transport.request(method, { ...params, provider: agent?.provider });
   }
-  sessions(device: string) {
-    return this.call(device, 'sessions');
+  terminals(device: string, id: string, cursor?: string) {
+    return this.call(device, 'terminals', { id, cursor });
+  }
+  archivePage(device: string, cursor?: string) {
+    return this.call(device, 'archives', { cursor });
+  }
+  unarchive(device: string, id: string) {
+    return this.call(device, 'restoreArchive', { id });
+  }
+  sessions(device: string, cursor?: string) {
+    return this.call(device, 'sessions', { cursor });
   }
   deviceOptions(device: string, refresh = false) {
     return this.call(device, 'options', { refresh });
@@ -361,8 +598,43 @@ export class DesktopAgent implements ChatAgent {
       cwd,
       model: options.model,
       permission: options.permission,
+      workspaceName: options.workspaceName,
+      workspaceId: options.workspaceId,
       additionalDirs: options.workspaceRoots?.slice(1),
     });
+  }
+  namedWorkspaces(device: string) {
+    return this.call(device, 'workspaces');
+  }
+  directory(device: string, _cwd: string, path: string, id?: string) {
+    return this.call(device, 'directory', { id, path });
+  }
+  native(device: string, id: string, _cwd: string, request: NativeRequest) {
+    return this.call(device, 'native', { id, request });
+  }
+  lastCompletedTurn(device: string, id: string) {
+    return this.call(device, 'lastCompletedTurn', { id });
+  }
+  goal(device: string, id: string, objective?: string) {
+    return this.call(device, 'goal', { id, objective });
+  }
+  review(device: string, id: string, target: ReviewTarget, detached?: boolean) {
+    return this.call(device, 'review', { id, target, detached });
+  }
+  compact(device: string, id: string, instruction?: string) {
+    return this.call(device, 'compact', { id, instruction });
+  }
+  steer(device: string, id: string, text: string, messageId: string, options?: SendOptions) {
+    return this.call(device, 'steer', {
+      id,
+      text,
+      messageId,
+      attachments: options?.attachments,
+      replyTurnId: options?.replyTurnId,
+    });
+  }
+  async revert(device: string, id: string, turn: string, tail: string) {
+    await this.call(device, 'rollback', { id, turn, tail });
   }
   capabilities(device: string, id: string) {
     return this.call(device, 'caps', { id });
@@ -382,6 +654,9 @@ export class DesktopAgent implements ChatAgent {
   send(device: string, id: string, text: string, messageId: string, options?: SendOptions) {
     return this.call(device, 'send', { id, text, messageId, options });
   }
+  readSessionImage(device: string, id: string, path: string) {
+    return this.call(device, 'sessionImage', { id, path });
+  }
   readFile(device: string, id: string, path: string) {
     return this.call(device, 'read', { id, path });
   }
@@ -391,8 +666,21 @@ export class DesktopAgent implements ChatAgent {
   sessionAction(device: string, id: string, action: SessionAction, value?: string) {
     return this.call(device, 'action', { id, action, value });
   }
+  setSuggestions(device: string, id: string, enabled: boolean) {
+    const link = this.links.get(forwardingPeer(device));
+    if (!link) return;
+    const agent = link.agents?.find(
+      (a) => remoteKey(forwardingPeer(device), a, link.agents!.length > 1) === device,
+    );
+    if (!agent || !(agent.write ?? link.write) || !agentProfile(agent).prediction) return;
+    for (const [reader, w] of this.readers) {
+      if (w.device !== device || w.id !== id || !!w.suggestions === enabled) continue;
+      w.suggestions = enabled;
+      void this.call(device, 'suggestions', { id, reader, enabled }).catch(() => {});
+    }
+  }
   private subscribe(reader: string, w: Watch) {
-    void this.call(w.device, 'watch', { id: w.id, reader }).catch((e) => {
+    void this.call(w.device, 'watch', { id: w.id, reader, suggestions: w.suggestions }).catch((e) => {
       if (this.readers.has(reader)) w.frame({ type: 'turns.failed', session_id: w.id, msg: e.message });
     });
   }

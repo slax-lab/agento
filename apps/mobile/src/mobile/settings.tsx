@@ -1,3 +1,4 @@
+import { sourceAgent } from '@agento/core/agent-profiles';
 import { ReminderOptions } from "./notifications";
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Platform } from 'react-native';
@@ -42,8 +43,8 @@ export default function Settings() {
         {!online && <Action title="重新连接" icon="arrow.clockwise" onPress={reconnect} />}
       </Group>
       <Group title="Agent 与设备" footer={devices.some(d => d.access !== 'ready') ? '等待配对的设备需要先在 Mac 客户端完成配对。' : undefined}>
-        {devices.length ? devices.map(d => <Row key={d.id} title={`${agentName(d.provider)} · ${deviceName(d.name)}`} detail={d.error || descriptions[d.id] || undefined} value={d.access === 'pairing-required' ? '待配对' : d.access !== 'ready' || d.reconnecting || d.status === 'unknown' ? '待核验' : d.status === 'online' ? '在线' : '离线'}
-          onPress={d.access === 'ready' ? () => Alert.alert(`${agentName(d.provider)} · ${deviceName(d.name)}`, d.error || (d.syncedAt ? `上次同步 ${relativeTime(d.syncedAt)}` : undefined), [
+        {devices.length ? devices.map(d => <Row key={d.id} title={`${agentName(sourceAgent(d))} · ${deviceName(d.name)}`} detail={d.error || descriptions[d.id] || undefined} value={d.access === 'pairing-required' ? '待配对' : d.access !== 'ready' || d.reconnecting || d.status === 'unknown' ? '待核验' : d.status === 'online' ? '在线' : '离线'}
+          onPress={d.access === 'ready' ? () => Alert.alert(`${agentName(sourceAgent(d))} · ${deviceName(d.name)}`, d.error || (d.syncedAt ? `上次同步 ${relativeTime(d.syncedAt)}` : undefined), [
             ...(d.error ? [{ text: '重新连接', onPress: () => void request('retryDevice', { id: d.id }).catch(e => Alert.alert('无法连接', errorMessage(e))) }] : []),
             ...(features.includes('describeDevice') && Platform.OS === 'ios' ? [{ text: '编辑描述', onPress: () => describe(d.id, deviceName(d.name), descriptions[d.id] || '') }] : []),
             { text: '关闭', style: 'cancel' as const },
@@ -54,6 +55,10 @@ export default function Settings() {
       {quotaSupported && online && <Group title="余额" footer="同一账号在多台设备上的额度只显示一份。">
         {rows.length ? rows.map(r => <Quota key={r.id} row={r} />) : <Row title={loading ? '正在读取…' : '没有额度信息'} />}
         <Action title={loading ? '正在刷新…' : '刷新额度'} icon="arrow.clockwise" disabled={loading} onPress={() => void loadQuotas(true)} />
+      </Group>}
+      {features.includes('kanban')&&<Group title="工作台">
+        <Row title="自动任务与审批" chevron onPress={()=>router.push('/operations')}/>
+        {features.includes('forwarding')&&<Row title="电脑转发" chevron onPress={()=>router.push({pathname:'/operations',params:{view:'forwarding'}})}/>}
       </Group>}
       {!!tasks.length && <Group title="调度">
         <Row title="调度任务" value={String(tasks.length)} chevron onPress={() => router.push('/tasks')} />

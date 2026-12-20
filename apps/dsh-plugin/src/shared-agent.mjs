@@ -1,9 +1,10 @@
+import { sharedPrompt, delegatedTurn, finalReply as reply } from './delegated-turn.mjs';
+import { agentProfile } from '@agento/core/agent-profiles';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { draftTargets } from './draft-routing.mjs';
 import { sessionId } from './history.mjs';
 
-const isCodex = (p) => p === 'codex' || p === 'codex-local';
 const same = (row, device, cwd) =>
   row?.deviceId === device.id && row.provider === device.provider && row.cwd === cwd;
 function validateDirs(cwd, dirs) {
@@ -43,7 +44,7 @@ export function sharedAgent(source) {
     if (refresh) await source.call('resumeConnections');
     // Startup returns the cached index before pairing checks have finished.
     // Expose names for discovery, never project paths from unverified hosts.
-    const rows = draftTargets(source).devices.filter((d) => isCodex(d.sourceProvider || d.provider) || (d.sourceProvider || d.provider)?.startsWith('kimi'));
+    const rows = draftTargets(source).devices.filter((d) => agentProfile(d).share);
     for (const d of source.index.devices) {
       if (d.provider !== 'codex' || d.access === 'ready') continue;
       rows.push({
@@ -58,7 +59,7 @@ export function sharedAgent(source) {
     }
     return rows;
   }
-  async function options({ deviceId, cwd }, includeSkills = true, resume = undefined) {
+  async function options({ deviceId, cwd, additionalDirs = undefined }, includeSkills = true, resume = undefined) {
     const device = (await devices()).find((d) => d.id === deviceId && d.online && !d.reconnecting);
     if (
       !device ||
@@ -69,7 +70,7 @@ export function sharedAgent(source) {
         .some((p) => !p || p === '.' || p === '..')
     )
       throw Error('请选择已连接的设备和项目目录');
-    const caps = await source.call('sharingOptions', { deviceId, cwd, includeSkills, resume });
+    const caps = await source.call('sharingOptions', { deviceId, cwd, additionalDirs, includeSkills, resume });
     return { ...caps, device, sessionOnly: true };
   }
   async function validate(config, execute = false, resume = undefined) {
@@ -81,7 +82,7 @@ export function sharedAgent(source) {
         throw Error('设备不支持多项目独立检出');
       validateDirs(config.cwd, config.additionalDirs);
     }
-    const permission = isCodex(device.sourceProvider || device.provider) ? (execute ? 'workspace-write' : 'read-only') : 'manual';
+    const permission = agentProfile(device).share[execute ? 'execute' : 'chat'];
     if ((execute || !config.sessionOnly) && !caps.worktree)
       throw Error('该设备仅支持独立会话，请关闭独立目录和执行权限');
     if (!caps.permissions.some((p) => p.id === permission) || !caps.models.some((m) => m.id === config.model))
@@ -156,7 +157,7 @@ export function sharedAgent(source) {
         .some((p) => !p || p === '.' || p === '..')
     )
       throw Error('未确认独立 worktree，请开启新对话');
-    if (!resume && !row && (sessionOnly || isCodex(device.sourceProvider || device.provider)))
+    if (!resume && !row && (sessionOnly || agentProfile(device).protocol !== 'kimi'))
       row = await source.call('create', { deviceId, cwd, model, permission, ...extras });
     check();
     if (!same(row, device, cwd) || !row.id || row.isRunning || row.needsAttention)
@@ -188,10 +189,11 @@ export function sharedAgent(source) {
         conversation().turns.at(-1)?.status === 'running'
       )
         throw Error('共享会话尚未就绪');
+      const body = (i) => sharedPrompt(device, skill?.name, i.text || '');
       if (
         conversation().turns.some((t) =>
           t.items.some(
-            (i) => i.type === 'user_message' && (!resume || !/^\[Agento [a-f0-9-]{36}\]/.test(i.text || '')),
+            (i) => i.type === 'user_message' && (!resume || !/^\[Agento [a-f0-9-]{36}\]/.test(body(i))),
           ),
         )
       )
@@ -214,33 +216,29 @@ export function sharedAgent(source) {
         options: {
           model,
           permission,
+          ...(permission === 'plan' && { plan: true }),
           ...(additionalDirs.length && { workspaceRoots: [cwd, ...additionalDirs] }),
           ...(skill && { skillName: skill.name, skill }),
         },
       });
       if (result?.key) throw Error('会话已变更');
-      const reply = (i) =>
-        i?.type === 'assistant_message' &&
-        !i.questions?.length &&
-        i.delivery !== 'async' &&
-        (!i.phase || i.phase === 'final_answer') &&
-        i.text?.trim();
       let waiting = false;
       let snapshot = '';
       while (!thread.closed) {
         check();
         const state = conversation();
+        if (state.error) throw Error('共享任务执行或同步失败，请核对会话记录');
         const pending = !!state.interactions?.length;
         if (pending !== waiting) {
           waiting = pending;
           progress?.(pending ? '待负责人处理' : '执行中');
         }
-        const turn = state.turns.find(
+        const turn = delegatedTurn(device, state.turns,
           (t) =>
             t.items.some(
-              (i) => i.type === 'user_message' && (i.text?.startsWith(marker) || i.prompt_ids?.includes(key)),
+              (i) => i.type === 'user_message' && (body(i).startsWith(marker) || i.prompt_ids?.includes(key)),
             ) ||
-            (isCodex(device.sourceProvider || device.provider) && result?.origin && t.turn_id === result.origin),
+            (agentProfile(device).protocol === 'codex' && result?.origin && t.turn_id === result.origin),
         );
         if (partial && !pending && turn?.status === 'running' && !turn.error) {
           const item = turn.items.at(-1);

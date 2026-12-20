@@ -2,8 +2,10 @@ import { send } from '../src/feishu.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Board } from '../src/store.mjs';
-import { configure } from '../src/automation.mjs';
+import { configure, previewRules } from '../src/automation.mjs';
 import { runAutomation, track } from '../src/runner.mjs';
+
+import { phoneBoard } from '../src/phone.mjs';
 
 const target = { workspaceId: 'w', label: 'DSH' };
 const signal = new AbortController().signal;
@@ -168,4 +170,113 @@ test('single task can cancel, then dispatch to the selected remote without a ren
   assert.equal(sent[0].model, 'm');
   assert.equal(b.card(card.id).run.sessionId, sid);
   assert.ok(b.generatedSessions().includes(sid));
+});
+test('bounded concurrency and preflight retry, no replay after acceptance', async (t) => {
+  const { b, ctx, setup, prompts, tick } = fixture(t);
+  assert.throws(() => setup({ action: 'setConcurrency', value: 7 }));
+  setup({ action: 'setConcurrency', value: 2 });
+  setup({ action: 'addRule', kind: 'local', keyword: 'test', retries: 1, minutes: 1 });
+  const first = b.add('test');
+  b.add('test2');
+  b.add('test3');
+  const get = ctx.workspaceRegistry.get;
+  ctx.workspaceRegistry.get = () => undefined;
+  await tick();
+  assert.equal(prompts.length, 0);
+  assert.equal(b.card(first.id).automation.attempt, 1);
+  ctx.workspaceRegistry.get = get;
+  const c = b.card(first.id);
+  c.automation.next = 0;
+  b.save(c, 'retry');
+  await tick();
+  assert.equal(prompts.length, 2);
+  await tick();
+  assert.equal(prompts.length, 2);
+  let stopped = 0;
+  ctx.sessionController.cancel = () => {
+    stopped++;
+    return { accepted: true };
+  };
+  const late = b.card(first.id);
+  late.run.at = Date.now() - 65000;
+  ctx.sessionController.page = () => ({
+    records: [
+      { event: { type: 'user/message', data: prompts.find((p) => p.sessionId === late.run.sessionId) } },
+    ],
+  });
+  await track(ctx, b, late, signal);
+  assert.equal(stopped, 1);
+  assert.equal(b.card(first.id).run.live, false);
+});
+test('phone requires fresh revision and pins the chosen rule, semantic routing stays inside matching rules', async (t) => {
+  const { ctx, b, setup, tick } = fixture(t);
+  ctx.agentDefaultModel = { currentSelection: () => ({}) };
+  ctx.llm = {
+    prepareCall: () => ({
+      config: {},
+      async *stream() {
+        yield { type: 'text-delta', index: 0, text: '{"index":1}' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    }),
+  };
+  const old = b.add('bug');
+  for (const label of ['first', 'second'])
+    setup({ action: 'addRule', kind: 'local', keyword: 'bug', semantic: true, label });
+  const list = phoneBoard(ctx, b, { action: 'list' }),
+    choice = { action: 'queue', id: old.id, rule: list.rules[0].id, rev: old.rev };
+  assert.throws(() => phoneBoard(ctx, b, choice));
+  phoneBoard(ctx, b, { ...choice, revision: list.revision });
+  await tick();
+  assert.equal(b.card(old.id).run.label, 'first');
+  await track(ctx, b, b.card(old.id), signal);
+  const fresh = b.add('bug');
+  await tick();
+  assert.equal(b.card(fresh.id).run.label, 'second');
+});
+
+test('preview is read only, reorder controls future tasks and stale phone approvals cannot complete twice',async t=>{
+  const {ctx,b,setup,tick,prompts}=fixture(t);
+  const old=b.add('priority');
+  for(const label of ['first','second'])setup({action:'addRule',kind:'local',keyword:'priority',label});
+  const list=phoneBoard(ctx,b,{action:'list'});
+  const [one,two]=list.rules;
+  assert.deepEqual(previewRules(b,old).matched,[one.id,two.id]);
+  assert.deepEqual(previewRules(b,old).candidates,[one.id]);
+  assert.equal(b.revision,list.revision);
+  assert.equal(prompts.length,0);
+  const move={action:'moveRule',id:two.id,direction:-1,revision:list.revision};
+  phoneBoard(ctx,b,move);
+  assert.throws(()=>phoneBoard(ctx,b,move));
+  assert.deepEqual(previewRules(b,old).candidates,[two.id]);
+  assert.throws(()=>phoneBoard(ctx,b,{action:'setConcurrency',revision:b.revision,value:7}));
+  const card=b.add('priority');
+  assert.equal(card.automation.ruleId,two.id);
+  const review={id:card.id,action:'review',decision:'accept'};
+  await tick();
+  assert.throws(()=>phoneBoard(ctx,b,{...review,rev:b.card(card.id).rev}));
+  await track(ctx,b,b.card(card.id),signal);
+  const rev=b.card(card.id).rev;
+  assert.throws(()=>phoneBoard(ctx,b,{...review,rev:rev-1}));
+  const result=phoneBoard(ctx,b,{...review,rev});
+  assert.ok(!result.cards.some((c:any)=>c.id===card.id));
+  assert.equal(b.card(card.id).stage,'done');
+  assert.throws(()=>phoneBoard(ctx,b,{...review,rev}));
+  assert.equal(prompts.length,1);
+});
+
+test('blocked jobs yield to runnable jobs and dependency cycles are rejected',async t=>{
+  const {b,ctx,setup,tick}=fixture(t);
+  const before=b.add('before');
+  setup({action:'addRule',kind:'local',keyword:'task'});
+  const child=b.add('task one');
+  const free=b.add('task two');
+  b.edit({...child, dependency:before.id});
+  assert.throws(()=>b.edit({...b.card(before.id),dependency:child.id}));
+  await tick();
+  assert.ok(b.card(free.id).run.live);
+  await track(ctx,b,b.card(free.id),signal);
+  b.tx(()=>b.move(b.card(before.id),'done'));
+  await tick();
+  assert.ok(b.card(child.id).run.live);
 });

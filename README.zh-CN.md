@@ -42,7 +42,7 @@ dsh-agent-connect
 
 在支持撤回的 Codex 或远程 Kimi Code 会话中，将鼠标移到自己的消息上，点击「从这里撤回」，也可通过 `/ac-rollback` 选择提问。确认后会在原会话中删除这轮及之后的全部对话，无法撤销。工作区文件保持不变。
 
-想在手机上继续时，打开「设置 → Agento 连接 → 手机 App」，用 Agento 扫描一次性二维码。保持 Mac 在线即可，无需在手机上重新登录各个 Agent，也无需自己部署中转服务。
+想在手机上继续时，打开「设置 → Agento 连接 → 设备配对」，用 Agento 扫描一次性二维码。保持 Mac 在线即可，无需在手机上重新登录各个 Agent，也无需自己部署中转服务。
 
 [插件使用指南](apps/dsh-plugin/README.zh-CN.md) · [手机配对](apps/mobile/README.zh-CN.md) · [开发文档](docs/README.zh-CN.md) · [许可证](LICENSE)
 
@@ -54,21 +54,14 @@ dsh-agent-connect
 
 在 DSH 原生工作区菜单中选择「附加目录」即可添加项目。带 +N 的工作区已包含 N 个附加目录。
 
-新建会话自动同步原生标题，保留已有名称。远程 Kimi Code 调用主机的标题服务，需要托管账号登录。Codex 若没有返回名称，Agento 会在原会话中请求一次简短推理并写回名称。已有历史不会批量生成标题。
+新会话自动同步原生标题。Kimi Code 使用主机的标题服务。Codex 未返回名称时显示首条消息预览，只有手动改名才写回。
 
-实时回复结束后，建议以灰字显示在空输入框内。按 Tab 填入并编辑，按 Esc 忽略。主机可以不返回建议。「Agento 增强」可分别关闭 Codex 和远程 Kimi Code 的预测请求。Codex 的预测接口未实现时，会在原会话额外推理一次，可能消耗额度。关闭预测不影响标题。在「Agento 连接」中还可修改支持此功能的 Kimi 主机预测开关，影响该配置下的所有会话。
+Codex、Kimi Code 和 Claude Code 返回输入建议时，空输入框会显示灰字。按 Tab 填入，按 Esc 忽略。在「Agento 增强」里可以分别关闭。主机没有提供建议时，插件不会另发推理请求。
 
 [各客户端功能对照](docs/client-capabilities.md)
 
-## 本机 ACP
+## 本机 Agent 和电脑转发
 
-先在终端里配置好要使用的 CLI，再打开 **设置 → Agento 连接 → 本机 Agent**，启用对应工具。若没有自动识别，展开「显示未检测到的 Agent」并指定可执行文件路径。
+在「设置 → Agento 连接 → 本机 Agent」启用已配置的工具。Codex 使用 app-server，Kimi Code 和 OpenCode 启动本机 Web 服务，Claude Code 和 Qwen Code 使用流式 JSON，Hermes 使用 TUI 网关。
 
-| Agent | 启动命令 |
-| --- | --- |
-| Kimi Code | `kimi acp` |
-| OpenCode | `opencode acp` |
-| Qwen Code | `qwen --acp` |
-| Hermes | `hermes-acp` |
-
-Kimi Code 和 OpenCode 可在新建对话前读取模型。若 CLI 只在创建会话后返回模型，首次发送使用 CLI 默认配置。权限、命令、分叉和删除以当前 CLI 支持的功能为准。插件的单次自动批准默认关闭。
+两台电脑都更新插件后，在提供 Agent 的电脑打开「设备配对 → 共享给另一台电脑」，勾选一个或多个本机 Agent，按需逐个开启执行权限。把一次性配对码粘贴到另一台电脑的「接入其他电脑」。在原电脑的已配对设备旁点「管理」，可以增减 Agent 或修改权限。移除配对会断开共享，原始会话保留。

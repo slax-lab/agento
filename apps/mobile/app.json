@@ -2,7 +2,7 @@
   "expo": {
     "name": "Agento",
     "slug": "agent-connect-client",
-    "owner": "slax-reader",
+    "owner": "daguang830",
     "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -17,6 +17,7 @@
       }
     },
     "android": {
+      "package": "app.slax.connector",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

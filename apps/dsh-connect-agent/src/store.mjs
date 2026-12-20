@@ -295,6 +295,15 @@ export class Board {
           throw Error('收件箱已切换，请先取消原有的飞书新建规则');
         c.followFeishu = this.creationPlan(c, !!v.followFeishu.watch, v.followFeishu.account);
       } else delete c.followFeishu;
+      const dependency = v.dependency === undefined ? c.dependency : Number(v.dependency) || null;
+      if(dependency !== c.dependency && c.run?.live)throw Error('无法调整执行中任务的依赖');
+      if(dependency){
+        const seen = new Set([c.id]);
+        for(let id=dependency;id;id=this.card(id).dependency){
+          if(seen.has(id))throw Error('前置任务不能形成循环');
+          seen.add(id);
+        }
+      }
       const link = Number(v.link) || null;
       if (link) {
         const seen = new Set([c.id]);
@@ -308,6 +317,7 @@ export class Board {
         title,
         description,
         follow,
+        dependency,
         link,
         linkStage: link ? v.linkStage : null,
         priority: !!v.priority,
@@ -369,7 +379,7 @@ export class Board {
   snapshot() {
     return {
       revision: this.revision,
-      rules: rules(this),
+      rules: rules(this),concurrency:this.setting('automation').concurrency||1,
       cards: this.list(),
       shares: this.shares(),
       sharing: this.setting('sharing'),

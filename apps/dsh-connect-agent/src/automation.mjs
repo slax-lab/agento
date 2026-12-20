@@ -30,6 +30,15 @@ export function matches(b, c, r) {
   );
 }
 export const rules = (b) => b.setting('automation').rules || [];
+export function previewRules(b, c) {
+  const matched = rules(b).filter(r => matches(b,c,r));
+  const first = matched[0];
+  return {
+    revision: b.revision, id: c.id, linked: !!(c.target?.sessionId || c.automation?.pending),
+    matched: matched.map(r => r.id),
+    candidates: first?.semantic ? matched.filter(r => r.semantic).map(r => r.id) : first ? [first.id] : [],
+  };
+}
 export function enqueueNew(b, c) {
   const rule = rules(b).find((r) => matches(b, c, r));
   if (!rule) return;
@@ -41,6 +50,12 @@ function text(v, max = 512) {
   if (typeof v !== 'string' || v.length > max) throw Error('配置格式或长度无效');
   return v.trim();
 }
+function count(v, min, max, fallback) {
+  if (v == null) return fallback;
+  if (!Number.isInteger(v) || v < min || v > max) throw Error('数值超出可用范围');
+  return v;
+}
+export const limit = (b) => count(b.setting('automation').concurrency, 1, 6, 1);
 function target(ctx, v) {
   const deviceId = text(v.deviceId),
     workspaceId = text(v.workspaceId, 4096);
@@ -59,10 +74,29 @@ function target(ctx, v) {
     supplement: text(v.supplement, 6000),
     includeComments: v.includeComments === true,
     reply: v.reply === true,
+    semantic: v.semantic === true,
+    summarize: v.summarize === true,
+    replyStyle: text(v.replyStyle, 500),
+    worktree: v.worktree === true,
+    retries: count(v.retries, 0, 5, 0),
+    minutes: count(v.minutes, 0, 1440, 0),
   };
 }
 export function configure(ctx, b, v) {
   return b.tx(() => {
+    if (v.action === 'moveRule') {
+      if (v.revision !== b.revision) throw Error('规则已变更，请刷新');
+      const list = rules(b);
+      const i = list.findIndex(r => r.id === v.id);
+      if (i < 0 || ![-1,1].includes(v.direction) || !list[i+v.direction]) throw Error('无效的优先级');
+      list.splice(i+v.direction,0,...list.splice(i,1));
+      b.set('automation', {...b.setting('automation'), rules:list});
+      return;
+    }
+    if (v.action === 'setConcurrency') {
+      b.set('automation', { ...b.setting('automation'), concurrency: count(v.value, 1, 6, 1) });
+      return;
+    }
     if (v.action === 'queueOne' || v.action === 'cancelAuto') {
       const c = b.card(v.id, v.rev);
       if (v.action === 'cancelAuto') {
@@ -109,7 +143,7 @@ export function configure(ctx, b, v) {
         }
       }
     }
-    b.set('automation', { rules: list });
+    b.set('automation', { ...b.setting('automation'), rules: list });
   });
 }
 export function validate(b, c) {
@@ -120,8 +154,15 @@ export function validate(b, c) {
   if (!rule || !matches(b, c, rule)) throw Error('规则或数据源已变化');
   return rule;
 }
-export function claim(b, c) {
-  const cfg = validate(b, c);
+export function candidates(b, c) {
+  const first = validate(b, c);
+  return !c.automation.explicit && first.id && first.semantic
+    ? rules(b).filter((r) => r.semantic && matches(b, c, r))
+    : [first];
+}
+export function claim(b, c, chosen) {
+  const cfg = candidates(b, c).find((x) => x.id === chosen);
+  if (!cfg) throw Error('规则已变化，请重新检查');
   c.automation = { label: cfg.label, ruleId: cfg.id };
   if (cfg.reply && c.source?.kind === 'task' && commentAllowed(b.setting('inbox'), c)) c.stageComments = true;
   if (cfg.reply && c.source?.message) c.replySource = true;

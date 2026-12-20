@@ -1,7 +1,8 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import * as UI from '@deepseek-ai/dsh-client-ui-primitives';
-import { isACP } from '@agento/core/local-launch';
+import { usesNativeCLI } from '@agento/core/local-launch';
 import { goalModes } from './draft-client.mjs';
 import { rpc } from './requests.jsx';
 
@@ -108,16 +109,16 @@ function GoalToggle({target, deviceId, disabled, ctx, binding}) {
 export function AgentAccess({ draft, chat, ctx, binding }) {
   const state = draft || chat.access;
   const value = useSyncExternalStore(state.subscribe, draft ? draft.get : state.getSnapshot);
-  const provider = draft?.device?.provider || value?.provider;
-  const toggle = value?.deviceId && /^(codex|kimi)(-local)?$/.test(provider) &&
+  const provider = draft?.device?.sourceProvider || draft?.device?.provider || value?.provider;
+  const toggle = value?.deviceId && (draft?.catalog?.choices?.goal ?? value.goal ?? agentProfile(draft?.device || value).goal) &&
     <GoalToggle key={value.deviceId} target={draft || binding} deviceId={value.deviceId}
       disabled={value.sending || value.disabled} ctx={ctx} binding={binding} />;
   if (!draft) return value && <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} /></>;
   if (!value.deviceId) return null;
   const { choices } = draft.catalog || {};
   return <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}
-    deviceId={value.deviceId} cwd={value.cwd} provider={draft.device?.provider}
+    deviceId={value.deviceId} cwd={value.cwd} provider={provider}
     permissions={choices?.permissions} permission={value.permission ?? choices?.defaults?.permission}
-    disabled={value.sending} needsProject={isACP(draft.device?.provider) && !value.cwd?.trim().startsWith('/')}
+    disabled={value.sending} needsProject={usesNativeCLI(provider) && !value.cwd?.trim().startsWith('/')}
     select={permission => draft.select({ ...draft.get(), permission })} /></>;
 }

@@ -1,7 +1,7 @@
 // A live chat subscription takes precedence over the independent device feed.
 // New drafts only have a device feed. Never block DSH or another agent's input.
 export function reconnectReason(origin, waiting) {
-  if (!origin || origin.local || !['codex', 'kimi'].includes(origin.provider)) return;
+  if (!origin || origin.local || !['codex', 'kimi', 'relay'].includes(origin.provider)) return;
   if (waiting ?? (origin.reconnecting || origin.online === false)) return origin.device + ' 设备重连中';
 }
 

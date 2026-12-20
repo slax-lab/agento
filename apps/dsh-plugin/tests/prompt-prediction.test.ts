@@ -34,15 +34,9 @@ test('Codex only uses the existing stream and correlates the asynchronous result
   await tick();
   transport.onMessage!({ id: sent[1].id, error: { code: -32601, message: 'unknown method' } });
   await tick();
-  assert.equal(sent[2].method, 'thread/sample');
-  assert.equal(sent[2].params.expectedTurnId, turn.turn_id);
-  transport.onMessage!({ id: sent[2].id, result: {sourceTurnId:'old',text:'stale'} });
   assert.equal(await failed, null);
-  const fallback = call();
-  await tick();
-  assert.equal(sent[3].method, 'thread/sample');
-  transport.onMessage!({ id:sent[3].id, result: {sourceTurnId:turn.turn_id,text:'继续'} });
-  assert.equal(await fallback, '继续');
+  assert.equal(await call(), null);
+  assert.equal(sent.length, 2);
   stream.close();
 });
 
@@ -160,12 +154,12 @@ test('Kimi titles use only the advertised session action, without a prompt or fo
     },
   } as unknown as Runtime);
   await client.restore();
-  assert.equal(await client.generateTitle('old','s'), null);
-  assert.equal(await client.generateTitle('mac','a/b'),'云端标题');
+  assert.equal(await client.initialTitle('old','s'), null);
+  assert.equal(await client.initialTitle('mac','a/b'),'云端标题');
   assert.deepEqual(calls,[['/devices/mac/api/v1/sessions/a%2Fb/title/generate',{ force:false, source:'user_prompts' }]]);
 });
 
-test('Codex samples the same turn if prediction RPC is declared but unimplemented, respecting opt-outs and cancellation', async () => {
+test('An unimplemented prediction RPC never triggers an extra model call', async () => {
   const stream = new StdioRPC({ write: async () => {}, close() {} });
   const client = new CodexClient({} as CodexIO);
   client['connections'].set('host',Promise.resolve(stream));
@@ -179,45 +173,26 @@ test('Codex samples the same turn if prediction RPC is declared but unimplemente
   assert.equal(await client.predictPrompt('host','chat',turn,controller.signal),null);
   controller.abort();
   assert.equal(await client.predictPrompt('host','chat',turn,controller.signal),null);
-  assert.deepEqual(calls,['thread/prediction/request','thread/sample']);
+  assert.deepEqual(calls,['thread/prediction/request']);
   stream.close();
 });
 
-test('Codex title is written only to the same unnamed thread without resuming or starting another turn', async () => {
+test('Codex imports only an upstream title, never sends a model prompt or writes a name', async () => {
   const client = new CodexClient({} as CodexIO);
-  let name = '';
-  let sample = '图书借阅流程';
-  let race = false;
-  const calls:string[] = [];
   const stream = new StdioRPC({write:async()=>{},close(){}});
   client['connections'].set('mac',Promise.resolve(stream));
+  const thread = {id:'chat', name:'', preview:'private text'};
   stream.rpc = async (method, params) => {
-    calls.push(method);
-    assert.equal(params.threadId,'chat');
-    if (method === 'thread/read') return {thread:{id:'chat', name}};
-    if (method === 'thread/name/set') { name=params.name; return {}; }
-    assert.equal(method,'thread/sample');
-    assert.equal(params.disableMcp,true);
-    assert.equal(params.expectedTurnId,turn.turn_id);
-    assert.equal(params.allowInProgressTurn,true);
-    if (race) name = '手工命名';
-    return {sourceTurnId:turn.turn_id, text:sample};
+    assert.equal(method,'thread/read');
+    assert.deepEqual(params, {threadId:'chat', includeTurns:false});
+    return {thread};
   };
-  const generate = () => client.generateTitle('mac','chat',turn.turn_id,'借书');
-  assert.equal(await generate(),sample);
-  assert.equal(name,sample);
-  assert.equal(await generate(),sample);
-  assert.deepEqual(calls,['thread/read','thread/sample','thread/read','thread/name/set','thread/read']);
-  name='';
-  race=true;
-  await generate();
-  assert.equal(name,'手工命名');
-  race=false;
-  name='';
-  sample='invalid\nanswer';
-  assert.equal(await generate(),null);
-  assert.equal(name,'');
-  assert.equal(calls.filter(m=>m==='thread/name/set').length,1);
+  const read = () => client.initialTitle('mac','chat');
+  assert.equal(await read(),null);
+  thread.name = '原生标题';
+  assert.equal(await read(),thread.name);
+  thread.id = 'other';
+  assert.equal(await read(),null);
   stream.close();
 });
 
@@ -246,7 +221,7 @@ test('Kimi host prediction setup reads first, changes only the advertised profil
   assert.deepEqual(changes,[true,false].map(prompt_prediction=>({experimental:{cli:{prompt_prediction}}})));
 });
 
-test('switching off Codex suggestions cancels only the outstanding sample by RPC id', async () => {
+test('switching off Codex suggestions drops late native replies', async () => {
   const sent:any[] = [];
   const transport:ProcessTransport = { write: async msg => { sent.push(msg); }, close() {} };
   const stream = new StdioRPC(transport);
@@ -255,15 +230,12 @@ test('switching off Codex suggestions cancels only the outstanding sample by RPC
   const controller = new AbortController();
   const result = client.predictPrompt('mac','chat',turn,controller.signal);
   await tick();
-  transport.onMessage!({id:sent[0].id, error:{code:-32601, message:'method not found'}});
-  await tick();
-  assert.equal(sent[1].method,'thread/sample');
-  assert.equal(sent[1].params.interruptOnCancel,true);
   controller.abort();
-  assert.equal(sent[2].method,'thread/sample/cancel');
-  assert.deepEqual(sent[2].params,{requestId:sent[1].id});
-  transport.onMessage!({id:sent[2].id, result:{}});
-  transport.onMessage!({id:sent[1].id, result:{sourceTurnId:turn.turn_id,text:'late'}});
+  transport.onMessage!({id:sent[0].id, result:{}});
+  transport.onMessage!({method:'thread/prediction/updated',params:{
+    threadId:'chat', sourceTurnId:turn.turn_id, result:{type:'completed',text:'late'},
+  }});
+  assert.deepEqual(sent.map(m=>m.method),['thread/prediction/request']);
   assert.equal(await result,null);
   stream.close();
 });

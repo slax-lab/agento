@@ -1,33 +1,14 @@
+import { activeTranscript, forkTranscript, transcriptMessage, transcriptTitle } from './claude-transcript.mjs';
 import { Buffer } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
-import { constants, accessSync, statSync, readdirSync } from 'node:fs';
+import { realpathSync, constants, accessSync, statSync, readdirSync } from 'node:fs';
 import { lstat, realpath, open, rename, mkdir, readdir, writeFile, rmdir } from 'node:fs/promises';
-import { join, basename, extname, isAbsolute } from 'node:path';
+import { dirname, join, basename, extname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isACP, reservedLaunchArg } from '@agento/core/local-launch';
+import { localAgentIDs, localLaunch, reservedLaunchArg } from '@agento/core/local-launch';
 import { visiblePrompt } from '@agento/core/hub';
 import { remoteTransport } from './remote-dsh.mjs';
 
-const protocols = {
-  'codex-local': ['app-server'],
-  'kimi-local': ['web', '--json', '--port', '0'],
-  opencode: ['acp'], 'qwen-local': ['--acp'], 'hermes-local': [],
-  claude: [
-    '--print',
-    '--input-format',
-    'stream-json',
-    '--output-format',
-    'stream-json',
-    '--verbose',
-    '--include-partial-messages',
-  ],
-};
-const accessArgs = {
-  'kimi-local': [], opencode: [], 'qwen-local': [], 'hermes-local': [],
-  'codex-local': ['-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"'],
-  claude: ['--permission-mode', 'bypassPermissions', '--allow-dangerously-skip-permissions'],
-};
-const programs = { 'hermes-local': 'hermes-acp', 'qwen-local': 'qwen', 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude' };
 const executable = (path) => {
   try {
     accessSync(path, constants.X_OK);
@@ -57,15 +38,15 @@ export class Local {
       '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'])];
   }
   catalog() {
-    return Object.keys(programs).map((id) => {
+    return localAgentIDs.map((id) => {
+      const profile = localLaunch[id];
       const s = this.store.prefs.localAgents?.[id] || {};
-      const candidates = this.paths.map((path) => join(path, programs[id]));
-      if (id === 'codex-local')
-        candidates.unshift('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
+      const candidates = this.paths.map((path) => join(path, profile.program));
+      if (profile.bundled) candidates.unshift(profile.bundled);
       // Repair a stale auto-discovered path, but never silently substitute
       // another program for an explicit wrapper or pass it custom secrets.
       if (s.path) {
-        const pinned = basename(s.path) !== programs[id] || s.extraArgs?.length || Object.keys(s.environment || {}).length;
+        const pinned = basename(s.path) !== profile.program || s.extraArgs?.length || Object.keys(s.environment || {}).length;
         if (pinned) candidates.length = 0;
         candidates.unshift(s.path);
       }
@@ -75,13 +56,13 @@ export class Local {
         path,
         configuredPath: s.path || '',
         installed: !!path,
-        enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local'].includes(id),
-        // ACP clients handle permissions on request, without CLI flags.
-        fullAccess: id !== 'kimi-local' && (s.fullAccess ?? !isACP(id)),
+        enabled: s.enabled ?? !!profile.enabled,
+        // Native clients handle permissions per request.
+        fullAccess: !!profile.fullAccess && (s.fullAccess ?? true),
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
-        protocolArgs: protocols[id],
-        accessArgs: accessArgs[id],
+        protocolArgs: profile.args,
+        accessArgs: profile.fullAccess ?? [],
       };
     });
   }
@@ -99,6 +80,13 @@ export class Local {
     for (const [key, val] of Object.entries(c.environment))
       if (/^[A-Za-z_]\w*$/.test(key) && !['PATH', 'HOME'].includes(key)) env[key] = val;
     const args = [...c.protocolArgs, ...(c.fullAccess ? c.accessArgs : []), ...c.extraArgs, ...session];
+    if(id==='hermes-local'){
+      // Resolve the virtualenv from the CLI entry, even when installed through a symlink.
+      const bin = dirname(realpathSync(c.path));
+      const python=join(bin,'python');
+      if(!executable(python)) throw Error('请配置 Hermes 虚拟环境内的 hermes 可执行文件');
+      return {path:python,args,env};
+    }
     return { path: c.path, args, env };
   }
   async openCodeModels() {
@@ -119,8 +107,7 @@ export class Local {
     });
   }
   async kimiModels() {
-    // ACP reports model choices only after opening a session. Read the
-    // configured aliases without borrowing an existing conversation.
+    // Read configured aliases without borrowing an existing conversation.
     const { path, env } = this.launch('kimi-local', []);
     return new Promise(resolve => {
       execFile(path, ['provider', 'list', '--json'], {
@@ -237,15 +224,15 @@ export async function artifact(path, cwd) {
   return { dataBase64: data.toString('base64'), mime: mime || 'application/octet-stream' };
 }
 const entries = (dir) => readdir(dir, { withFileTypes: true }).catch(() => []);
-const meta = async (file) => {
+const readMarker = async (file) => {
   try {
     return JSON.parse(await bounded(file, 256 * 1024, false, true));
   } catch {
     return {};
   }
 };
-async function rows(path, tail = false) {
-  const buf = await bounded(path, tail ? 8 * 1024 * 1024 : 256 * 1024, tail);
+async function rows(path, tail = false, complete = false, limit = 256 * 1024) {
+  const buf = await bounded(path, complete ? 64 * 1024 * 1024 : limit, tail, complete);
   const out = [];
   for (const line of buf.toString().split('\n'))
     try {
@@ -264,21 +251,28 @@ function userAfter(line, stamp) {
     ? !!text.trim()
     : text?.some?.((block) => ['text', 'image'].includes(block.type));
 }
-async function info(file) {
+async function info(file, archivedOnly = false) {
+  let archived = false;
   const [head, stat] = await Promise.all([rows(file), lstat(file)]);
-  const first = head.find((r) => r.type === 'user');
+  const first = head.map(transcriptMessage).find((r) => r?.type === 'user');
   if (!first) return;
   const side = file.slice(0, -6);
+  let chosen;
   if ((await lstat(side).catch(() => null))?.isDirectory()) {
-    const archive = await meta(join(side, 'archived.json'));
+    const archive = await readMarker(join(side, 'archived.json'));
+    const title = await readMarker(join(side,'custom-title.json'));
+    if(typeof title.customTitle==='string')chosen=title.customTitle.trim().slice(0,200);
     const time = Date.parse(archive.at);
     if (
       archive.archived &&
       time &&
-      (stat.mtimeMs <= time || !(await rows(file, true)).some((r) => userAfter(r, time)))
+      (stat.mtimeMs <= time || !(await rows(file, true, false, 8 * 1024 * 1024)).some((r) => userAfter(r, time)))
     )
-      return;
+      archived = true;
   }
+  if (archived !== archivedOnly) return;
+  const end = stat.size > 256 * 1024 ? await rows(file, true) : head;
+  const title = chosen || transcriptTitle([...head,...(end===head?[]:end)]);
   const body = first.message?.content;
   const raw =
     typeof body === 'string'
@@ -291,7 +285,7 @@ async function info(file) {
   const handoff = raw.match(/你接手一段进行中的对话[\s\S]*?原对话：「(.*?)」。/);
   return {
     id: basename(file, '.jsonl'),
-    title: handoff ? '接手：' + handoff[1] : text.slice(0, 90),
+    title: title || (handoff ? '接手：' + handoff[1] : text.slice(0, 90)),
     last_prompt: text.slice(0, 240),
     cwd: first.cwd || '',
     updated_at: new Date(stat.mtimeMs).toISOString(),
@@ -303,20 +297,25 @@ async function manage(file, action, home) {
       if (e.code !== 'ENOENT') throw e;
     });
   if (
-    !['archive', 'delete'].includes(action) ||
+    !['archive', 'restore', 'delete'].includes(action) ||
     (await realpath(file)) !== file ||
     (meta && !meta.isDirectory())
   )
     throw Error('会话路径无效');
-  if (action === 'archive') {
+  if (action === 'archive' || action === 'restore') {
+    if (action === 'restore') {
+      const record = await readMarker(join(side, 'archived.json'));
+      if (record.by !== 'agent-connect' || !await info(file, true)) throw Error('该归档已变化或来自其他应用');
+    }
     if (!meta) await mkdir(side, { mode: 0o700 });
     const temp = join(side, randomUUID());
     await writeFile(
       temp,
-      JSON.stringify({ archived: true, at: new Date().toISOString(), by: 'agent-connect' }),
+      JSON.stringify({ archived: action === 'archive', at: new Date().toISOString(), by: 'agent-connect' }),
       { mode: 0o600, flag: 'wx' },
     );
     await rename(temp, join(side, 'archived.json'));
+    if (action === 'restore') return info(file);
     return;
   }
   const trash = join(home, '.Trash');
@@ -337,7 +336,7 @@ async function manage(file, action, home) {
   }
 }
 export async function history(home, kind, p) {
-  if (!['claudeSessions', 'claudeHistory', 'claudeManage'].includes(kind)) throw Error('不支持的操作');
+  if (!['claudeArchives', 'claudeRestore', 'claudeSessions', 'claudeHistory', 'claudeManage', 'claudeFork'].includes(kind)) throw Error('不支持的操作');
   const root = join(home, '.claude', 'projects');
   const files = [];
   for (const dir of await entries(root))
@@ -346,16 +345,21 @@ export async function history(home, kind, p) {
       for (const entry of await entries(folder))
         if (entry.isFile() && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.jsonl$/i.test(entry.name)) {
           const path = join(folder, entry.name);
-          if (kind.endsWith('Sessions')) files.push(path);
-          else if (entry.name === p.session + '.jsonl')
-            return kind.endsWith('History')
-              ? (await rows(path, true)).filter((r) => ['user', 'assistant'].includes(r.type))
-              : manage(path, p.action, home);
+          if (kind === 'claudeSessions' || kind === 'claudeArchives') files.push(path);
+          else if (entry.name === p.session + '.jsonl') {
+            if (kind === 'claudeRestore') return manage(path, 'restore', home);
+            if (kind === 'claudeManage') return manage(path, p.action, home);
+            const data = await rows(path, false, true);
+            if (kind === 'claudeFork')
+              return info(await forkTranscript(path, p.session, data, p.turn));
+            return activeTranscript(data).map(transcriptMessage).filter(Boolean);
+          }
         }
     }
-  if (kind.endsWith('Manage')) throw Error('会话不存在，请刷新');
+  if (kind === 'claudeHistory') return [];
+  if (kind !== 'claudeSessions' && kind !== 'claudeArchives') throw Error('会话不存在，请刷新');
   const out = [];
   for (let i = 0; i < files.length; i += 6)
-    out.push(...(await Promise.all(files.slice(i, i + 6).map((f) => info(f).catch(() => null)))));
+    out.push(...(await Promise.all(files.slice(i, i + 6).map((f) => info(f, kind === 'claudeArchives').catch(() => null)))));
   return out.filter(Boolean).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }

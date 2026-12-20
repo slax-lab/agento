@@ -1,3 +1,4 @@
+import { agentProfile, sourceAgent } from '@agento/core/agent-profiles';
 import { goalText } from './session-endpoints.mjs';
 import { enabled } from './enhancements.mjs';
 import { folderPrefix, flatGroup } from './folders.mjs';
@@ -14,7 +15,7 @@ export function workspaceTarget(source, workspaceId) {
   if (workspaceId === 'agent-connect-view/dsh' || workspaceId === flatGroup || workspaceId.startsWith(folderPrefix)) return {};
   const view = projectFeed(source, source.nativeProjects).find((w) => w.workspaceId === workspaceId);
   const online = new Set(
-    source.index.devices.filter((d) => d.access === 'ready' && d.status === 'online').map((d) => d.id),
+    source.index.devices.filter((d) => d.access === 'ready' && !d.browseOnly && d.status === 'online').map((d) => d.id),
   );
   const rows = (view?.sessionIds || [])
     .map((id) => source.rows.get(id)?.row)
@@ -36,16 +37,16 @@ export function draftTargets(source, previousId) {
   const devices = source.index.devices
     .filter((d) => d.access === 'ready' && !d.browseOnly)
     .map((d) => {
+      const agent = agentNames[sourceAgent(d)] || d.provider;
+      const device = d.remoteId === 'localhost' ? '本机' : d.name;
       const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd) && !source.hidden?.(source.rowIds?.get(r.id)));
       rows.sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
       return {
         id: d.id,
         provider: d.provider,
         ...(d.provider==='relay' && {sourceProvider:d.hostName}),
-        agent: agentNames[d.provider==='relay'?d.hostName:d.provider] || d.provider,
-        device: d.remoteId === 'localhost' ? '本机' : d.name,
-        label:
-          (agentNames[d.provider==='relay'?d.hostName:d.provider] || d.provider) + (d.provider==='relay'?' · 转发 · ':' · ') + (d.remoteId === 'localhost' ? '本机' : d.name),
+        agent, device,
+        label: agent + (d.provider === 'relay' ? ' · 转发 · ' : ' · ') + device,
         online: d.status === 'online',
         ...(d.reconnecting && { reconnecting: true }),
         local: d.remoteId === 'localhost',
@@ -95,7 +96,7 @@ export async function dispatchDraft(ctx, source, input, automated = false) {
       return {
         id: draftId,
         ref: staged.attachment,
-        audio: device.provider === 'qwen-local',
+        audio: false,
         mime: staged.type === 'image' ? staged.attachment.mediaType : undefined,
         size: staged.attachment.bytes,
         until: Infinity,
@@ -104,7 +105,7 @@ export async function dispatchDraft(ctx, source, input, automated = false) {
     device.provider,
   );
   const goal = goalText(text);
-  if (goal && !/^(codex|kimi)(-local)?$/.test(device.provider) && device.provider !== 'relay') throw Error('此 Agent 未提供持续目标');
+  if (goal && !agentProfile(device).goal && !(await source.call('studio', { action: 'options', deviceId }))?.goal) throw Error('此 Agent 未提供持续目标');
   const message = goal || text;
   const prompt = !automated && source.uploads.includeLocal
     ? await source.uploads.includeLocal(message, device, cwd, resolved)

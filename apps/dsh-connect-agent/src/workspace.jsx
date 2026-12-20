@@ -1,3 +1,4 @@
+import { projectOptions, sourceAgent } from '@agento/core/agent-profiles';
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   ArrowUp,
@@ -15,7 +16,7 @@ import {
   ArrowUpToLine,
 } from 'lucide-react';
 
-const group = (d) => (d.sourceProvider || d.provider)?.replace(/-local$/, '');
+const group = (d) => sourceAgent(d)?.replace(/-local$/, '');
 const online = (d) => d.online && !d.reconnecting && !d.pairingRequired;
 const status = (d) =>
   d.pairingRequired ? '需配对' : d.verifying ? '验证中' : d.reconnecting ? '重连中' : !d.online ? '离线' : '';
@@ -172,7 +173,7 @@ function Picker({ device, ctx, rpc, multi, paths, fixed, close, commit }) {
   const [chosen, set] = useState(paths),
     [filter, search] = useState(''),
     [hidden, reveal] = useState(false);
-  const remote = !device.local && ['codex', 'kimi', 'relay'].includes(device.provider);
+  const remote = !device.local && projectOptions(device).browse;
   const [location, go] = useState(() => (!device.projects.length && remote ? {} : null));
   const [data, update] = useState(null),
     [error, fail] = useState('');

@@ -1,10 +1,12 @@
+import { agentProfile, sourceAgent } from '@agento/core/agent-profiles';
+import { DevicePairing } from './device-pairing.jsx';
 import { enabled, featureScope } from './enhancements.mjs';
 import { registerActivity, StepMark } from './agent-activity.jsx';
 import { NativePanel, Authorize } from './native-panel.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { phase, phaseLabels, activityTabs, groupActivity } from './agent-activity.mjs';
 import {
-  Button, SegmentedControl, IconAgentsOutlineRegular,
+  SegmentedControl, IconAgentsOutlineRegular,
   IconChevronRightOutlineRegular, IconRefreshOutlineRegular, IconTerminalOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
@@ -273,7 +275,7 @@ function Transcript({ sid, run, quote, child, provider, ctx, rewind, mine = fals
               !parent &&
               !task &&
               i.done &&
-              (provider?.startsWith('codex') || provider === 'kimi') &&
+              !!agentProfile({ provider }).forkPoint &&
               arr[index + 1]?.turn !== i.turn && (
                 <button onClick={() => run('fork', { turn: i.turn }, true)}>从此处分叉</button>
               )}
@@ -721,7 +723,10 @@ function Controls({ cap, run, sid, open, ctx }) {
   const permissionEdited = useRef(false);
   const change = (k, v) => {
     if (k === 'permission') permissionEdited.current = true;
-    set({ ...c, [k]: v });
+    const updates = { ...c, [k]: v };
+    if (k === 'mode' && v && cap.plan) updates.plan = false;
+    if (k === 'plan' && v) updates.mode = '';
+    set(updates);
     setDone('');
   };
   const focusRef = useRef();
@@ -781,7 +786,7 @@ function Controls({ cap, run, sid, open, ctx }) {
         onChange={e=>change('swarm',e.target.checked)} />Agent 集群</label>}
       {cap.tower && <label><input type="checkbox" checked={c.tower ?? !!cap.towerMode}
         onChange={e=>change('tower',e.target.checked)} />Tower 模式</label>}
-      {cap.goal && (
+      {cap.goal && !agentProfile(cap).composerGoalOnly && (
         <input
           data-ac-field="goal"
           value={c.goal || ''}
@@ -920,7 +925,7 @@ export function StudioPane({ sessionId: sid, ctx, kind, rewind, lead, chooseFork
       report(e.message);
     }
   };
-  const provider = ctx.sessions.list.getSnapshot().byId[sid]?.projectionValues?.agentConnectOrigin?.provider;
+  const provider = sourceAgent(ctx.sessions.list.getSnapshot().byId[sid]?.projectionValues?.agentConnectOrigin);
   const Body = Object.values(activityTabs).includes(kind)
     ? Activity : { 'ac-tasks': Tasks, 'ac-history': Transcript }[kind] || Details;
   return (
@@ -1071,147 +1076,6 @@ export function registerStudio(ctx, rewindState, lead, state) {
     });
   }
 }
-function DesktopPair({data,act,valid}) {
-  const [target,pick]=useState('');
-  const [write,allow]=useState(false);
-  const [link,input]=useState('');
-  const [copied,setCopied]=useState('');
-  return <section className="ac-card ac-stack">
-    <h3>电脑转发</h3>
-    <p className="ac-muted">仅共享选中的本机 Agent 和它的会话。配对码仅交给自己的另一台电脑。</p>
-    <select aria-label="共享本机 Agent" value={target} onChange={e=>{pick(e.target.value);allow(false);}}>
-      <option value="">选择本机 Agent</option>
-      {data.local?.map(d=><option value={d.id} key={d.id}>{d.name}</option>)}
-    </select>
-    <label><input type="checkbox" checked={write} onChange={e=>allow(e.target.checked)}/> 允许执行、读写文件和管理会话（含 toagent 派单）</label>
-    <Button disabled={!target||!data.connected} onClick={()=>act('desktopPair',target,{write})}>生成电脑配对码</Button>
-    {valid && data.link && data.desktop?.deviceId===target && data.desktop.write===write && <Button onClick={async()=>{await navigator.clipboard.writeText(data.link);setCopied(data.link);}}>{copied===data.link?'已复制':'复制一次性配对码'}</Button>}
-    <h3>接入另一台电脑</h3>
-    <input type="password" autoComplete="off" placeholder="粘贴电脑配对码" aria-label="电脑配对码" value={link} onChange={e=>input(e.target.value)}/>
-    <Button disabled={!link.trim()} onClick={async()=>{if(await act('desktopAdd',undefined,{link})) input('');}}>连接电脑</Button>
-    {data.desktops?.map(d=><div className="ac-capt" key={d.id}>
-      <span>{d.label} · {d.error || (d.online?(d.write?'可执行':'仅浏览'):'未连接')}</span>
-      <Button size="sm" variant="ghost" onClick={()=>act('desktopRemove',d.id)}>移除</Button>
-    </div>)}
-  </section>;
-}
-function Phone({ run }) {
-  const q = useTool(undefined, 'phoneState', {}, (d) =>
-    d.desktops?.length ? 3500 : d.enabled ? (d.connected && (d.image || d.devices?.length) ? 3500 : 1100) : 0,
-  );
-  const d = q.data,
-    started = useRef(false),
-    requested = useRef(false);
-  const devices = d?.devices || [];
-  const needsPairing = devices.some(v => v.needsPairing);
-  const [expired, setExpired] = useState(null);
-  const expiry = d?.expiresAt;
-  useEffect(() => {
-    if (!expiry) return;
-    const timer = setTimeout(() => setExpired(expiry), Math.max(0, expiry - Date.now()));
-    return () => clearTimeout(timer);
-  }, [expiry]);
-  const qr = d?.image && expiry && expiry !== expired;
-  const { load } = q;
-  const act = useCallback(async (op, deviceId, extra) => {
-    if (op === 'enable') requested.current = false;
-    if (op === 'pair') requested.current = true;
-    if (await run('phone', { op, deviceId, ...extra })) {await load({}, true);return true;}
-  }, [run, load]);
-  // Opening this tab is the setup gesture. Respect an explicit pause and
-  // never rotate an existing QR. Pre-ac2 devices have no pairing secret.
-  useEffect(() => {
-    if (!d || q.busy || q.error) return;
-    if (!started.current && !d.enabled && !d.paused && !d.status) {
-      started.current = true;
-      void act('enable');
-    } else if (
-      d.enabled &&
-      d.connected &&
-      Array.isArray(d.devices) &&
-      d.devices.every(v => v.needsPairing) &&
-      !d.image && !d.link &&
-      !requested.current
-    ) {
-      requested.current = true;
-      void act('pair');
-    }
-  }, [d, q.busy, q.error, act]);
-  if (!d) return <Status {...q} />;
-  return (
-    <div className="ac-stack ac-phone">
-      <Status {...q} />
-      {!d.enabled && !d.paused && d.status && <span role="alert">{d.status}</span>}
-      <DesktopPair data={d} act={act} valid={expiry && expiry!==expired}/>
-      <section className="ac-card ac-pair">
-        {qr && (
-          <div className="ac-qr">
-            <img width="160" height="160" alt="手机配对二维码" src={'data:image/png;base64,' + d.image} />
-          </div>
-        )}
-        <div className="ac-pair-info">
-          <h3>
-            {qr
-              ? '用手机 App 扫码配对'
-              : d.paused
-                ? '已停用手机连接'
-                : devices.length
-                  ? (needsPairing ? '部分手机需要重新配对' : '手机已配对')
-                  : d.image
-                    ? '二维码已过期'
-                    : '连接手机'}
-          </h3>
-          <p className="ac-muted">
-            {qr
-              ? '用新版手机 App 扫码建立端到端加密连接。旧版配对需要重新扫码，请勿分享二维码。'
-              : d.paused
-                ? '启用后可恢复已配对手机的访问。'
-                : d.enabled && !d.connected
-                  ? d.status || '正在连接…'
-                  : devices.length
-                    ? (needsPairing ? '请用新版 App 重新扫码，连接成功后可移除旧设备记录。' : '已配对的手机可以在这台 Mac 在线时继续对话。')
-                    : '用 Agento 手机 App 扫码，通过中转服务连接这台 Mac。'}
-          </p>
-          {qr && (
-            <div className="ac-caption">
-              一次有效 ·{' '}
-              {new Date(d.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}{' '}
-              前可用
-            </div>
-          )}
-          <div className="ac-actions">
-            {d.enabled ? (
-              <Button disabled={!d.connected} variant="ghost" size="sm" onClick={() => act('pair')}>
-                {qr ? '重置二维码' : needsPairing ? '重新配对' : devices.length ? '配对另一台手机' : '生成二维码'}
-              </Button>
-            ) : (
-              <Button variant="ghost" size="sm" onClick={() => act('enable')}>
-                {d.paused ? '启用手机连接' : '重新连接'}
-              </Button>
-            )}
-          </div>
-        </div>
-      </section>
-      {devices.length > 0 && (
-        <div className="ac-card ac-list ac-tools">
-          {devices.map((v) => (
-            <div className="ac-line" key={v.id}>
-              <span className="ac-main ac-name">{v.name}</span>
-              <span className="ac-muted">{v.needsPairing ? '需重新扫码' : v.online ? '在线' : '离线'}</span>
-              <Confirm label="移除" onConfirm={() => act('revoke', v.id)} />
-            </div>
-          ))}
-        </div>
-      )}
-      {d.enabled && (
-        <div className="ac-tools ac-pause">
-          <Confirm label="停用手机连接" onConfirm={() => act('disable')} />
-        </div>
-      )}
-    </div>
-  );
-}
-
 function Access({ run }) {
   const q = useTool(undefined, 'access'),
     d = q.data;
@@ -1265,7 +1129,7 @@ function Access({ run }) {
     </form>
   </>);
 }
-export function ConnectionOptions({ page }) {
+export function ConnectionOptions({ page, openLocal, connections }) {
   const [note, show] = useState(''),
     [busy, set] = useState(false);
   const run = async (action, extra) => {
@@ -1282,14 +1146,14 @@ export function ConnectionOptions({ page }) {
       set(false);
     }
   };
-  const Body = page === 'phone' ? Phone : Access;
+  const Body = page === 'phone' ? DevicePairing : Access;
   return (
     <section className="ac-advanced">
       <fieldset disabled={busy} className={page === 'access' ? 'ac-tools ac-card ac-form' : ''}>
-        <Body key={page} run={run} />
+        <Body key={page} run={run} openLocal={openLocal} connections={connections} />
       </fieldset>
       {note && (
-        <div role="status" className="ac-muted">
+        <div role={page === 'phone' ? 'alert' : 'status'} className={page === 'phone' ? 'ac-alert' : 'ac-muted'}>
           {note}
         </div>
       )}

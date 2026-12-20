@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { normalizeTokens } from '@agento/core/usage';
 
 const amount = (n) => (Number.isFinite(n) && n > 0 ? n : 0);
@@ -96,7 +97,7 @@ export class SessionStats {
   }
   read(history) {
     const c = history.conversation,
-      kimi = history.row.provider?.startsWith('kimi');
+      kimi = agentProfile(history.row).protocol === 'kimi';
     const stats = empty(),
       usage = blank();
     const turns = history.turns();
@@ -136,7 +137,7 @@ export class SessionStats {
         ? {
             contextWindow: context.total,
             projectedTokens: context.used,
-            ...(!context.estimated && { pressureTokens: kimi ? context.used : c.usage?.last?.inputTokens }),
+            ...(!context.estimated && { pressureTokens: kimi ? context.used : c.usage?.last?.inputTokens ?? context.used }),
           }
         : {};
     return { sessionStats: stats, tokenUsage: usage, contextPressure: pressure };

@@ -6,14 +6,14 @@ import { parseUnifiedDiff, fileChangeDiffs, textPatch } from '@agento/core/diff'
 export function mutation(item) {
   if (item.type !== 'tool_call' || item.error || !['completed','success','succeeded'].includes(item.outcome || item.status)) return;
   const name = item.name;
-  if (!['WriteFile','StrReplaceFile','Write','Edit','write','edit'].includes(name)) return;
+  if (!['WriteFile','StrReplaceFile','Write','Edit','write','edit','write_file','patch'].includes(name)) return;
   let input = item.input ?? item.input_text;
   if (typeof input === 'string') {
     try { input = JSON.parse(input); } catch { return; }
   }
-  const path=input?.path || input?.file_path;
+  const path=input?.path || input?.file_path || input?.filePath;
   if (typeof path!=='string' || !path.trim() || /[\x00-\x1f]/.test(path)) return;
-  if (['WriteFile','Write','write'].includes(name) && typeof input.content==='string')
+  if (['WriteFile','Write','write','write_file'].includes(name) && typeof input.content==='string')
     return {name:'write',args:{file_path:path,content:input.content}};
   const edits = Array.isArray(input.edit) ? input.edit : [input.edit || input];
   if(!edits.length || edits.some(e=>!e || typeof e.old_string!=='string'||typeof e.new_string!=='string'))return;

@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { enabled } from './enhancements.mjs';
 import { agentActivity } from './agent-activity.mjs';
 import { SessionStats } from './session-stats.mjs';
@@ -111,11 +112,11 @@ export function timelineView(value, title, now = Date.now(), live = true, interv
   for (const turn of turns.slice(-48)) {
     if (value.plans?.[turn.turn_id]) continue;
     const item = turn.items?.findLast(i => i.type==='plan' && i.text?.trim() ||
-      i.type==='tool_call' && ['TodoWrite','SetTodoList'].includes(i.name) &&
+      i.type==='tool_call' && ['todowrite','settodolist','todo'].includes(i.name?.toLowerCase()) &&
       ['completed','success'].includes(i.outcome||i.status) && Array.isArray(i.input?.todos));
     if (!item) continue;
     const entries = item.type==='plan' ? [{step:item.text,status:'pending'}] :
-      item.input.todos.filter(t=>typeof (t.title||t.content)==='string').map(t=>({step:t.title||t.content,status:t.status}));
+      item.input.todos.filter(t=>t && typeof (t.title||t.content)==='string').map(t=>({step:t.title||t.content,status:t.status}));
     if (entries.length) trees.push(tree('turn:'+turn.turn_id,'记录的计划',{entries,at:millis(turn.started_at)||0}));
   }
   const {rows} = agentActivity({...value, turns}, live);
@@ -123,10 +124,21 @@ export function timelineView(value, title, now = Date.now(), live = true, interv
   if (rows.length) {
     const at = millis(turns.at(-1)?.started_at) || 0;
     const work = tree('activity','子 Agent 与后台任务',{at,entries:rows.map(r=>({step:r.text,status:r.status}))});
+    const parents = new Map(rows.map(row => [row.id, row.parent]));
+    function validParent(row) {
+      if (!parents.has(row.parent)) return false;
+      const seen = new Set([row.id]);
+      for (let id = row.parent; id; id = parents.get(id)) {
+        if (seen.has(id)) return false;
+        seen.add(id);
+      }
+      return true;
+    }
     for (const [i,row] of rows.entries()) {
       const task = work.tasks[i];
       task.id = sessionId(row.id).slice(-64);
       task.mode = 'parallel';
+      if (validParent(row)) task.parent = sessionId(row.parent).slice(-64);
       const id = row.id.slice(6);
       const plan = row.id.startsWith('agent/') ? value.childPlans?.[id] : undefined;
       if (!plan?.entries.length) continue;
@@ -215,7 +227,7 @@ export class SessionMirror {
       for (const [key, value] of Object.entries(this.stats.empty())) set(key, value);
     }
     const patch = data.patch;
-    const provider = thread.history.row.provider;
+    const provider = agentProfile(thread.history.row).protocol;
     if (
       stats && thread.live &&
       !this.readUsage &&
@@ -227,7 +239,7 @@ export class SessionMirror {
     }
     // Text appends cannot change provider usage or decode timing.
     if (
-      stats && /^(kimi|codex)(-local)?$/.test(thread.history.row.provider) &&
+      stats && (['kimi','codex'].includes(agentProfile(thread.history.row).protocol) || c.usage?.total || c.context || this.values.sessionStats) &&
       (!this.values.sessionStats ||
         data.paged ||
         patch?.reset ||
@@ -306,7 +318,7 @@ export class SessionMirror {
       clearTimeout(this.timer);
       if (thread.live && this.nativeQueue) {
         void this.refresh().catch(() => {});
-        if (!this.goalRequested && thread.history.row.provider?.startsWith('codex')) {
+        if (!this.goalRequested && agentProfile(thread.history.row).protocol === 'codex') {
           this.goalRequested = true;
           const prior = this.lastGoal;
           void nativeCall(this.source, this.id, { op: 'getGoal' })
@@ -324,7 +336,7 @@ export class SessionMirror {
       .call('studio', { action: 'recordedUsage', key: row.id })
       .catch(() => []);
     if (this.closed) return;
-    if (row.provider?.startsWith('kimi')) {
+    if (agentProfile(row).protocol === 'kimi') {
       if (!records?.length) return;
       this.stats.records = records;
     } else {
@@ -367,7 +379,7 @@ export class SessionMirror {
       if (!rows.length) this.source.flushQueue(this.id);
     }
     // KAP has no queue notification. Refresh only while a live turn is open.
-    if (this.source.rows.get(this.id)?.row.provider?.startsWith('kimi') && this.source.remoteRunning(this.id))
+    if (agentProfile(this.source.rows.get(this.id)?.row).protocol === 'kimi' && this.source.remoteRunning(this.id))
       this.timer = setTimeout(() => void this.refresh().catch(() => {}), 4000).unref();
   }
   inbox() {
@@ -415,7 +427,7 @@ export class SessionMirror {
       await this.refresh();
       const item = this.rows.find((r) => r.itemId === itemId);
       if (!item || item.text !== prior.text) throw Error('排队消息已变化，请刷新');
-      const kimi = this.source.rows.get(this.id)?.row.provider?.startsWith('kimi');
+      const protocol = agentProfile(this.source.rows.get(this.id)?.row).protocol;
       const op = {
         edit: 'edit',
         remove: 'remove',
@@ -424,7 +436,8 @@ export class SessionMirror {
         up: 'reorder',
         down: 'reorder',
       }[action.kind];
-      if (!op || (kimi && !['promote', 'remove'].includes(op)) || (!kimi && op === 'promote'))
+      const allowed = {kimi:['promote','remove'],dsh:['promote','remove','edit'],codex:['edit','remove','start','reorder']};
+      if (!allowed[protocol]?.includes(op))
         throw Error('该设备未提供此队列操作，原消息已保留');
       const req = { op, id: item.id };
       if (op === 'start' && !this.nativeWriter) throw Error('请在当前执行任务的窗口启动该消息');

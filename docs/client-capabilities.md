@@ -4,6 +4,10 @@ DSH plugin 0.4.105. This is a map of implemented adapters. A host may disable in
 
 本表按插件接入能力整理。具体功能还取决于主机版本、登录方式与权限。命名指可在目标主机复用的项目。跨 Agent 接手传递的是对话文本，原生分叉单独列出。
 
+For the current development tree, see the [native agent profiles](../packages/core/src/agent-profiles.ts) and [service capabilities](../apps/dsh-plugin/src/runtime/cloud-capabilities.ts). Device permissions, installed versions and gateway declarations determine which actions are available. The historical 0.4.105 comparison below describes that release only.
+
+当前开发版可查看[本机及远程协议配置](../packages/core/src/agent-profiles.ts)和[服务端功能映射](../apps/dsh-plugin/src/runtime/cloud-capabilities.ts)。设备授权、客户端版本和服务端声明会影响实际可用功能。下面的记录仅对应 0.4.105 版本。
+
 | Client / 客户端 | Workspace / 工作区 | Model & permission / 模型与权限 | Title / 标题 | Tab suggestion / 补全 | Native fork & rewind / 分叉与撤回 | Files & terminal / 文件与终端 | Shared bot / 共享 Agent |
 |---|---|---|---|---|---|---|---|
 | DSH | Native + extra folders / 原生加附加目录 | Native / 原生 | DSH | DSH | Fork + archive and continue / 分叉、归档后续接 | Native / 原生 | — |

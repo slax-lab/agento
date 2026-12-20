@@ -37,7 +37,7 @@ Open Agento Connections settings. Add a remote device or enable a configured loc
 - Open a conversation to see cached history and available attachments. Offline entries can show previously cached content. A file that is missing from both the source and cache may appear as a path.
 - Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dots to the left of the folder menu show unread completions (green), requests for your input (yellow) and unread failures (red), even when collapsed. Dissolving one returns its conversations to their original groups.
 - Use **Copy Session ID** in the sidebar or conversation header to copy the original Codex thread ID or Kimi Code session ID for a remote conversation.
-- Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and local ACP sessions support only whole-conversation forks after a task ends.
+- Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and Qwen Code support only whole-conversation forks after a task ends.
 - In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agento MCP. Receiving tasks requires no MCP setup.
 - For Codex and compatible local clients, mention an agent in the first message to register the tool. Remote Codex needs server support for dynamic tools. Existing threads without a tool binding cannot dispatch.
 - To lead from Kimi Code Web, use **Agent connections → Permissions** to verify and enable the host-wide MCP. The Kimi host must reach this Mac’s MCP on loopback port 47823. If verification fails, use DSH as the lead. Use the same settings to remove the service.
@@ -50,9 +50,9 @@ Use **Settings → Agento 增强** to choose which conversation controls, file a
 
 Use the native DSH workspace menu to attach extra directories. A +N badge shows how many are attached.
 
-New chats sync titles automatically and preserve existing names. Remote Kimi Code uses its host's title service with managed OAuth. If Codex returns no name, Agento requests a short inference in the original thread and saves the name there. Old chats are not retitled in bulk.
+New conversations sync titles from the agent. Kimi Code uses the host title service. Until Codex supplies a name, the list shows a preview of the first message. Only a manual rename writes a Codex title.
 
-After a live reply, a suggestion may appear inside an empty composer. Press Tab to insert it for editing or Esc to dismiss it. Turn off prediction requests separately for Codex and remote Kimi Code under Agento Enhancements. If the Codex prediction method is unimplemented, a short inference in the same thread can use additional tokens. Turning off predictions does not affect titles. Agento Connections also exposes the native Kimi switch on supported hosts. It affects all sessions using that host profile.
+When Codex, Kimi Code or Claude Code returns a suggestion, press Tab in the empty composer to insert it or Esc to dismiss it. Disable suggestions per agent in Agento Enhancements. If the host supplies no suggestion, Agento skips it without starting another inference.
 
 ## Shared conversations in Kanban
 
@@ -66,17 +66,10 @@ Choose API Key for an existing Hermes API Server. Both modes support text conver
 
 ## Pair a phone
 
-Open the phone section of Agento Connections settings and scan the code in the companion app. The QR code includes a secret and expires after five minutes. Both endpoints must support `ac2`. Pair older devices again after upgrading. Keep the Mac online and remove lost devices from the pairing list.
+Open **Agento Connections → Device pairing** and scan the code in the companion app. The QR code includes a secret and expires after five minutes. Both endpoints must support `ac2`. Pair older devices again after upgrading. Keep the Mac online and remove lost devices from the pairing list.
 
-## Local ACP
+## Local agents and desktop forwarding
 
-Configure your CLI in a terminal, then enable it in **Settings → Agento Connections → Local agents**. If it is missing, expand the list of undetected agents and specify its executable path.
+Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code and Qwen Code use streaming JSON, and Hermes uses its TUI gateway.
 
-| Agent | Command |
-| --- | --- |
-| Kimi Code | `kimi acp` |
-| OpenCode | `opencode acp` |
-| Qwen Code | `qwen --acp` |
-| Hermes | `hermes-acp` |
-
-Kimi Code and OpenCode can list models before you create a conversation. If a CLI reports models only after creating a session, the first message uses its configured default. Permissions, commands, forking and deletion depend on the CLI. Automatic approval of single-use tool requests is off by default.
+Update both computers. On the host, open **Device pairing → Share with another computer**. Select one or more local agents and enable execution individually as needed. Paste the single-use code on the receiving computer. Choose **Manage** next to the paired computer on the host to change agents or permissions. Removing a pairing leaves original conversations intact.

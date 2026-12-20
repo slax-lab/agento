@@ -298,3 +298,12 @@ test('recovery stream coalesces imported changes while preserving the original v
   assert.equal((await it.next()).done, true);
   assert.equal(recovery.listeners.size, 0);
 });
+
+test('native timeline nests child agents, ignores cycles and stale parent ids',()=>{
+  const child=(id:string,parent?:string)=>({task_id:id,child_agent_id:id,parent_agent_id:parent,status:'running',description:id});
+  const result=timelineView({turns:[],tasks:[child('one'),child('two','one'),child('three','four'),child('four','three'),child('five','absent')]},'test');
+  const tasks=result.trees[0].tasks;
+  assert.equal(tasks.length,5);
+  assert.equal(tasks[1].parent,tasks[0].id);
+  assert.equal(tasks.filter((x:any)=>x.parent).length,1);
+});

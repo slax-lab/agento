@@ -72,8 +72,16 @@ test('disabled operations reject stale requests before contacting agents', async
 
 test('migrate disabled suggestions and opt back into each provider independently', () => {
   const old = {features:savedFeatures({prediction:false, autoTitle:true})};
-  assert.deepEqual(old.features, {codexPrediction:false, kimiPrediction:false});
+  assert.deepEqual(old.features, {codexPrediction:false, kimiPrediction:false, claudePrediction:false});
   const next = configure(old, 'codexPrediction', true);
   for (const provider of ['codex','codex-local']) assert.equal(enabled(next, predictionKey(provider)), true);
   for (const provider of ['kimi','kimi-local','deepseek']) assert.equal(enabled(next, predictionKey(provider)), false);
+});
+
+test('phone artifact reads require downloads enabled and the mapped imported session', async()=>{
+  const source={rowIds:new Map([['key','id']]),rows:new Map([['id',{summary:{agentAvailable:true},row:{id:'key',provider:'openclaw'}}]]),preferences:{state:{features:{download:false}}},call:async(_:string,v:any)=>v.request};
+  await assert.rejects(phoneAction(source,'sessionOutput',{key:'key'}),/关闭/);
+  source.preferences.state.features.download=true;
+  await assert.rejects(phoneAction(source,'sessionOutput',{key:'other'}),/未提供/);
+  assert.deepEqual(await phoneAction(source,'sessionOutput',{key:'key',id:'abc'}),{op:'artifactBytes',id:'abc'});
 });

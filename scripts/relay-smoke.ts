@@ -1,6 +1,7 @@
 // Local end-to-end test: real Go relay + production host/mobile transports,
 // with deterministic Agent adapters. Never reads user accounts or runs tools.
 import assert from 'node:assert/strict';
+import { localAgentIDs } from '@agento/core/local-launch';
 import {DesktopAgent,DesktopHost} from '../apps/dsh-plugin/src/runtime/desktop';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -14,7 +15,7 @@ import { RelayMobile, type MobileState } from '@agento/transport/mobile';
 import { parsePairingLink, setTestRelay, type MobileCredentials, type RelaySocket } from '@agento/transport/protocol';
 import { RelayWorkspace, shareConversations } from '@agento/transport/workspace';
 import { AgentHub, type HubAdapter } from '@agento/core/hub';
-import type { ChatAgent } from '@agento/core/agent';
+import { noCapabilities, type ChatAgent } from '@agento/core/agent';
 import type { Frame, Session, Turn } from '@agento/core/kimi';
 
 let answered = '';
@@ -47,7 +48,8 @@ function agent(name: string): ChatAgent & HubAdapter {
     sessions: async () => ({ items: sessions, has_more: false }),
     createSession: async (_device, cwd) => { const id = randomBytes(8).toString('hex'), s = { id, title: '手机新建的对话', cwd, updated_at: new Date().toISOString() }; sessions.push(s); data.set(id, []); return s; },
     watch: (_device, id, frame, status) => { listeners.set(id!, frame); status('已连接'); emit(id!, { type: 'turns', agent_id: 'main', turns: data.get(id!) || [], has_more: true }); emit(id!, { type: 'interaction', interaction_id: 'demo-approval', kind: 'approval', status: 'pending', request: { tool_name: '测试审批', action: '这是联调数据，不会执行命令。' } }); return () => { listeners.delete(id!); }; },
-    send: async (_device, id, text, messageId) => {
+    send: async (_device, id, text, messageId, options) => {
+      if(options?.goal) emit(id,{type:'goal',goal:{objective:options.goal,status:'active'}});
       const turns = data.get(id)!; if (turns.some(t => t.turn_id === messageId)) return;
       const turn: Turn = { turn_id: messageId, ordinal: turns.length, status: 'running', items: [{ item_id: 'user-' + messageId, type: 'user_message', text }] };
       turns.push(turn); emit(id, { type: 'turn.started', turn });
@@ -61,7 +63,7 @@ function agent(name: string): ChatAgent & HubAdapter {
         emit(id, { type: 'item.ended', turn_id: messageId, item: question });
         return;
       }
-      turn.status = 'completed'; emit(id, { type: 'turn.ended', turn });
+      turn.status = 'ended'; turn.outcome = 'completed'; emit(id, { type: 'turn.ended', turn });
     },
     older: async () => ({ turns: [{ turn_id: 'older', ordinal: -1, items: [{ item_id: 'older-message', type: 'assistant_message', text: '更早的历史内容已加载。' }] }], has_more: false }),
     steer: async (_device, id, text) => {
@@ -110,14 +112,45 @@ const host: RelayHost = new RelayHost({ random, load: async () => saved, save: a
   command: (peer, method, params) => host.scope(peer)?desktopHost.request(peer,method,params):workspace.command(peer, method, params),
 });
 const local=agent('Local');
+const forwarded:string[]=[];
+local.controls=async()=>({...noCapabilities(),goal:true,goalControl:true,rollback:true,review:true,steer:true,compact:true,nativeActions:['usage','login']});
+Object.assign(local,{terminals:async (_device:string,id:string,cursor:string)=>({data:[{id,cursor}]})});
+local.goal=async(d,id,text)=>[d,id,text];
+local.lastCompletedTurn=async()=> 'initial';
+local.native=async(d,id,_cwd,r)=>r.op==='discover'?{actions:['usage','login']}:[d,id,r.op];
+local.review=async()=>({reviewThreadId:'review'});
+local.compact=async()=>{};
+local.revert=async()=>{};
 local.devices=async()=>({devices:[{device_id:'localhost',alias:'Codex',status:'online'}]});
-const desktopHub=new AgentHub({'codex-local':local},()=>{});
-const desktopHost=new DesktopHost(host,desktopHub,{'codex-local':local} as any,async(method,p)=>{
-  if(method==='send')return local.send('localhost','demo',p.text,p.messageId,p.options);
-  if(method==='create')return desktopHub.upsert(desktopHub.device(p.deviceId),await local.createSession('localhost',p.cwd));
+const kimiLocal=agent('Kimi');
+kimiLocal.devices=local.devices;
+local.predictPrompt=async (_device,id,turn)=>'Codex '+id+' '+turn.turn_id;
+kimiLocal.predictPrompt=async (_device,id,turn)=>'Kimi '+id+' '+turn.turn_id;
+const agents = {
+  'codex-local': local, 'kimi-local': kimiLocal, claude: agent('claude'),
+  'qwen-local': agent('qwen-local'), opencode: agent('opencode'), 'hermes-local': agent('hermes-local'),
+};
+for (const adapter of Object.values(agents)) adapter.devices = local.devices;
+const desktopHub:AgentHub=new AgentHub(agents,()=>desktopHost.syncTitles());
+const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,agents as any,async(method,p)=>{
+  if(method==='deviceOptions') return {models:[],actions:[],goal:true,dispatch:false,workspace:true};
+  const target=agents[(p.key?desktopHub.session(p.key):desktopHub.device(p.deviceId)).provider as keyof typeof agents];
+  if(method==='send')return target.send('localhost','demo',p.text,p.messageId,p.options);
+  if(method==='create')return desktopHub.upsert(desktopHub.device(p.deviceId),await target.createSession('localhost',p.cwd));
+  if(['review','compact','rollback','steer'].includes(method)){
+    assert.equal(p.key, JSON.stringify(['codex-local','localhost','demo']));
+    forwarded.push(method);return true;
+  }
   throw Error('Unexpected method');
 });
-const desktop=new DesktopAgent({socket,load:async()=>[],save:async()=>{},changed:()=>{},self:()=>undefined,
+desktopHost.activity = async request => request;
+for (const [name, adapter] of Object.entries(agents)) {
+  adapter.archivePage = async () => ({ items: [{ id:'archived', title:name, updated_at:new Date().toISOString() }], has_more:false });
+  adapter.unarchive = async (_,id) => ({ id, title:name, updated_at:new Date().toISOString() });
+}
+let savedDesktops:MobileCredentials[]=[];
+const desktop=new DesktopAgent({socket,load:async()=>structuredClone(savedDesktops),
+  save:async pairs=>{savedDesktops=structuredClone(pairs)},changed:()=>{},self:()=>undefined,
   pair:async(ticket,name)=>await (await fetch(server+'/v1/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,name})})).json()});
 workspace = new RelayWorkspace(hub, provider => clients[provider as keyof typeof clients], (peer, event, data) => { if (event === 'chat.patch') frames.patch++; if (event === 'chat') frames.full++; host.event(event, data, peer); });
 const cleanup = async () => {
@@ -161,7 +194,13 @@ try {
   host.revoke(secondCredentials.deviceId); await waitFor(() => revoked, 'immediate revocation');
   if (!external) {
     await desktopHub.restore();await desktopHub.refresh();
-    const deviceId=desktopHub.snapshot().devices[0].id;
+    const deviceId=desktopHub.snapshot().devices.find(d=>d.provider==='codex-local')!.id;
+    const kimiId=desktopHub.snapshot().devices.find(d=>d.provider==='kimi-local')!.id;
+    const first = kimiLocal.sessions;
+    kimiLocal.sessions = async (device, cursor) => cursor
+      ? { items:[{id:'older',title:'Earlier Kimi',updated_at:new Date(0).toISOString()}],has_more:false }
+      : { ...await first(device),has_more:true,next_page_token:'private-kimi-token' };
+    await desktopHub.loadDevice(kimiId);
     for (const write of [false,true]) {
       host.pair({deviceId,write});
       await waitFor(()=>!!hostState?.qr && !!hostState.desktop,'desktop offer');
@@ -169,22 +208,212 @@ try {
       await waitFor(()=>!!desktop.list()[0]?.online,'desktop grant');
       const device=desktop.list()[0].id;
       assert.equal((await desktop.sessions(device)).items[0].id,'demo');
-      await assert.rejects(desktop.call(device,'snapshot'),/不存在|未开放/);
+      await assert.rejects(desktop.call(device,'snapshot'),/不存在|未开放|仅可浏览/);
       const events:Frame[]=[];
       const stop=desktop.watch(device,'demo',f=>events.push(f),()=>{});
       await waitFor(()=>events.some(f=>f.type==='turns'),'desktop replay');
+      const controls=await desktop.controls(device,'demo');
+      const operations=[
+        ()=>desktop.review(device,'demo',{type:'uncommittedChanges'}),
+        ()=>desktop.compact(device,'demo'),
+        ()=>desktop.revert(device,'demo','initial','initial'),
+        ()=>desktop.steer(device,'demo','follow up','test-1'),
+      ];
       if(!write) {
+        assert.ok(controls.readOnly);
+        for(const op of operations)await assert.rejects(op,/仅可浏览/);
+        for(const op of ['goal','directory','sessionImage','attachment','native','workspaces','git'])
+          await assert.rejects(desktop.call(device,op,{id:'demo'}),/仅可浏览/);
+        assert.deepEqual(forwarded,[]);
         await assert.rejects(desktop.send(device,'demo','blocked','blocked'),/仅可浏览/);
         await assert.rejects(desktop.createSession(device,'/demo'),/不存在|仅可浏览/);
       }else{
+        for(const field of ['goal','goalControl','rollback','review','steer','compact'])assert.ok(controls[field],field);
+        assert.deepEqual(controls.nativeActions,['usage']);
+        assert.deepEqual(await desktop.native(device,'demo','/',{op:'discover'}),{actions:['usage']});
+        await assert.rejects(desktop.native(device,'demo','/',{op:'login'}),/未开放/);
+        assert.deepEqual(await desktop.goal(device,'demo','finish'),['localhost','demo','finish']);
+        assert.equal(await desktop.lastCompletedTurn(device,'demo'),'initial');
+        for(const op of operations)await op();
+        assert.deepEqual(forwarded,['review','compact','rollback','steer']);
         assert.ok((await desktop.createSession(device,'/demo/test')).id);
         await desktop.send(device,'demo','test','relay-write');
         await waitFor(()=>events.some(f=>f.type==='turn.ended'),'desktop stream');
+      }
+      if (write) {
+        await desktopHost.update(device,[deviceId,kimiId],[kimiId]);
+        await waitFor(()=>desktop.list()[0].agents?.length===2,'expand original grant');
+        const [old,extra]=(await desktop.devices()).devices;
+        assert.equal(old.device_id,device);
+        assert.equal(old.browseOnly,true);
+        await assert.rejects(desktop.send(device,'demo','no','downgraded'),/仅可浏览/);
+        await desktop.send(extra.device_id,'demo','test','upgraded');
+        await desktopHost.update(device,[kimiId],[kimiId]);
+        await waitFor(()=>desktop.list()[0].agents?.length===1,'narrow grant');
+        assert.equal((await desktop.devices()).devices[0].device_id,extra.device_id);
+        await assert.rejects(desktop.sessions(device));
+        await assert.rejects(desktopHost.update(device,[kimiId],[deviceId]));
+        await assert.rejects(desktopHost.update(device,[],[]));
+        assert.deepEqual(host.desktopGrant(device)?.deviceIds,[kimiId]);
+        console.log('PASS: change active grants in place, preserve old IDs and remove just one Agent.');
       }
       stop();await host.revoke(device);
       await waitFor(()=>!!desktop.list()[0]?.error,'desktop revoke');
       await desktop.remove(device);
     }
+    assert.throws(()=>desktopHost.pair([],false));
+    assert.throws(()=>desktopHost.pair([deviceId,'invalid'],true));
+    for (const write of [false,true]) {
+      desktopHost.pair([deviceId,kimiId,deviceId],write);
+      await waitFor(()=>!!hostState?.qr && !!hostState.desktop,'multi desktop offer');
+      await desktop.add(hostState!.qr);
+      await waitFor(()=>!!desktop.list()[0]?.online,'multi-agent discovery');
+      const [pair]=desktop.list();
+      const {devices}=await desktop.devices();
+      assert.equal(devices.length,2);
+      assert.ok(devices.every(d=>d.browseOnly===!write));
+      const [codex,kimi]=devices.map(d=>d.device_id);
+      assert.notEqual(codex,kimi);
+      await assert.rejects(desktop.sessions(pair.id),/未连接/);
+      assert.match((await desktop.sessions(codex)).items.find((s:Session)=>s.id==='demo').title,/Local/);
+      assert.match((await desktop.sessions(kimi)).items.find((s:Session)=>s.id==='demo').title,/Kimi/);
+      assert.equal((await desktop.archivePage(kimi)).items[0].title,'kimi-local');
+      assert.equal((await desktop.archivePage(codex)).items[0].title,'codex-local');
+      if (write) assert.deepEqual((await desktop.terminals(codex,'demo','page2')).data,[{id:'demo',cursor:'page2'}]);
+      else await assert.rejects(desktop.terminals(codex,'demo'),/仅可浏览/);
+      await assert.rejects(desktop.terminals(kimi,'demo'));
+      if (!write) {
+        const firstPage=await desktop.sessions(kimi);
+        assert.equal(firstPage.has_more,true);
+        assert.equal(firstPage.next_page_token,'more');
+        const next=await desktop.sessions(kimi,firstPage.next_page_token);
+        assert.equal(next.has_more,false);
+        assert.ok(next.items.some((s:Session)=>s.id==='older'));
+        assert.equal((await desktop.sessions(codex)).items.some((s:Session)=>s.id==='older'),false);
+      }
+      const request = { action:'child', key:'untrusted', child:'sub', deviceId:'other' };
+      if (write) {
+        assert.deepEqual(await desktop.call(kimi,'activity',{id:'demo',request}),
+          {action:'child',key:JSON.stringify(['kimi-local','localhost','demo']),child:'sub'});
+        await assert.rejects(desktop.call(codex,'activity',{id:'demo',request:{action:'localSave'}}),/未开放/);
+        await desktop.unarchive(kimi,'archived');
+        assert.equal((await desktop.sessions(kimi)).items.find((s:Session)=>s.id==='archived')?.title,'kimi-local');
+        assert.equal((await desktop.sessions(codex)).items.some((s:Session)=>s.id==='archived'),false);
+      } else {
+        await assert.rejects(desktop.unarchive(kimi,'archived'),/仅可浏览/);
+        await assert.rejects(desktop.call(codex,'activity',{id:'demo',request}),/仅可浏览/);
+      }
+      const left:Frame[]=[],right:Frame[]=[];
+      const stopLeft=desktop.watch(codex,'demo',f=>left.push(f),()=>{});
+      const stopRight=desktop.watch(kimi,'demo',f=>right.push(f),()=>{});
+      desktop.setSuggestions(codex,'demo',true);
+      desktop.setSuggestions(kimi,'demo',true);
+      await waitFor(()=>left.some(f=>f.type==='turns') && right.some(f=>f.type==='turns'),'same-ID replay');
+      if (write) {
+        await Promise.all([desktop.send(kimi,'demo','right','for-kimi'),desktop.send(codex,'demo','left','for-codex')]);
+        desktop.setSuggestions(codex,'demo',true);
+      desktop.setSuggestions(kimi,'demo',true);
+      await waitFor(()=>left.some(f=>f.type==='turn.ended') && right.some(f=>f.type==='turn.ended'),'parallel agent sends');
+        assert.deepEqual(left.filter(f=>f.type==='turn.ended').map(f=>f.turn.turn_id),['for-codex']);
+        assert.deepEqual(right.filter(f=>f.type==='turn.ended').map(f=>f.turn.turn_id),['for-kimi']);
+        await waitFor(()=>left.some(f=>f.type==='prompt_suggestion') && right.some(f=>f.type==='prompt_suggestion'),'same-ID suggestions');
+        const suggestions=(frames:Frame[])=>frames.filter(f=>f.type==='prompt_suggestion').map(f=>f.text);
+        assert.deepEqual(suggestions(left),['Codex demo for-codex']);
+        assert.deepEqual(suggestions(right),['Kimi demo for-kimi']);
+        desktop.setSuggestions(codex,'demo',false);
+        await desktop.send(codex,'demo','no suggestion','skip-codex');
+        await desktop.send(kimi,'demo','another','second-kimi');
+        await waitFor(()=>suggestions(right).length===2,'independent native preferences');
+        assert.equal(suggestions(left).length,1);
+        desktopHub.setTitle(JSON.stringify(['kimi-local','localhost','demo']),'Kimi live title');
+        await waitFor(()=>right.some(f=>f.type==='session.title' && f.title==='Kimi live title'),'live title');
+        assert.equal(left.some(f=>f.type==='session.title'),false);
+        const child=await desktop.createSession(kimi,'/new');
+        assert.equal((await desktop.sessions(codex)).items.some((s:Session)=>s.id===child.id),false);
+      } else {
+        await assert.rejects(desktop.call(kimi,'suggestions',{id:'demo',enabled:true}),/仅可浏览/);
+        for(const d of [codex,kimi]) await assert.rejects(desktop.send(d,'demo','no','bad'),/仅可浏览/);
+      }
+      stopLeft();stopRight();
+      host.revoke(pair.id);
+      await waitFor(()=>!!desktop.list()[0]?.error,'multi revoke');
+      await desktop.remove(pair.id);
+      assert.deepEqual((await desktop.devices()).devices,[]);
+    }
+    assert.throws(()=>desktopHost.pair([deviceId],true,[kimiId]),/本次共享/);
+    desktopHost.pair([deviceId,kimiId],true,[deviceId]);
+    await waitFor(()=>!!hostState?.qr && !!hostState.desktop,'mixed desktop offer');
+    const offer=hostState!.desktop!;
+    assert.equal(offer.write,false);
+    assert.deepEqual(offer.writeIds,[deviceId]);
+    await desktop.add(hostState!.qr);
+    await waitFor(()=>!!desktop.list()[0]?.online,'mixed pairing');
+    const mixed=desktop.list()[0];
+    const [writer,viewer]=(await desktop.devices()).devices;
+    assert.deepEqual([writer.browseOnly,viewer.browseOnly],[false,true]);
+    assert.deepEqual(desktopHost.grants(mixed.id)?.agents.map(a=>a.write),[true,false]);
+    await desktop.send(writer.device_id,'demo','writer','mixed-write');
+    await assert.rejects(desktop.send(viewer.device_id,'demo','blocked','mixed-read'),/仅可浏览/);
+    await assert.rejects(desktop.call(viewer.device_id,'newWorktree',{write:true,cwd:'/demo/project'}),/仅可浏览/);
+    await assert.rejects(desktop.call(viewer.device_id,'sharingOptions',{write:true,cwd:'/demo/project'}),/仅可浏览/);
+    await assert.rejects(desktop.unarchive(viewer.device_id,'archived'),/仅可浏览/);
+    await assert.rejects(desktop.answer(viewer.device_id,'demo','approval',{decision:'approved'}),/仅可浏览/);
+    assert.ok((await desktop.sessions(viewer.device_id)).items.length);
+    await host.revoke(mixed.id);
+    await waitFor(()=>!!desktop.list()[0]?.error,'mixed revoke');
+    await desktop.remove(mixed.id);
+    const all = localAgentIDs.map(provider=>desktopHub.snapshot().devices.find(d=>d.provider===provider)!.id);
+    desktopHost.pair(all,false,all.filter((_,i)=>i%2===0));
+    await waitFor(()=>!!hostState?.qr && !!hostState.desktop,'full desktop offer');
+    await desktop.add(hostState!.qr);
+    await waitFor(()=>!!desktop.list()[0]?.online,'full pairing');
+    const complete=desktop.list()[0];
+    const group=(await desktop.devices()).devices;
+    assert.deepEqual(group.map(d=>d.host_name),localAgentIDs);
+    assert.equal(new Set(group.map(d=>d.device_id)).size,all.length);
+    await Promise.all(group.map(async (entry,i)=>{
+      assert.equal(entry.browseOnly, i%2!==0);
+      assert.equal((await desktop.deviceOptions(entry.device_id)).goal,!entry.browseOnly);
+      const archive=await desktop.archivePage(entry.device_id);
+      assert.equal(archive.items[0].title,localAgentIDs[i]);
+      const send=desktop.send(entry.device_id,'demo','fixture','all-'+i);
+      if (entry.browseOnly) await assert.rejects(send,/仅可浏览/);
+      else await send;
+    }));
+    // A receiver restart must rediscover the whole set from one stored pairing.
+    assert.equal(savedDesktops.length,1);
+    desktop.suspend();
+    assert.equal(await desktop.restore(),true);
+    await waitFor(()=>!!desktop.list()[0]?.online,'rediscover all six after restart');
+    assert.deepEqual((await desktop.devices()).devices,group);
+    await desktopHost.update(complete.id,all.slice(1),all.slice(1));
+    await waitFor(()=>desktop.list()[0]?.agents?.length===all.length-1,'remove just one of six');
+    const retained=(await desktop.devices()).devices;
+    assert.deepEqual(retained.map(d=>d.device_id),group.slice(1).map(d=>d.device_id));
+    await assert.rejects(desktop.send(group[0].device_id,'demo','removed','gone'),/未连接/);
+    await Promise.all(retained.map((d,i)=>desktop.send(d.device_id,'demo','restored','restored-'+i)));
+    const goals=retained.filter(d=>['qwen-local','hermes-local'].includes(d.host_name!));
+    assert.equal(goals.length,2);
+    const observed=goals.map(()=>[] as string[]);
+    const ready=new Set<number>();
+    const stopGoals=goals.map((d,i)=>desktop.watch(d.device_id,'demo',frame=>{
+      if(frame.type==='turns')ready.add(i);
+      if(frame.type==='goal')observed[i].push(frame.goal.objective);
+    },()=>{}));
+    try{
+      await waitFor(()=>ready.size===2,'both goal subscriptions');
+      await Promise.all(goals.map((d,i)=>desktop.send(d.device_id,'demo','objective','goal-'+i,{goal:'target-'+i})));
+      await waitFor(()=>observed.every(list=>list.length>0),'native goal events');
+      assert.deepEqual(observed,[['target-0'],['target-1']]);
+    }finally{for(const stop of stopGoals)stop()}
+    console.log('PASS: independent Qwen and Hermes goals over the same pairing and session ID.');
+    console.log('PASS: six agents restored after restart, one removed, five still writable with unchanged IDs.');
+    await host.revoke(complete.id);
+    await waitFor(()=>!!desktop.list()[0]?.error,'full revoke');
+    await desktop.remove(complete.id);
+    console.log('PASS: all six providers on one pairing, same session ID, alternating read and execute.');
+    console.log('PASS: mixed grants across a single connection isolate sends, approvals, restores and Kanban.');
+    console.log('PASS: one pairing, independent agents with the same session ID, concurrent sends, read-only and revoke.');
     console.log('PASS: scoped desktop pairing, read-only rejection, create, stream and revocation.');
   }
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);

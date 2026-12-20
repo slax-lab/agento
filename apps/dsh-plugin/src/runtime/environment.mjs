@@ -150,7 +150,10 @@ export class Environment {
         return structuredClone(this.local.catalog());
       case 'localArtifact':
         return artifact(p.path, p.cwd);
+      case 'claudeArchives':
+      case 'claudeRestore':
       case 'claudeSessions':
+      case 'claudeFork':
       case 'claudeManage':
       case 'claudeHistory':
         return history(home, kind, p);

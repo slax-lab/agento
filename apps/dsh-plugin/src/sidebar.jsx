@@ -2,7 +2,7 @@ import { ForkDialog, forkChooser } from './fork-dialog.jsx';
 import { enabled, featureScope } from './enhancements.mjs';
 import { FolderDialog, registerMenus } from './folder-menu.jsx';
 import { flatGroup, folderPrefix } from './folders.mjs';
-import { acpAgentIDs } from '@agento/core/local-launch';
+import { nativeCLIIDs } from '@agento/core/local-launch';
 import { folderSignals } from './folder-status.mjs';
 import { attentionOf } from './agent-activity.mjs';
 import { pendingLabel } from './agent-activity.jsx';
@@ -43,7 +43,7 @@ function SessionOrigin({ sessionId, useSessions }) {
 
 function SessionMark({ sessionId, useSessions }) {
   const origin = useSessions(list => rowOrigin(list, sessionId));
-  const src = origin && brandIcon(origin.provider);
+  const src = origin && brandIcon(origin.sourceProvider || origin.provider);
   if (!src) return null;
   return <img data-ac-agent-mark="" src={src} alt={origin.agent} draggable={false} width={16} height={16} />;
 }
@@ -196,9 +196,9 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
   ctx.effect(() => () => clearTimeout(hide));
   if (ctx.sessions.fork) extend(ctx, ctx.sessions, 'fork',
     original => trackFork(request => {
-      // Local ACP can create a child but has no independent rename command.
+      // The local CLI can create a child but has no independent rename command.
       const provider = rowOrigin(ctx.sessions.list.getSnapshot(), request.sessionId)?.provider;
-      return original(acpAgentIDs.includes(provider) ? { ...request, increaseTitle: false } : request);
+      return original(nativeCLIIDs.includes(provider) ? { ...request, increaseTitle: false } : request);
     }, child => ctx.uiWorkspace.openSession(child), publish, chooser.choose));
 
   let revision = 0;

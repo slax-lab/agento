@@ -17,6 +17,8 @@ const engine = await build({
   platform: 'node',
   format: 'iife',
   globalName: 'ACEngine',
+  // The Claude session SDK uses createRequire(import.meta.url) under Node.
+  define: { 'import.meta.url': '__filename' },
   target: 'node22',
   external: ['bufferutil', 'utf-8-validate'],
   write: false,
@@ -36,6 +38,8 @@ for (const file of ['gateway.mjs', 'registry.mjs', 'runtime.mjs'])
 for (const file of ['cordis.patch.yml', 'README.md', 'README.zh-CN.md', 'icon.svg', 'locale'])
   await cp(file, stage + '/' + file, { recursive: true });
 await cp('../../LICENSE', stage + '/LICENSE');
+const claudeSDK = createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk');
+await cp(resolve(claudeSDK, '../LICENSE.md'), stage + '/CLAUDE-SDK-LICENSE');
 await build({
   entryPoints: ['src/host.mjs'],
   outfile: stage + '/host.mjs',

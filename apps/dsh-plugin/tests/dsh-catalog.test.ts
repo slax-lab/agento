@@ -100,6 +100,16 @@ test('grouped selections in an existing Kimi session cannot cross providers', as
   await selectModel(source, { ...selected, sessionId: 'id' });
   assert.equal(source.selections.get('id').model, 'slax/b');
 });
+test('forwarded models show their actual Agent and route back over the original connection', () => {
+  const row = {id:'key', provider:'relay',sourceProvider:'kimi-local',deviceId:'remote',remoteId:'session'};
+  const source = { selections:new Map(),rows:new Map([['id',{row}]]),
+    index:{devices:[{id:'remote',provider:'relay',name:'Studio',status:'online',access:'ready'}]} };
+  const result = describe(source,'id',{provider:'relay',online:true,models:[{id:'custom'}],approvals:[]});
+  assert.equal(result.access.provider,'kimi-local');
+  assert.equal(result.catalog.groups[0].name,'Kimi Code');
+  assert.equal(result.selected.provider,'agent-connect/relay');
+});
+
 test('a projected blank only changes native Agent membership in this window', () => {
   const original = { items: [
     { workspaceId: 'agent-connect-view/dsh', sessionIds: ['local', 'draft'] },

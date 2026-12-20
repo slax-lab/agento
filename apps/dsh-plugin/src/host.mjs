@@ -1,5 +1,7 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { dispatchDraft } from './draft-routing.mjs';
 import { nativeProjects } from './native-projects.mjs';
+import { messageProgress } from './delegated-turn.mjs';
 import { sharedAgent } from './shared-agent.mjs';
 import { enabled, predictionKey } from './enhancements.mjs';
 import { phoneAction } from './phone-actions.mjs';
@@ -262,7 +264,8 @@ export class SessionSource {
     this.images = new AssistantImages(this);
     this.media = new MediaHistory(ctx, this.attachments, (id, turn, item, fileId) => {
       const row = this.rows.get(id)?.row;
-      if (row?.provider?.startsWith('kimi')) return this.call('kimiAttachment', {key:row.id, turn, item, fileId});
+      const method = {kimi:'kimiAttachment',dsh:'dshAttachment'}[agentProfile(row).protocol];
+      if(method) return this.call(method, {key:row.id,turn,item,fileId});
     });
     this.factory = factory;
     this.git = new GitReviews(this);
@@ -294,7 +297,7 @@ export class SessionSource {
   }
   reconnecting(id) {
     const origin = this.rows.get(id)?.summary.projections?.values?.agentConnectOrigin;
-    if (origin?.local || !['codex', 'kimi'].includes(origin?.provider)) return false;
+    if (origin?.local || !['codex', 'kimi', 'relay'].includes(origin?.provider)) return false;
     const live = this.threads.get(id)?.live;
     return live === false || (live !== true && !!origin.reconnecting);
   }
@@ -747,14 +750,15 @@ export class SessionSource {
       const original = history?.turns().find(t => t.turn_id === turn);
       if (!turn || !original || original.status === 'running' || !history.closed.has(turn))
         throw Error('请从已完成的轮次分叉');
-      if (row.provider?.startsWith('kimi')) {
+      const forkPoint = agentProfile(row).forkPoint;
+      if (forkPoint === 'number') {
         // Kimi indexes daemon turns by turn_number. DSH seq and the UI
         // ordinal both change with pagination and are not valid indices.
         const index = original.turn_number;
         if (Number.isSafeInteger(index) && index >= 0) turn = String(index);
         else if (!row.isRunning && history.keys.at(-1)?.turnId === turn) turn = undefined;
         else throw Error('该轮缺少 Kimi 的分叉编号，请更新远程 Kimi 或分叉完整对话');
-      } else if (!['codex', 'codex-local'].includes(row.provider)) {
+      } else if (forkPoint !== 'turn') {
         if (history.keys.at(-1)?.turnId !== turn) throw Error('该 Agent 只支持分叉完整对话');
         turn = undefined;
       }
@@ -795,7 +799,7 @@ export class SessionSource {
   }
   watchThread(thread) {
     thread.watchFailed = false;
-    const option = predictionKey(thread.history.row.provider);
+    const option = predictionKey(thread.history.row);
     const watch = this.call('watch', { key: thread.history.row.id,
       ...(option && !enabled(this.preferences?.state, option) && { prediction: false }) });
     thread.watch = watch;
@@ -1009,7 +1013,7 @@ export class SessionSource {
       const { attachments, blocks } = resolved;
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
       const steer = request.mode === 'steer';
-      if (steer && attachments.length && !['codex','codex-local','kimi','kimi-local'].includes(row.provider)) throw Error('追加指令仅支持文本');
+      if (steer && attachments.length && !['codex','kimi','dsh'].includes(agentProfile(row).protocol)) throw Error('追加指令仅支持文本');
       const mediaId = await this.media.remember(id, blocks);
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
@@ -1208,6 +1212,46 @@ export function apply(ctx) {
     unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
+    async checkTarget({deviceId,worktree,additionalDirs}){
+      await source.start();
+      const d=(await source.call('index')).devices.find(x=>x.id===deviceId);
+      if(d?.access!=='ready'||d.status!=='online'||d.reconnecting)throw Error('目标设备未就绪');
+      if(d.browseOnly)throw Error('此配对只允许浏览，请在共享端为该 Agent 开启执行权限');
+      const { checkout } = agentProfile(d);
+      if(worktree && !checkout)
+        throw Error('该设备无法创建独立工作树');
+      if(worktree && additionalDirs?.length && checkout === 'single')
+        throw Error('该 Agent 一次仅支持一个工作树');
+    },
+    registerBoard(fn){
+      source.phoneBoard=fn;
+      return ()=>{if(source.phoneBoard===fn)source.phoneBoard=undefined};
+    },
+    async prepareCheckout({deviceId,cwd,additionalDirs,model}){
+      await source.start();
+      const out=await source.call('newWorktree',{deviceId,cwd,additionalDirs,model});
+      const roots=[cwd,...(additionalDirs||[])],dest=[out.cwd,...(out.additionalDirs||[])];
+      if(roots.length!==dest.length||dest.some(p=>!p?.startsWith('/')||p==='/'||roots.some(r=>r===p||p.startsWith(r+'/')||r.startsWith(p+'/'))))throw Error('无法核对新的工作树');
+      return out;
+    },
+    async dispatchCheckout({deviceId,key,cwd,model,text,requestKey}){
+      const index=await source.call('index');
+      const row=index.sessions.find(s=>s.id===key&&s.deviceId===deviceId&&s.cwd===cwd);
+      if(!row||row.isRunning||agentProfile(row).protocol !== 'kimi'||row.needsAttention)throw Error('新工作树对话不可用');
+      source.updateIndex(index);
+      const id=sessionId(key);
+      source.recordDelegated([id]);
+      const {thread,done}=source.acquire(id);
+      try{
+        await thread.watch;
+        const deadline=Date.now()+15000;
+        while(!thread.live&&!thread.closed&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,150));
+        if(!thread.live||thread.closed)throw Error('工作树会话未连接');
+        if(thread.history.conversation.turns.some(t=>t.items.some(i=>i.type==='user_message')))throw Error('新工作树已被使用');
+        await source.call('send',{key,messageId:requestKey,delegated:true,text,options:{model:model||undefined}});
+        return {sessionId:id};
+      }finally{done()}
+    },
     async dispatchTask(input) {
       await source.start();
       const result = await dispatchDraft(ctx,source,input,true);
@@ -1217,6 +1261,7 @@ export function apply(ctx) {
     recordDelegated: ids => source.recordDelegated(ids),
     nativeRoots: source.nativeRoots,
     sharedAgent: sharedAgent(source),
+    messageProgress: (id, marker) => messageProgress(source,id,marker),
     terminalOwner: id => terminalOwner(ctx,source,id),
     changes: {
       summary: (id, seq) =>

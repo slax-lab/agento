@@ -1,3 +1,4 @@
+import { agentProfile, forwardingPeer } from './agent-profiles';
 import { interrupted, type Device, type Frame, type Item, type Session } from './kimi';
 import { classifyFailure } from './request-governor';
 
@@ -20,6 +21,7 @@ export const providers = [
 ] as const;
 export type ProviderID = typeof providers[number]['id'];
 export type HubAdapter = {
+  initialTitle?(device:string,session:string):Promise<string|null>;
   restore(): Promise<boolean>; readonly authorized?: boolean;
   /** Retry a saved identity after a transport error, never start a login. */
   readonly retryRestore?: boolean;
@@ -42,7 +44,7 @@ function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
     typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
 }
-export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -71,7 +73,7 @@ export const byUserMessage = (a: HubSession, b: HubSession) =>
 export function sessionMetadata(device: HubDevice, session: Session): HubSession {
   const id = identity(device.provider, device.remoteId, session.id);
   const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
-  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
+  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
     ...(session.pending_interaction === 'question' || session.pending_interaction === 'approval'
       ? { pendingKind: session.pending_interaction } : {}), cached: false };
 }
@@ -116,6 +118,10 @@ export class AgentHub {
     const record = { id, name: d.name, provider: d.provider, remoteId: d.remoteId };
     persist([...this.removedDevices(), record]);
     this.removed.set(id, record);
+    this.dropDevice(id);
+    this.emit();
+  }
+  private dropDevice(id: string) {
     this.kimiChecks.delete(id);
     this.devices.delete(id);
     this.cursors.delete(id);
@@ -123,6 +129,17 @@ export class AgentHub {
     this.failures.delete(id);
     this.catchUp.delete(id);
     for (const [key, row] of this.sessions) if (row.deviceId === id) this.sessions.delete(key);
+  }
+  forgetForwarding(peer: string) {
+    this.forgetForwardedAgents([...this.devices.values()].filter(d =>
+      d.provider === 'relay' && forwardingPeer(d.remoteId) === peer).map(d => d.remoteId));
+  }
+  forgetForwardedAgents(ids: string[]) {
+    // Invalidate in-flight discovery, but leave other computers and watches intact.
+    this.generations.set('relay', (this.generations.get('relay') || 0) + 1);
+    for (const d of this.devices.values()) {
+      if (d.provider === 'relay' && ids.includes(d.remoteId)) this.dropDevice(d.id);
+    }
     this.emit();
   }
   restoreDevice(id: string, persist: (devices: RemovedDevice[]) => void) {
@@ -334,9 +351,9 @@ export class AgentHub {
         const before = versions.get(key);
         const newer = current && before?.readVersion !== current.readVersion;
         const renamed = current && before && before.title !== current.title;
-        // A slow Kimi list must not turn a newer live start into an idle
+        // A slow list response must not turn a newer live start into an idle
         // transition (and manufacture an unread completion), or vice versa.
-        const live = device.provider.startsWith('kimi') && current && (before?.isRunning !== current.isRunning ||
+        const live = agentProfile(device).partialActivity && current && (before?.isRunning !== current.isRunning ||
           before?.needsAttention !== current.needsAttention || before?.pendingKind !== current.pendingKind);
         this.upsert(device, newer || renamed || live ? {
           ...session,
@@ -347,14 +364,14 @@ export class AgentHub {
         } : session, false);
       }
       if (!cursor) {
-        const codex = device.provider === 'codex' || device.provider === 'codex-local';
+        const codex = agentProfile(device).protocol === 'codex';
         // A restarting app-server can return one empty thread/list. Wait for
         // a second complete empty list, but always apply explicit archives.
         const empty = codex && !page.items.length && !page.has_more;
         if (device.provider === 'kimi' || device.provider === 'kimi-local') {
           this.checkKimiIndex(device, page, versions);
         } else if (!codex || page.items.length || (empty && this.emptyListings.has(id))) {
-          this.prune(device, page.items, !(page.has_more && page.next_page_token), codex);
+          this.prune(device, page.items, !(page.has_more && page.next_page_token), codex && device.provider !== 'relay');
         }
         if (empty) this.emptyListings.add(id); else if (page.items.length || page.has_more) this.emptyListings.delete(id);
         // Do not hold fresh rows behind a second, potentially slow archive RPC.
@@ -386,6 +403,12 @@ export class AgentHub {
         void this.loadDevice(id);
     }
   }
+  // A forwarding peer must never treat another device's cursor as its own,
+  // or assume the cached subset is a complete inventory while we reconnect.
+  listingIncomplete(id: string) {
+    const device = this.devices.get(id);
+    return !device?.syncedAt || !!device.error || device.loading || this.cursors.has(id);
+  }
   async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
   online(id: string) { return this.devices.get(id)?.status === 'online'; }
   // Real, incoming chat traffic can overtake a stale device list. Do not
@@ -393,6 +416,10 @@ export class AgentHub {
   observeLiveMessage(key: string, frame: Frame) {
     const session = this.sessions.get(key);
     if (!session || session.remoteId !== frame.session_id || frame.history_replay) return;
+    if (frame.type === 'session.title' && typeof frame.title === 'string' && frame.title.trim()) {
+      this.setTitle(key, frame.title.trim().slice(0,200));
+      return;
+    }
     const d = this.devices.get(session.deviceId);
     if (!d || d.status === 'online' || d.access !== 'ready' || (d.provider !== 'kimi' && d.provider !== 'codex')) return;
     const snapshot = d.provider === 'kimi' && d.status === 'unknown' && frame.type === 'turns';
@@ -411,7 +438,7 @@ export class AgentHub {
     const id = value.id;
     const previous = this.sessions.get(id);
     // Partial updates (for example, a rename) are not a terminal event.
-    if (previous && device.provider.startsWith('kimi') && session.activity == null) {
+    if (previous && agentProfile(device).partialActivity && session.activity == null) {
       value.isRunning = previous.isRunning;
       if (session.pending_interaction == null) {
         value.needsAttention = previous.needsAttention;
@@ -433,7 +460,7 @@ export class AgentHub {
     // Kimi's unselected device socket sends session.updated, not turn items.
     // A new last_prompt identifies the send. The following idle event can
     // carry a newer updated_at with the same prompt and must not promote it.
-    const changedPrompt = device.provider.startsWith('kimi') && previous && value.preview &&
+    const changedPrompt = agentProfile(device).protocol === 'kimi' && previous && value.preview &&
       value.preview !== previous.preview && (previous.preview || session.activity === 'turn') &&
       Date.parse(value.updatedAt) >= Date.parse(previous.updatedAt);
     const sent = Date.parse(session.user_message_at ?? (changedPrompt ? value.updatedAt : ''));
@@ -514,8 +541,30 @@ export class AgentHub {
       this.remove(identity(device.provider, device.remoteId, session.id));
     else this.upsert(device, session);
   }
-  remove(id: string) { if (this.sessions.delete(id)) this.emit(); }
+  remove(id: string) { this.untitled.delete(id); if (this.sessions.delete(id)) this.emit(); }
+  // Only an explicit creation can arm a title request. Replaying history or
+  // receiving another client's activity must never trigger model work.
+  private untitled = new Map<string,string>();
+  expectFirstMessage(row: HubSession) {
+    if (!this.adapters[row.provider]?.initialTitle) return;
+    this.untitled.set(row.id,row.title);
+    if (this.untitled.size>256) this.untitled.delete(this.untitled.keys().next().value!);
+  }
+  acceptedMessage(id:string, text:string) {
+    const expected=this.untitled.get(id);
+    if(expected===undefined)return;
+    this.untitled.delete(id);
+    const row=this.sessions.get(id);
+    if(!row || row.title!==expected || !visiblePrompt(text))return;
+    const device=this.devices.get(row.deviceId);
+    if(device?.access!=='ready')return;
+    void this.adapters[row.provider]?.initialTitle?.(device.remoteId,row.remoteId).then(title=>{
+      if(typeof title==='string' && title.trim() && this.sessions.get(id)?.title===expected)
+        this.setTitle(id,title.trim().slice(0,200));
+    }).catch(()=>console.warn('[Agento] Native title unavailable for '+row.provider));
+  }
   setTitle(id: string, title: string) {
+    this.untitled.delete(id);
     const row = this.session(id);
     if (row.title !== title) {
       this.sessions.set(id, { ...row, title });

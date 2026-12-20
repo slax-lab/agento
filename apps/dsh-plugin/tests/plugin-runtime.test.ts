@@ -54,6 +54,17 @@ test('only projected settings and QR images reach DSH, and shutdown invalidates 
     const state = await env.phoneInfo();
     assert.match(state.image ?? '', /^iVBOR/);
     assert.equal('qr' in state, false);
+    const desktop = { deviceId: 'codex-local', write: false };
+    env.emit('relay', { desktop, qr: 'agento-desktop:example', connected: true });
+    const shared = await env.phoneInfo();
+    assert.equal(shared.image, undefined);
+    assert.equal(shared.link, 'agento-desktop:example');
+    assert.deepEqual(shared.desktop, desktop);
+    env.emit('relay', { qr: 'ac2:next', connected: true });
+    const mobile = await env.phoneInfo();
+    assert.equal(mobile.link, undefined);
+    assert.equal(mobile.desktop, undefined);
+    assert.notEqual(mobile.image, state.image);
     assert.deepEqual(out[0], ['agentSettings', {
       localAgents: { claude: false }, installed: { claude: false }, fullAccess: { claude: true },
     }]);

@@ -65,7 +65,7 @@ export function registerPreferences(ctx, source) {
                     thread.mirror?.update(thread, { optionsChanged: true, paged: true });
                 }
                 if (input.key === 'dispatch') await source.runtime?.call('dispatchSetting', { enabled: input.enabled });
-                if (input.key === 'codexPrediction' || input.key === 'kimiPrediction')
+                if (input.key.endsWith('Prediction'))
                   await source.runtime?.call('predictions', { key: input.key, enabled: input.enabled });
               } else if (input.action !== undefined) {
                 const id = input.sessionId;
@@ -103,6 +103,8 @@ export function registerPreferences(ctx, source) {
                   if (disconnect !== true && (typeof token !== 'string' || typeof url !== 'string' ||
                     url.length > (provider === 'openclaw' ? 16384 : 2048) || typeof username !== 'string')) throw Error('请检查连接参数');
                   await source.call('cloudSave', { provider, url, username, token, disconnect,
+                    ...(provider==='openclaw'&&input.admin===true&&{admin:true}),
+                    ...(provider==='openclaw'&&input.approvals===true&&{approvals:true}),
                     ...(provider === 'hermes-web' && input.hermesAuth === 'webapp' && { hermesAuth: 'webapp' }) });
                   source.updateIndex(await source.call('index'));
                 } else if (action === 'login' && ['kimi', 'codex'].includes(provider)) {

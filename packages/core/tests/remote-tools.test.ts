@@ -80,3 +80,16 @@ test('Codex registers the tool only on enabled thread/start and responds only to
   assert.equal(replies[0].value.success, true);
   assert.deepEqual(JSON.parse(replies[0].value.contentItems[0].text), { device: 'device', thread: '2', args: { action: 'targets' } });
 });
+
+test('named delegation resolves the actual forwarded agent and omits read-only peers', async () => {
+  const {devices,tools} = fixture();
+  Object.assign(devices[0],{provider:'relay',hostName:'kimi-local'});
+  Object.assign(devices[1],{provider:'relay',hostName:'codex-local'});
+  tools.begin('parent','@Kimi Code inspect');
+  assert.deepEqual(tools.available('parent'),[{agent:'Kimi Code',deviceId:'0',name:'Mac',projects:['/repo']}]);
+  Object.assign(devices[0],{browseOnly:true});
+  assert.deepEqual(tools.available('parent'),[]);
+  tools.begin('parent','@Agent inspect');
+  assert.deepEqual(tools.available('parent'),[{agent:'Codex',deviceId:'1',name:'Mac',projects:['/repo']}]);
+  tools.end('parent');
+});

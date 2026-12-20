@@ -36,6 +36,27 @@ test('remote archive filters load on demand, deduplicate pages and retain only a
   assert.equal(s.archives.rows.size, 0);
 });
 
+test('local and forwarded archives honor the underlying Agent and isolate identical IDs', async () => {
+  const s = new SessionSource({ emit() {} });
+  const devices = ['kimi-local', 'codex-local', 'claude', 'opencode', 'qwen-local', 'hermes-local'].flatMap(provider => [
+    { ...device, provider, id: provider, remoteId: 'localhost' },
+    { ...device, provider: 'relay', id: 'pair:' + provider, hostName: provider, remoteId: 'pair:' + provider },
+  ]);
+  const requested: string[] = [];
+  s.call = async (_: string, {deviceId}: {deviceId:string}) => {
+    requested.push(deviceId);
+    const target = devices.find(d => d.id === deviceId)!;
+    return {rows:[{...archived, id:deviceId + '-old', deviceId, provider:target.provider}]};
+  };
+  s.updateIndex({devices, sessions:[]});
+  await s.archives.refresh();
+  assert.equal(s.archives.rows.size, 8);
+  assert.equal(requested.length, 8);
+  assert.ok(requested.includes('pair:kimi-local'));
+  assert.ok(requested.includes('kimi-local'));
+  assert.ok(!requested.includes('pair:hermes-local'));
+});
+
 test('late archive reads cannot repopulate a revoked device', async () => {
   const s = new SessionSource({ emit() {} });
   let finish!: () => void;

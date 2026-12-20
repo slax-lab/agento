@@ -1,0 +1,78 @@
+import { agentProfile } from '@agento/core/agent-profiles';
+
+const user = (item) => item.type === 'user_message';
+const streaming = (turn) => turn.status === 'running' || turn.turn_id === 'stream';
+
+// Stream JSON persists one record per message. Its opener ends before the
+// first tool even runs. Only the result of this invocation can finish it.
+function streamTurn(turns, start) {
+  const opener = turns[start];
+  const messages = [opener];
+  for (let i = start + 1; i < turns.length; i++) {
+    const next = turns[i];
+    if (next.items.some(user)) break;
+    messages.push(next);
+  }
+  const last = messages.at(-1);
+  const live = messages.some(streaming);
+  const ended = !live && !!(last.outcome || last.error);
+  const final = ended ? last.items.filter((i) => i.type === 'assistant_message') : [];
+  return {
+    ...opener,
+    status: ended ? 'ended' : 'running',
+    outcome: ended ? last.outcome : undefined,
+    error: last.error,
+    items: [...opener.items.filter(user), ...final],
+  };
+}
+
+export function delegatedTurn(device, turns, matches) {
+  const start = turns.findIndex(matches);
+  if (start < 0) return;
+  if (agentProfile(device).messageTurns) return streamTurn(turns, start);
+  return turns[start];
+}
+
+export const finalReply = (item) =>
+  item?.type === 'assistant_message' &&
+  !item.questions?.length &&
+  item.delivery !== 'async' &&
+  (!item.phase || item.phase === 'final_answer') &&
+  item.text?.trim();
+
+// A private host bridge for toagent. The projected DSH journal keeps each
+// message separate so fork and rewind retain native message IDs.
+export function messageProgress(source, sessionId, marker) {
+  const thread = source.threads.get(sessionId);
+  const history = thread?.history;
+  if (!history || !agentProfile(history.row).messageTurns) return;
+  if (!thread.live || thread.closed) return { result: { status: '连接中断' } };
+  const state = history.conversation;
+  const matches = (t) => t.items.some((i) => user(i) && i.text?.startsWith(marker));
+  const turn = delegatedTurn(history.row, state.turns, matches);
+  if (!turn) return { result: null };
+  const ownTurn = matches(state.turns.findLast((t) => t.items.some(user)));
+  if (turn.error || (turn.outcome && turn.outcome !== 'completed'))
+    return { ownTurn, result: { status: '执行失败', stage: 'todo' } };
+  if (turn.status === 'running')
+    return { ownTurn, result: { status: state.interactions?.length ? '待回答' : '执行中' } };
+  const answer = turn.items.findLast(finalReply)?.text?.trim().slice(0, 12000);
+  return { ownTurn, result: { status: '等待验收', stage: 'review', ...(answer && { answer }) } };
+}
+
+// OpenCode expands skill commands into the stored prompt. Match only the
+// original arguments after its native skill preamble, never a marker quoted
+// in the middle of a normal message.
+export function sharedPrompt(device, skill, text) {
+  if (!skill) return text;
+  const prefix = '/' + skill + ' ';
+  if (text.startsWith(prefix)) return text.slice(prefix.length);
+  if (agentProfile(device).protocol !== 'opencode') return text;
+  const base = text.indexOf('\n\nBase directory for this skill: ');
+  if (base < 0) return text;
+  const header =
+    /^\n\nBase directory for this skill: [^\n]+\nRelative paths in this skill \(e\.g\., scripts\/, references\/\) are relative to this base directory\.\n\n/.exec(
+      text.slice(base),
+    );
+  return header ? text.slice(base + header[0].length) : text;
+}

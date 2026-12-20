@@ -1,3 +1,4 @@
+import {nativePatch} from './workflow';
 import { useMemo } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
@@ -9,7 +10,8 @@ import { Empty } from './ui/empty';
 export default function Changes() {
   const { key, turn } = useLocalSearchParams<{ key: string; turn: string }>();
   const diff = useRelayState(s => s.key === key ? s.conversation.diffs?.[turn] : undefined);
-  const lines = useMemo(() => diff?.split('\n') || [], [diff]);
+  const selected=useRelayState(s=>s.key===key?s.conversation.turns.find(t=>t.turn_id===turn):undefined);
+  const lines = useMemo(() => (diff||nativePatch(selected))?.split('\n') || [], [diff,selected]);
   return <>
     <Stack.Screen options={{ title: '文件改动', headerLeft: () => <Pressable hitSlop={10} onPress={() => router.back()}><Text style={{ fontSize: 16, color: color.tint }}>完成</Text></Pressable> }} />
     <FlatList data={lines} keyExtractor={(_, i) => String(i)} contentInsetAdjustmentBehavior="automatic"

@@ -11,10 +11,14 @@ export function remoteTransport() {
     'workspace/unarchiveSession',
     'workspace/archiveSession',
     'session/list',
+    'directoryPicker/list',
     'sessionStatus/mark',
     'session/page',
     'session/create',
     'session/prompt',
+    'session/attachment',
+    'session/updateQueue',
+    '$events/result',
     'session/cancel',
     'session/rename',
     'session/fork',
@@ -92,6 +96,7 @@ export function remoteTransport() {
       maxPayload: 24 * 1024 * 1024,
     });
     const streamId = randomUUID(), reading = randomUUID();
+    const extra = new Map([[randomUUID(), 'session/control'], [randomUUID(), '$events']]);
     sockets.set(streamId, socket);
     link.archiveSocket = socket;
     link.index = new Promise((resolve, reject) => {
@@ -102,7 +107,7 @@ export function remoteTransport() {
         if (link.archiveSocket === socket) {
           link.index = undefined;
           link.archiveSocket = undefined;
-          output({ method: 'sessionStatus', params: { type: 'disconnected' } });
+          output({ method: 'sessionStatus', params: { type: 'disconnected', all: true } });
         }
         socket.terminate();
         reject(Error('远程 DSH 归档列表暂不可用'));
@@ -110,7 +115,7 @@ export function remoteTransport() {
       socket.on('open', () => {
         // Older hosts can reject the optional status stream. Keep the archive
         // stream independent and never wait for status to load the list.
-        for (const [id, endpoint] of [[streamId, 'workspace/follow'], [reading, 'sessionStatus/follow']])
+        for (const [id, endpoint] of [[streamId, 'workspace/follow'], [reading, 'sessionStatus/follow'], ...extra])
           socket.send(JSON.stringify({ type: 'open', streamId: id, endpoint, payload: { args: {} } }));
       });
       socket.on('error', close);
@@ -119,6 +124,12 @@ export function remoteTransport() {
         try {
           const frame = JSON.parse(String(raw));
           if (link.archiveSocket !== socket || link.signal.aborted) return;
+          const method = extra.get(frame.streamId);
+          if (method) {
+            if (frame.type === 'item') output({method, params:frame.value});
+            if (['error','end','closed'].includes(frame.type)) output({method,params:{type:'disconnected'}});
+            return;
+          }
           if (frame.streamId === reading) {
             if (frame.type === 'item') output({ method: 'sessionStatus', params: frame.value });
             if (['error', 'end', 'closed'].includes(frame.type))

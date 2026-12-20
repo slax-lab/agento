@@ -1,3 +1,6 @@
+import { projectFolders, projectPath } from './project-folders';
+import { DSHLive } from './dsh-live';
+import type { NativeRequest } from './session-native';
 import { noCapabilities, textAttachments, type ChatAgent, type CreateOptions, type DeviceOptions, type SendOptions, type SessionAction } from './agent';
 import type { Device, Frame, Session } from './kimi';
 import type { StdioRPC } from './stdio';
@@ -15,6 +18,7 @@ export class DSHRemoteClient implements ChatAgent {
   private config: Config | null = null;
   private connection?: Promise<StdioRPC>;
   private states = new Map<string, State>();
+  private live?: DSHLive;
   private rows: any[] = [];
   private listArgument: 'request' | '_request' = 'request';
   private archiveIds = new Set<string>();
@@ -42,11 +46,19 @@ export class DSHRemoteClient implements ChatAgent {
       const url = this.config.url, generation = this.generation;
       const pending = this.io.connect().then(async rpc => {
         if (generation !== this.generation) { rpc.close(); throw new Error('连接已取消'); }
+        const live = this.live = new DSHLive(rpc);
         rpc.subscribeClose(() => {
-          if (this.connection === pending) { this.connection = undefined; this.readings = undefined; }
+          if (this.connection === pending) { this.connection = undefined; this.readings = undefined; live.resetEvents(); live.resetControl(); }
         });
         rpc.subscribe?.(m => {
-          if (this.connection === pending && m.method === 'sessionStatus') this.receiveReading(m.params);
+          if (this.connection !== pending) return;
+          const closed = m.params?.type === 'disconnected';
+          if (m.method === 'sessionStatus') {
+            this.receiveReading(m.params);
+            if (closed && m.params.all) {live.resetEvents(); live.resetControl();}
+          }
+          if (m.method === '$events') { if(closed)live.resetEvents(); else live.event(m.params); }
+          if (m.method === 'session/control') { if(closed)live.resetControl(); else live.control(m.params); }
         });
         try { await rpc.rpc('configure', { url }); return rpc; } catch (e) { rpc.close(); throw e; }
       }).catch(e => { if (this.connection === pending) this.connection = undefined; throw e; });
@@ -141,8 +153,19 @@ export class DSHRemoteClient implements ChatAgent {
     const catalog = await this.call('modelCatalog');
     return (catalog.groups || []).flatMap((group: any) => (group.models || []).map((m: any) => ({ id: JSON.stringify([group.id, m.id]), name: m.name || m.id })));
   }
+  async projectFolders(device:string,path?:string){
+    if(device!==this.deviceID)throw Error('DSH 连接已变化');
+    const args=path ? {path:projectPath(path)} : {};
+    const page=await (await this.connect()).rpc('call',{endpoint:'directoryPicker/list',args});
+    if(!Array.isArray(page?.entries)||!page.path)throw Error('DSH 未提供目录列表');
+    return projectFolders(page.path,page.entries.map((e:any)=>e.name));
+  }
   async deviceOptions(): Promise<DeviceOptions> { return { actions: ['rename', 'fork', 'archive'], models: await this.models().catch(() => []), workspace: false, dispatch: false }; }
-  async capabilities() { return { ...noCapabilities(), files: true, models: await this.models().catch(() => []), note: '连接已运行的 DSH。工具审批请在 DSH 原客户端处理。' }; }
+  readonly attachmentCapabilities = {images:true, files:true};
+  async capabilities() {
+    return {...noCapabilities(), ...this.attachmentCapabilities, steer:true,
+      nativeQueue:true,nativeActions:['queue','promote','edit','remove'],models:await this.models().catch(()=>[])};
+  }
   private async selectModel(session: string, model?: string) {
     if (!model) return;
     const [provider, id] = JSON.parse(model);
@@ -158,18 +181,45 @@ export class DSHRemoteClient implements ChatAgent {
   async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
     if (action === 'archive') { await this.setArchived(session, true); return; }
     if (action !== 'rename' && action !== 'fork') throw new Error('当前 DSH 远程协议不提供此操作');
-    const row = await this.call(action, { sessionId: session, ...(action === 'rename' ? { title: value } : {}) });
+    let atSeq:number|undefined;
+    if(action==='fork' && value!==undefined){
+      const end=[...this.state(session).records.values()].find(e=>e.type==='turn/end'&&'dsh-turn:'+e.data.turn===value);
+      if(!Number.isSafeInteger(end?.seq))throw Error('请重新加载已完成的轮次再分叉');
+      atSeq=end.seq;
+    }
+    const row = await this.call(action, { sessionId: session, ...(action === 'rename' ? { title: value } : atSeq!==undefined?{atSeq}:{}) });
     const original = this.rows.find(r => r.sessionId === session) || { sessionId: session };
     return this.session({ ...original, sessionId: row.sessionId || session, projections: action === 'rename' ? { values: { title: value } } : original.projections, updatedAt: Date.now() });
   }
-  async send(_device: string, session: string, text: string, messageId: string, options?: SendOptions) {
-    if ((options?.attachments || []).some(a => a.text == null)) throw new Error('DSH 此连接目前支持文本附件');
-    await this.selectModel(session, options?.model);
-    // Do not retry a prompt after a timeout: it may already be accepted.
-    return this.call('prompt', { requestId: messageId, sessionId: session, mode: 'queue', content: [{ type: 'text', text: text + textAttachments(options) }] });
+  private async prompt(mode:'queue'|'steer',session:string,text:string,messageId:string,options?:SendOptions){
+    const content:object[]=[];
+    const prompt=text+textAttachments(options);
+    if(prompt.trim())content.push({type:'text',text:prompt});
+    for(const a of options?.attachments||[]){
+      if(a.text!=null)continue;
+      if(!a.data || !/^image\/(png|jpeg|webp|gif)$/.test(a.mime))throw Error('远程 DSH 支持图片和文本附件');
+      content.push({type:'image',mediaType:a.mime,name:a.name,data:a.data});
+    }
+    if(!content.length)throw Error('请输入内容或添加附件');
+    await this.selectModel(session,options?.model);
+    return this.call('prompt',{requestId:messageId,sessionId:session,mode,content});
+  }
+  send(_device:string,session:string,text:string,id:string,options?:SendOptions){return this.prompt('queue',session,text,id,options);}
+  steer(_device:string,session:string,text:string,id:string,options?:SendOptions){return this.prompt('steer',session,text,id,options);}
+  async readAttachment(sessionId:string,attachmentId:string){
+    const value=await this.call('attachment',{sessionId,attachmentId});
+    if(value?.attachment?.attachmentId!==attachmentId || typeof value.data!=='string')throw Error('图片与当前会话不匹配');
+    return {dataBase64:value.data,mime:value.attachment.mediaType};
   }
   abort(_device: string, session: string) { return this.call('cancel', { sessionId: session }); }
-  async answer() { throw new Error('请在 DSH 原客户端处理审批'); }
+  async native(_device:string,session:string,_cwd:string,req:NativeRequest){
+    if(!this.live)throw Error('远程 DSH 未连接');
+    return this.live.queue(session,req);
+  }
+  async answer(_device:string,session:string,id:string,body:any){
+    if(!this.live)throw Error('远程 DSH 未连接');
+    return this.live.answer(session,id,body);
+  }
   private streamChunk(s: State, chunk: any) {
     const live = s.live; if (!live) return;
     if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
@@ -183,6 +233,7 @@ export class DSHRemoteClient implements ChatAgent {
   private state(id: string) { let s = this.states.get(id); if (!s) { s = { records: new Map(), cursor: 0, before: 0, hasMore: false }; this.states.set(id, s); } return s; }
   watch(_device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void) {
     if (!session) return () => {};
+    let unbind:(()=>void)|undefined;
     const s = this.state(session), stream = this.io.uuid(); let stopped = false, unsubscribe: (() => void) | undefined, close: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined, snapshotTimer: ReturnType<typeof setTimeout> | undefined;
     const publish = () => {
       const page = dshHistory({ records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })), cursor: s.cursor, hasMore: s.hasMore });
@@ -202,6 +253,8 @@ export class DSHRemoteClient implements ChatAgent {
       unsubscribe?.(); close?.();
       try {
         const rpc = await this.connect(); if (stopped) return;
+        unbind?.(); unbind=this.live?.watch(session,frame);
+        void rpc.rpc('archiveIndex',{}).catch(()=>{});
         unsubscribe = rpc.subscribe(m => {
           if (m.method !== 'stream' || m.params?.id !== stream || stopped) return;
           const wire = m.params.frame;
@@ -216,8 +269,7 @@ export class DSHRemoteClient implements ChatAgent {
             if (active) { s.live = { id: active.attemptId, turn: active.turn, text: '', reasoning: '', index: active.nextIndex - 1, blocks: new Map() }; for (const chunk of active.stream || []) this.streamChunk(s, chunk); } s.hasMore = value.hasMore === true;
             const row = this.rows.find(r => r.sessionId === session);
             if (row) this.emitUsage([{ ...row, projections: value.projections }]);
-            const context = value.projections?.values?.contextPressure;
-            if (context) frame({ type: 'context', context_tokens: context.pressureTokens, max_context_tokens: context.contextWindow });
+            this.live?.snapshot(session, value.projections);
             status('已连接'); publish();
           } else if (value.type === 'event') {
             s.records.set(value.event.seq, value.event); s.cursor = Math.max(s.cursor, value.event.seq);
@@ -239,7 +291,7 @@ export class DSHRemoteClient implements ChatAgent {
       } catch { retry(); }
     };
     status('正在连接'); void start();
-    const stop = () => { stopped = true; clearTimeout(timer); clearTimeout(snapshotTimer); unsubscribe?.(); close?.(); if (s.publish === publish) s.publish = undefined; void this.connection?.then(r => r.rpc('unwatch', { id: stream })).catch(() => {}); this.stops.delete(stop); };
+    const stop = () => { stopped = true; unbind?.(); clearTimeout(timer); clearTimeout(snapshotTimer); unsubscribe?.(); close?.(); if (s.publish === publish) s.publish = undefined; void this.connection?.then(r => r.rpc('unwatch', { id: stream })).catch(() => {}); this.stops.delete(stop); };
     this.stops.add(stop); return stop;
   }
   async older(_device: string, session: string) {
@@ -249,5 +301,5 @@ export class DSHRemoteClient implements ChatAgent {
     s.before = Math.min(...s.records.keys()); s.hasMore = page.hasMore === true; s.publish?.();
     return dshHistory({ ...page, records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })) });
   }
-  suspend() { this.generation++; this.readings = undefined; for (const stop of [...this.stops]) stop(); void this.connection?.then(rpc => rpc.close()).catch(() => {}); this.connection = undefined; }
+  suspend() { this.live?.resetEvents(); this.live=undefined; this.generation++; this.readings = undefined; for (const stop of [...this.stops]) stop(); void this.connection?.then(rpc => rpc.close()).catch(() => {}); this.connection = undefined; }
 }

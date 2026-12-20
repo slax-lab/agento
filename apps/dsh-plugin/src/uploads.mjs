@@ -30,7 +30,7 @@ function decodeText(data) {
   return text;
 }
 
-const portable = (provider) => ['codex', 'codex-local', 'kimi', 'kimi-local', 'relay'].includes(provider);
+const portable = (provider) => ['codex', 'codex-local', 'kimi', 'kimi-local', 'relay','hermes-web','hermes-local'].includes(provider);
 function audioType(name) {
   return new Map([['.wav','audio/wav'],['.mp3','audio/mpeg'],['.ogg','audio/ogg'],['.m4a','audio/mp4'],['.flac','audio/flac']]).get(extname(name).toLowerCase());
 }

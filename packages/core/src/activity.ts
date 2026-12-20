@@ -46,6 +46,7 @@ export function activity(c: Conversation) {
     jobs.set(key, row);
     if (t.child_agent_id)
       add(t.child_agent_id, {
+        ...(t.parent_agent_id && {parent:t.parent_agent_id}),
         model: t.model,
         task: t.task_id,
         index: t.swarm_index,

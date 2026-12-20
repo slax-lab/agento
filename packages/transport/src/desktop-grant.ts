@@ -1,0 +1,24 @@
+// Legacy clients only understand the shared boolean. Keep that false for
+// mixed grants, so a downgrade can never upgrade a read-only Agent.
+export type DesktopGrant = { write: boolean; writeIds?: string[]; primaryId?: string | null } & (
+  | { deviceIds: string[]; deviceId?: never }
+  | { deviceId: string; deviceIds?: never }
+);
+
+export const grantedDevices = (grant: DesktopGrant) => grant.deviceIds ?? [grant.deviceId];
+
+export function canExecute(grant: DesktopGrant, device: string) {
+  if (!grantedDevices(grant).includes(device)) return false;
+  if (grant.writeIds === undefined) return grant.write === true;
+  return Array.isArray(grant.writeIds) && grant.writeIds.includes(device);
+}
+
+export function desktopGrant(ids: string[], legacyWrite: boolean, writers?: unknown): DesktopGrant {
+  const deviceIds = [...new Set(ids)];
+  if (!deviceIds.length) throw Error('请选择要共享的本机 Agent');
+  if (writers === undefined) return { deviceIds, write: legacyWrite === true };
+  if (!Array.isArray(writers) || writers.some((id) => !deviceIds.includes(id)))
+    throw Error('只能为本次共享的 Agent 开启执行权限');
+  const writeIds = deviceIds.filter((id) => writers.includes(id));
+  return { deviceIds, writeIds, write: writeIds.length === deviceIds.length };
+}

@@ -4,6 +4,7 @@ import { Stack, router, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { ChoiceSheet } from './ui/choice';
 import { TitleField } from './ui/title-field';
+import {outputs} from './workflow';
 import { activity } from '@agento/core/activity';
 import type { DeviceOptions } from '@agento/core/agent';
 import { composerModel, effortName } from './ui/composer-menu-types';
@@ -15,6 +16,24 @@ import { Action, Group, Row, Sheet, Value } from './ui/form';
 import { Empty } from './ui/empty';
 import { success } from './ui/haptics';
 
+function SessionOutputs({session}:{session:string}){
+  const {request}=useRelay();
+  const [page,setPage]=useState<{cursor?:string;rows:{name:string;id:string;description:string;download:boolean}[]}>();
+  const [busy,setBusy]=useState(false);
+  async function more(){
+    setBusy(true);
+    try{
+      const next=await request('sessionOutput',{key:session,cursor:page?.cursor});
+      setPage({...next,rows:[...(page?.rows||[]),...next.rows]});
+    }catch(e){Alert.alert('读取产物失败',errorMessage(e))}finally{setBusy(false)}
+  }
+  return <Group title="会话产物">
+    {page?.rows.map(item=><Row key={item.id} title={item.name} detail={item.description} disabled={!item.download}
+      onPress={item.download?()=>router.push({pathname:'/artifact',params:{key:session,path:item.name,output:item.id}}):undefined}/>)}
+    {page&&!page.rows.length&&<Row title="暂无产物"/>}
+    {(!page||page.cursor)&&<Row title={busy?'正在读取…':page?'加载更多':'查看会话产物'} disabled={busy} onPress={()=>void more()}/>}
+  </Group>
+}
 const progress: Record<string, string> = {
   running: '进行中', in_progress: '进行中', inProgress: '进行中', pending: '等待中', completed: '已完成',
   failed: '失败', ended: '已结束', stopped: '已停止', cancelled: '已取消', interrupted: '已中断',
@@ -29,6 +48,8 @@ export default function ConversationInfo() {
   const features = useRelayState(s => s.workspace.features), allTasks = useRelayState(s => s.workspace.dispatchTasks), online = useRelayState(s => s.connected && s.online);
   const { children, jobs } = useMemo(() => conversation ? activity(conversation) : { children: [], jobs: [] }, [conversation]);
   const tasks = useMemo(() => allTasks.filter(t => t.source === key), [allTasks, key]);
+  const cwd=session?.cwd||'', history=conversation?.turns;
+  const files=useMemo(()=>outputs(history||[],cwd),[history,cwd]);
   const sidebar = useRelayState(s => s.sidebar);
   const [selectFolder, setSelectFolder] = useState(false);
   const [folderName, setFolderName] = useState('');
@@ -42,9 +63,10 @@ export default function ConversationInfo() {
   const diffs = conversation?.diffs;
   const turns = conversation?.turns;
   const changes = useMemo(() => {
-    if (!diffs) return [];
+    const patches={...diffs};
+    for(const t of turns||[])if(!patches[t.turn_id]&&t.items.some(i=>i.outcome==='completed'&&(i.acpDiffs?.length||i.changes?.length)))patches[t.turn_id]='查看文件改动';
     const positions = new Map(turns?.map(t => [t.turn_id, t.ordinal]));
-    return Object.entries(diffs).filter(([, diff]) => diff.trim()).map(([turn, diff]) => ({
+    return Object.entries(patches).filter(([, diff]) => diff.trim()).map(([turn, diff]) => ({
       turn, ordinal: positions.get(turn), detail: diff.slice(0, 200).split('\n', 1)[0],
     })).sort((a, b) => (b.ordinal ?? -1) - (a.ordinal ?? -1));
   }, [diffs, turns]);
@@ -65,6 +87,10 @@ export default function ConversationInfo() {
       {!!conversation?.plan?.length && <Group title={`任务计划 · ${conversation.plan.filter((p: any) => p.status === 'completed').length}/${conversation.plan.length}`}>
         {conversation.plan.map((p: any, i: number) => <Row key={i} value={p.status === 'in_progress' ? '进行中' : undefined} icon={p.status === 'completed' ? 'checkmark.circle.fill' : p.status === 'in_progress' ? 'circle.dotted' : 'circle'} title={String(p.step || p.title || p.content || '')} />)}
       </Group>}
+      {online&&features.includes('sessionOutput')&&caps?.nativeActions?.includes('artifacts')&&<SessionOutputs key={key} session={key}/>}
+      {!!files.length&&features.includes('artifact')&&<Group title="产物与修改文件">
+        {files.map(path=><Row key={path} title={path.split('/').at(-1)||path} detail={path} chevron onPress={()=>router.push({pathname:'/artifact',params:{key,path}})}/>)}
+      </Group>}
       {!!children.length && <Group title={`协作 Agent · ${children.length}`}>
         {children.map(c => <Row key={c.id} title={c.role || c.path || c.id} value={progress[c.status] || c.status} detail={[c.model, c.message || c.prompt].filter(Boolean).join(' · ')} />)}
       </Group>}
@@ -80,7 +106,7 @@ export default function ConversationInfo() {
         {actions.includes('rename') && !!title?.trim() && title.trim() !== session.title && <Action title="保存标题" onPress={saveTitle} />}
       </Group>
       <Group title="概览">
-        <Value label="Agent">{agentName(session.provider)}</Value>
+        <Value label="Agent">{agentName(session.sourceProvider || session.provider)}</Value>
         <Value label="设备">{deviceName(device?.name || '') || '—'}</Value>
         <Value label="项目">{projectName(session.cwd)}</Value>
         {!!active.title && <Value label="模型">{active.title}</Value>}

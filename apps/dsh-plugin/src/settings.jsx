@@ -2,7 +2,7 @@ import { sections, enabled, featureScope } from './enhancements.mjs';
 import { agentNames as names } from '@agento/core/mentions';
 import { RemoveDevice } from './device-removal.jsx';
 import { agentConnections, remoteName } from './remote-connections.mjs';
-import { localAgentIDs, isACP } from '@agento/core/local-launch';
+import { localAgentIDs, usesNativeCLI } from '@agento/core/local-launch';
 import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, ConnectionOptions, Trends } from './tools.jsx';
@@ -184,7 +184,7 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   const data = q.data;
   if (!data) return <Status {...q} />;
   const fullAccess = full ?? data.fullAccess;
-  const acp = isACP(id);
+  const nativeCLI = usesNativeCLI(id);
   async function save(event) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -201,11 +201,11 @@ function LaunchSettings({ id, enabled, close, refresh }) {
   const args = data.args.map(v => /^[\w./:=+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'").join(' ');
   return (
     <form className="ac-launch" aria-label={names[id] + ' 启动设置'} onSubmit={save}>
-      {id !== 'kimi-local' && <Line title={acp ? '自动批准单次工具请求' : '完全访问'}
-        detail={acp ? '仅限 Agent 提供的单次批准。会话中手动选择的审批模式优先。' : fullAccess
+      {id !== 'kimi-local' && !nativeCLI && <Line title="完全访问"
+        detail={fullAccess
           ? '允许读写文件、执行命令和访问网络，自动批准工具请求。'
           : '遵循本机命令行工具的权限设置，需要批准时询问。'}>
-        <Switch label={names[id] + (acp ? ' 自动批准单次工具请求' : ' 完全访问')} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
+        <Switch label={names[id] + ' 完全访问'} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
       </Line>}
       <label>
         可执行文件
@@ -358,6 +358,8 @@ function CloudForm({ id, connected, connections: c, close }) {
   const [token, setToken] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [auth, setAuth] = useState('webapp');
+  const [approvals,setApprovals]=useState(false);
+  const [admin,setAdmin]=useState(false);
   const webapp = id === 'hermes-web' && auth === 'webapp';
   const [address, credential] = webapp ? ['https://… · Hermes Webapp', 'Webapp 密码'] : cloudForms[id];
   const disabled = c.busy || (webapp ? !username.trim() || !token : !token.trim()) || (!!address && !url.trim());
@@ -366,7 +368,7 @@ function CloudForm({ id, connected, connections: c, close }) {
   const submit = async event => {
     event.preventDefault();
     if (disabled) return;
-    if (await c.load({ action: 'cloud', provider: id, url: url.trim(), username, token, ...(webapp && { hermesAuth: auth }) })) close();
+    if (await c.load({ action: 'cloud', provider: id, url: url.trim(), username, token, ...(id==='openclaw' && {approvals,admin}), ...(webapp && { hermesAuth: auth }) })) close();
   };
   return <form className="ac-stack" onSubmit={submit}>
     {id === 'hermes-web' && <SegmentedControl id="ac-hermes-auth" label="连接方式" value={auth}
@@ -375,6 +377,10 @@ function CloudForm({ id, connected, connections: c, close }) {
     {address && <Input aria-label={address} placeholder={address} autoComplete="off" spellCheck={false}
       onFocus={() => setEditing(true)} onBlur={() => setEditing(false)}
       value={maskQuery ? url.slice(0, url.indexOf('?')) + '?••••' : url} onChange={e => setUrl(e.target.value)} />}
+    {id==='openclaw'&&<Line title="接收执行审批" detail="需要网关授予 operator.approvals，首次启用可能需要重新配对。"><Switch label="接收执行审批" checked={approvals} onChange={()=>setApprovals(!approvals)} /></Line>}
+    {id === 'openclaw' && <Line title="申请网关管理权限" detail="撤回消息和压缩上下文需要 operator.admin。此权限还允许管理整个网关，开启后可能需要重新配对。">
+      <Switch label="申请网关管理权限" checked={admin} onChange={() => setAdmin(!admin)} />
+    </Line>}
     {id === 'openclaw' && <small>支持带参数的转发地址，如 wss://gateway.example.com/ws?route=main。网关令牌单独填写。本机可用 ws://127.0.0.1:18789。</small>}
     {webapp && <>
       <small>填写 Hermes Webapp 根地址，使用网页登录的用户名和密码。仅支持已启用密码登录的服务。</small>
@@ -471,7 +477,7 @@ function RemoteAgents({ connections: c }) {
 
 const localCommands = {
   'codex-local': 'codex', 'kimi-local': 'kimi web', claude: 'claude',
-  opencode: 'opencode acp', 'qwen-local': 'qwen --acp', 'hermes-local': 'hermes-acp',
+  opencode: 'opencode serve', 'qwen-local': 'qwen · Stream JSON', 'hermes-local': 'hermes · TUI Gateway',
 };
 
 function LocalAgents({ connections: c }) {
@@ -490,7 +496,7 @@ function LocalAgents({ connections: c }) {
           const state = !found ? '未检测到' : !enabled ? '已安装' :
             host?.reconnecting ? '重连中' : host?.status === 'online' ? '已连接' :
             host?.status === 'offline' ? '离线' : '已启用';
-          const access = fullAccess?.[id] ? (isACP(id) ? '单次自动批准' : '完全访问') : '';
+          const access = fullAccess?.[id] && !usesNativeCLI(id) ? '完全访问' : '';
           return (
             <section key={id}>
               <Line image={brandIcon(id)} title={names[id]}
@@ -502,6 +508,8 @@ function LocalAgents({ connections: c }) {
                 <Switch label={names[id]} checked={enabled} disabled={c.busy || open || (!found && !enabled)}
                   onChange={() => c.load({ action: 'local', provider: id, enabled: !enabled })} />
               </Line>
+              {open && id === 'kimi-local' && enabled && host?.status === 'online' && !host.reconnecting &&
+                <KimiPredictionStatus deviceId={host.id} />}
               {open && <LaunchSettings id={id} enabled={enabled} close={() => setExpanded('')} refresh={c.load} />}
             </section>
           );
@@ -528,7 +536,7 @@ function Connections() {
       <div className="ac-controls ac-connection-tabs">
         <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />
       </div>
-      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} /> : <Status {...c} />}
+      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} connections={c} openLocal={() => setTab('local')} /> : <Status {...c} />}
       {c.data && tab === 'remote' && <RemoteAgents connections={c} />}
       {c.data && tab === 'local' && <LocalAgents connections={c} />}
     </section>

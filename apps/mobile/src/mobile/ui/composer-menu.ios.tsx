@@ -3,8 +3,9 @@ import { accessibilityLabel, buttonStyle, controlSize, disabled as off, font, la
 import { composerModel, effortName, type ComposerMenuProps } from './composer-menu-types';
 
 // Native SwiftUI menus for the per-message options the Agent advertises.
-export function ComposerMenu({ caps, options, change, current, disabled, attach, goal, context }: ComposerMenuProps) {
+export function ComposerMenu({ caps, options, change, current, disabled, attach, goal, goalMode, context }: ComposerMenuProps) {
   const models = caps?.models || [];
+  const modes = caps?.modes.filter(m => !caps.plan || m.id !== 'plan') || [];
   const { title: modelTitle, efforts, effort, model } = composerModel(models, current, options);
   const permissions = caps?.permissions || [], permission = permissions.find(p => p.id === (options.permission || current.permission));
   const attachments = !!(caps?.images || caps?.files);
@@ -13,7 +14,7 @@ export function ComposerMenu({ caps, options, change, current, disabled, attach,
   const settings = !!(modelTitle || models.length || permissions.length || context?.total);
   const title = modelTitle || (models.length ? '默认模型' : '选项');
   const strength = effort ? effortName(effort) : '';
-  const more = !!(caps?.skills.length || caps?.modes.length || caps?.plan || caps?.goal || attachments);
+  const more = !!(caps?.skills.length || modes.length || caps?.plan || caps?.goal || attachments);
   if (!more && !settings) return null;
   // Let the parent propose the actual space left beside Send. Asking SwiftUI
   // for its intrinsic width would allow long model labels to cover the button.
@@ -26,12 +27,12 @@ export function ComposerMenu({ caps, options, change, current, disabled, attach,
           <Button systemImage="doc" label={caps?.files ? '选择文件' : '选择图片文件'} onPress={() => attach('files')} />
         </Section>}
         {(caps?.plan || caps?.goal) && <Section title="任务">
-          {caps?.plan && <Button systemImage={options.plan ? 'checkmark' : 'list.bullet.clipboard'} label={options.plan ? '关闭计划模式' : '先制定计划'} onPress={() => change({ plan: !options.plan })} />}
-          {caps?.goal && <Button systemImage="scope" label={options.goal ? '修改 Goal' : '设置 Goal'} onPress={goal} />}
+          {caps?.plan && <Button systemImage={options.plan ? 'checkmark' : 'list.bullet.clipboard'} label={options.plan ? '关闭计划模式' : '先制定计划'} onPress={() => change({ plan: !options.plan, mode: undefined })} />}
+          {caps?.goal && <Button systemImage="scope" label={goalMode ? '退出目标模式' : '设置持续目标'} onPress={goal} />}
         </Section>}
-        {!!caps?.modes.length && <Menu label="工作模式" systemImage="dial.medium">
+        {!!modes.length && <Menu label="工作模式" systemImage="dial.medium">
           <Button systemImage={check(!options.mode)} label="默认" onPress={() => change({ mode: undefined })} />
-          {caps.modes.map(m => <Button key={m.id} systemImage={check(options.mode === m.id)} label={m.name} onPress={() => change({ mode: m.id })} />)}
+          {modes.map(m => <Button key={m.id} systemImage={check(options.mode === m.id)} label={m.name} onPress={() => change({ mode: m.id, plan: undefined })} />)}
         </Menu>}
         {!!caps?.skills.length && <Menu label="Skill" systemImage="sparkles">
           <Button systemImage={check(!options.skill)} label="不使用" onPress={() => change({ skill: undefined })} />

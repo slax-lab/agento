@@ -1,3 +1,4 @@
+import { goalText, hasGoalPrefix, toggleGoalPrefix } from '@agento/core/composer-goal';
 import { memo, useCallback, useImperativeHandle, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
@@ -49,7 +50,7 @@ function Chat({ chat }: { chat: string }) {
   const listReady = useRelayState(s => s.listReady);
   const online = useRelayState(s => s.connected && s.online), selected = useRelayState(s => s.key === chat);
   const chatStatus = useRelayState(s => s.key === chat ? s.chatStatus : '');
-  const provider = session?.provider || '';
+  const provider = session?.sourceProvider || session?.provider || '';
   const offline = deviceOnline(device) === false;
   const readOnly = useRelayState(s => s.key === chat ? s.capabilities?.readOnly : undefined);
   const connected = online && selected && !offline && device?.access === 'ready' && chatStatus === '已连接';
@@ -151,53 +152,56 @@ const Composer = memo(function Composer({ chat, deviceId, provider, connected, o
     if (!caps) return;
     void (source === 'files' ? pickFiles(caps, attachments.length) : pickPhotos(caps, attachments.length, source === 'camera')).then(added => { if (added.length) setAttachments(prev => [...prev, ...added].slice(0, 8)); }, e => Alert.alert('无法添加附件', errorMessage(e)));
   }, [caps, attachments.length]);
+  const goalMode = !!caps?.goal && hasGoalPrefix(draft);
   const editGoal = useCallback(() => {
-    if (Platform.OS !== 'ios') { setOptions(prev => ({ ...prev, goal: prev.goal ? undefined : drafts.get(chat) || '完成当前任务' })); return; }
-    Alert.prompt('设置 Goal', 'Agent 会持续推进这个目标，随下一条消息发送。', [{ text: '取消', style: 'cancel' }, ...(options.goal ? [{ text: '清除', style: 'destructive' as const, onPress: () => setOptions(p => ({ ...p, goal: undefined })) }] : []), { text: '确定', onPress: (v?: string) => setOptions(p => ({ ...p, goal: v?.trim() || undefined })) }], 'plain-text', options.goal);
-  }, [options.goal, drafts, chat]);
+    setDraft(toggleGoalPrefix(drafts.get(chat)));
+    input.current?.focus();
+  }, [drafts, chat, input, setDraft]);
   const missingPermission = connected && caps && options.permission && !caps.permissions?.some(p => p.id === options.permission);
   const missingModel = connected && caps && options.model && !caps.models.some(m => m.id === options.model);
   const unavailable = missingPermission || missingModel;
   const canSend = connected && !unavailable && !sending && (!!draft.trim() || attachments.length > 0);
-  const steer = running && !!caps?.steer && !!draft.trim() && !attachments.length && !Object.values(options).some(Boolean);
+  const steer = running && !goalMode && !!caps?.steer && !!draft.trim() && !attachments.length && !Object.values(options).some(Boolean);
   const send = useCallback(async () => {
     const text = drafts.get(chat);
     if (!connected || unavailable || sending || inFlight.current || (!text.trim() && !attachments.length)) return;
     inFlight.current = true; setSending(true);
     const lease = attachments.length ? await transfer?.begin().catch(() => undefined) : undefined;
     try {
+      const goal = caps?.goal ? goalText(text) : undefined;
+      const outgoing = goal ? { ...options, goal } : options;
       let current = pending.get(chat);
-      const signature = JSON.stringify([steer, text, attachments.map(a => a.id), options]);
+      const signature = JSON.stringify([steer, text, attachments.map(a => a.id), outgoing]);
       if (current?.signature !== signature) { current = { signature, id: Crypto.randomUUID() }; pending.set(chat, current); }
       if (steer) await request('steer', { key: chat, text, messageId: current.id });
       else {
         if (attachments.length) setUpload(0);
         const ids = attachments.length ? await uploadAttachments(request, chat, attachments, setUpload) : undefined;
-        const clean = Object.fromEntries(Object.entries(options).filter(([, v]) => v != null && v !== false));
-        await request('send', { key: chat, text, messageId: current.id, options: Object.keys(clean).length ? clean : undefined, attachmentIds: ids });
+        const clean = Object.fromEntries(Object.entries(outgoing).filter(([, v]) => v != null && v !== false));
+        await request('send', { key: chat, text: goal || text, messageId: current.id, options: Object.keys(clean).length ? clean : undefined, attachmentIds: ids });
         drafts.keep(chat, []); setAttachments([]); drafts.configure(chat, {}); setOptions({});
       }
       pending.delete(chat); if (drafts.get(chat) === text) setDraft(''); success(); scroll.current?.latest();
     } catch (e) { warning(); Alert.alert('消息未发送', errorMessage(e)); }
     finally { if (lease != null) void transfer?.end(lease).catch(() => {}); inFlight.current = false; setUpload(undefined); setSending(false); }
-  }, [chat, connected, unavailable, sending, attachments, options, steer, request, pending, drafts, setDraft, scroll]);
+  }, [chat, connected, unavailable, sending, attachments, options, caps, steer, request, pending, drafts, setDraft, scroll]);
   const stop = useCallback(() => { tap(); void request('stop', { key: chat }).catch(e => Alert.alert('无法停止', errorMessage(e))); }, [chat, request]);
   const composer = <View style={{ gap: 8 }}>
     {unavailable && <Text onPress={() => change(missingPermission ? { permission: undefined } : { model: undefined, effort: undefined })} style={{ fontSize: 13, color: color.orange }}>{missingPermission ? '所选权限不可用，点按使用会话默认权限' : '所选模型不可用，点按使用会话默认模型'}</Text>}
     {upload != null && <Text style={{ color: color.tint, fontSize: 13, paddingLeft: 6 }}>{upload < 100 ? '正在上传附件 · ' + upload + '%' : '上传完成，正在发送…'}</Text>}
     {running && !steer && !!(draft.trim() || attachments.length) && <Text style={{ color: color.secondary, fontSize: 13, paddingLeft: 6 }}>当前任务结束后可发送草稿</Text>}
-    {!!(attachments.length || options.permission || options.plan || options.goal || options.skill || options.mode) && <ScrollView pointerEvents={sending ? 'none' : 'auto'} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6, paddingHorizontal: 4, alignItems: 'center' }}>
+    {!!(attachments.length || options.permission || options.plan || goalMode || options.skill || options.mode) && <ScrollView pointerEvents={sending ? 'none' : 'auto'} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6, paddingHorizontal: 4, alignItems: 'center' }}>
       {attachments.map(a => <Chip key={a.id} icon={a.mime.startsWith('image/') ? 'photo' : 'doc'} label={a.name} clear={() => setAttachments(prev => prev.filter(x => x.id !== a.id))} />)}
       {options.permission && <Chip icon="shield" label={caps?.permissions?.find(p => p.id === options.permission)?.name || options.permission} clear={() => change({ permission: undefined })} />}
       {options.plan && <Chip icon="plan" label="先制定计划" clear={() => change({ plan: false })} />}
-      {options.goal && <Chip icon="target" label={`Goal · ${options.goal}`} clear={() => change({ goal: undefined })} />}
+      {goalMode && <Chip icon="target" label="持续目标" clear={editGoal} />}
       {options.skill && <Chip icon="sparkles" label={options.skill.name} clear={() => change({ skill: undefined })} />}
       {options.mode && <Chip icon="mode" label={caps?.modes.find(m => m.id === options.mode)?.name || options.mode} clear={() => change({ mode: undefined })} />}
     </ScrollView>}
     <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接，可先写草稿' : offline ? '设备离线，可先写草稿' : syncing ? '写下你的消息' : running ? caps?.steer ? '补充指令，Agent 会在合适时机采纳' : '可先写草稿，任务结束后发送' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={!sending}
       style={{ fontSize: 17, lineHeight: 22, color: color.label, minHeight: 36, maxHeight: 160, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 6 }} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <View style={{ flex: 1, minWidth: 0, height: 40, justifyContent: 'center' }}><StableMenu caps={caps} options={options} change={change} current={current} disabled={!connected || sending} attach={attach} goal={editGoal} context={context} /></View>
+      <View style={{ flex: 1, minWidth: 0, height: 40, justifyContent: 'center' }}><StableMenu caps={caps} options={options} change={change} current={current} disabled={!connected || sending} attach={attach} goal={editGoal} goalMode={goalMode} context={context} /></View>
       <Pressable accessibilityRole="button" accessibilityLabel={running && !steer ? '停止' : steer ? '追加指令' : '发送'} disabled={running && !steer ? !connected || sending : !canSend} onPress={running && !steer ? stop : () => void send()} hitSlop={8}
         style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: running && !steer ? color.label : color.tint, opacity: (running && !steer ? !connected || sending : !canSend) ? 0.3 : pressed ? 0.7 : 1 })}>
         {sending ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Icon name={running && !steer ? 'stop' : 'up'} size={16} color={running && !steer ? color.background : '#FFFFFF'} weight="bold" />}

@@ -13,16 +13,16 @@ type Artifact = { dataBase64: string; mime?: string; path: string };
 const textual = (mime = '', path: string) => mime.startsWith('text/') || /json|javascript|xml|yaml|svg/.test(mime) || /\.(md|txt|log|csv|json|ts|tsx|js|jsx|py|swift|go|rs|ya?ml|toml|html?|css|sh|sql|svg|java|kt|c|cc|cpp|h|rb|php)$/i.test(path);
 // A file the Agent referenced, read by the Mac from the conversation's working directory.
 export default function ArtifactPreview() {
-  const { key = '', path = '' } = useLocalSearchParams<{ key: string; path: string }>();
+  const { key = '', path = '', output } = useLocalSearchParams<{ key: string; path: string;output?:string }>();
   const online = useOnline();
-  return online ? <Preview key={JSON.stringify([key, path])} session={key} path={path} />
+  return online ? <Preview key={JSON.stringify([key, path,output])} session={key} path={path} output={output} />
     : <Empty icon="wifiSlash" title="等待 Mac 连接" detail="恢复连接后会重新读取文件。" />;
 }
 
-function Preview({ session, path }: { session: string; path: string }) {
+function Preview({ session, path,output }: { session: string; path: string;output?:string }) {
   const { request } = useRelay();
   const [file, setFile] = useState<Artifact | null>(null), [error, setError] = useState('');
-  useEffect(() => { let live = true; void request('artifact', { key: session, path }).then(v => { if (live) setFile(v); }, e => { if (live) setError(errorMessage(e)); }); return () => { live = false; }; }, [session, path, request]);
+  useEffect(() => { let live = true; void (output?request('sessionOutput',{key:session,id:output}):request('artifact', { key: session, path })).then(v => { if (live) setFile(v); }, e => { if (live) setError(errorMessage(e)); }); return () => { live = false; }; }, [session, path, request,output]);
   // The host resolves line anchors and sandbox: prefixes before returning the file.
   const resolved = file?.path || path, name = resolved.split('/').pop() || '文件';
   const image = previewImageType(resolved, file?.mime);

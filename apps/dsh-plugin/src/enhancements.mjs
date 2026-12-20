@@ -1,10 +1,12 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 // Keep optional presentation independent of transport, approvals and session identity.
 export const sections = [
   ['对话', [
     ['rewind', '撤回消息', '在支持的对话中从指定提问重新开始，包括 DSH 本地对话。'],
-    ['codexPrediction', 'Codex 输入建议', '本机和远程 Codex。按 Tab 填入，Esc 忽略。预测接口未实现时会在同一会话额外推理一次。关闭后 Agento 不再请求预测。'],
+    ['codexPrediction', 'Codex 输入建议', '本机和远程 Codex。按 Tab 填入，Esc 忽略。主机未提供预测时不显示建议，不额外调用模型。关闭后 Agento 不再请求预测。'],
     ['kimiPrediction', 'Kimi Code 输入建议', '按 Tab 填入，Esc 忽略。关闭后 Agento 不再请求预测。在「Agento 连接」中还可调整 Kimi 主机的预测设置。'],
-    ['stats', '对话用量与速度', '显示 Codex 和 Kimi Code 返回的用量、上下文和生成速度。'],
+    ['claudePrediction', 'Claude Code 输入建议', '接收本机 Claude Code 返回的下一句建议，按 Tab 填入。开关从下一次发送生效。'],
+    ['stats', '对话用量与速度', '显示 Agent 返回的用量、上下文和生成速度。'],
     ['timeline', '任务树与定时报告', '显示计划、子 Agent 与后台任务，按 DSH 时间线的报告间隔汇总已有回复，不额外调用模型。'],
     ['activity', '执行进度与后台任务', '在输入框和会话面板显示进度、子 Agent 与后台任务。'],
     ['history', '提问记录与引用', '从侧栏查找并引用之前的消息。'],
@@ -32,12 +34,11 @@ export const sections = [
 ];
 const defaults = Object.fromEntries(sections.flatMap(([, rows]) => rows.map(([id]) => [id, true])));
 export function predictionKey(provider) {
-  if (provider?.startsWith('kimi')) return 'kimiPrediction';
-  if (provider === 'codex' || provider === 'codex-local') return 'codexPrediction';
+  return agentProfile(typeof provider === 'string' ? {provider} : provider).prediction;
 }
 export function savedFeatures(features) {
   // Preserve the old combined opt-out on upgrade.
-  if (features?.prediction === false) features = { codexPrediction:false, kimiPrediction:false, ...features };
+  if (features?.prediction === false) features = { codexPrediction:false, kimiPrediction:false, claudePrediction:false, ...features };
   return Object.fromEntries(Object.entries(features || {}).filter(([key, value]) =>
     Object.hasOwn(defaults, key) && typeof value === 'boolean' && value !== defaults[key]));
 }

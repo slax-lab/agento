@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { crossFork, forkTargets } from './cross-fork.mjs';
 import { requireFeature } from './enhancements.mjs';
 import { nativeRewind } from './native-rewind.mjs';
@@ -117,7 +118,7 @@ export async function runTool(source, input) {
     if (!f.online || f.readOnly || f.reconnecting || source.recovering)
       throw Error(f.readOnly || '设备尚未连接');
     if (!f.permissions?.some(p => p.id === input.permission)) throw Error('当前 Agent 不支持所选权限');
-    if (row.provider.startsWith('codex')) {
+    if (agentProfile(row).protocol === 'codex') {
       const allowed = await call({ action: 'permissionOptions', deviceId: row.deviceId, cwd: row.cwd || '' });
       if (!allowed.some(p => p.id === input.permission)) throw Error('当前项目不允许此权限');
     }

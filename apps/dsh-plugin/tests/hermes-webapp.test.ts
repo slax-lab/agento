@@ -47,6 +47,11 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
       return result({ ticket: 't' + ++tickets });
     }
     if(path==='/gw/api/model/options')return result({providers:[{slug:'test',models:['dev:model','hidden'],unavailable_models:['hidden']}]});
+    if(path==='/gw/api/sessions/old' && req.method==='PATCH'){
+      let raw='';for await(const chunk of req)raw+=chunk;
+      const body=JSON.parse(raw);assert.equal(body.archived,false);assert.equal(body.expected_revision,7);
+      assert.ok(body.request_id);return result({session:{id:'old',title:'Past',runtime_revision:8,archived:false}});
+    }
     if(path==='/gw/api/sessions/stored' && req.method==='PATCH'){
       let raw='';for await(const chunk of req)raw+=chunk;
       const body=JSON.parse(raw);assert.equal(body.title,'Renamed');assert.equal(body.expected_revision,3);
@@ -54,7 +59,7 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
     }
     if (path.startsWith('/gw/api/sessions?')) {
       res.setHeader('Set-Cookie', 'hermes_session_at_host=rotated; Path=/gw; HttpOnly');
-      return result({ sessions: [{ id: 'stored', title: 'Existing',runtime_revision:3 }], total: 1 });
+      return result({ sessions: [{ id: 'stored', title: 'Existing',runtime_revision:3 },{id:'old',title:'Past',archived:true,runtime_revision:7},{id:'hidden',archived:true,hidden:true}], total: 3 });
     }
     assert.match(path, /^\/gw\/api\/sessions\/stored\/messages/);
     assert.match(req.headers.cookie!, /hermes_session_at_host=rotated/);
@@ -137,6 +142,8 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
   assert.equal(tickets, 1);
   const options=await agent.deviceOptions(id);
   assert.deepEqual(options.models.map(m=>m.id),['test:dev:model']);
+  assert.deepEqual((await agent.archivePage(id)).items.map(row=>row.id),['old']);
+  assert.equal((await agent.unarchive(id,'old'))?.title,'Past');
   await agent.sessionAction(id,'stored','rename','Renamed');
   assert.equal((await agent.createSession(id, '/', {model:options.models[0].id})).id, 'new');
   assert.equal(calls.at(-1).params.provider,'test');

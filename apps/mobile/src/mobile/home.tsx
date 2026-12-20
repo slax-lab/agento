@@ -1,3 +1,4 @@
+import { sourceAgent } from '@agento/core/agent-profiles';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { Stack, router, useIsFocused } from 'expo-router';
@@ -64,7 +65,8 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     id: s.id, label: s.title, detail: (s.folder ? (s.folder.pinned ? '置顶文件夹 · ' : '文件夹 · ') : '') + s.data.length + ' 条对话',
   }))], [allSections]);
   const chooseGroup = (grouping: ListGrouping) => { setGroup(''); prefs.set({ grouping }); };
-  const ready = snapshot.devices.filter(canCreate).length;
+  const repositoryLaunch = useRelayState(s => s.workspace.features.includes('repositoryLaunch'));
+  const ready = snapshot.devices.filter(d=>canCreate(d, repositoryLaunch)).length;
   const create = () => {
     // A named device/Agent scope must never silently create on a different machine.
     const target = group.startsWith('agent/') ? group.slice(6) : group.startsWith('host/') ? group : prefs.scope;
@@ -73,8 +75,8 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   };
   const scopes = useMemo(() => [
     ...[...hosts].map(([id,title]) => ({ id, title: '设备 · ' + title })),
-    ...snapshot.devices.map(d => ({ id: d.id, title: agentName(d.provider) + ' · ' + hosts.get(hostKey(d)) +
-      (snapshot.devices.some(o => o.id !== d.id && o.provider === d.provider && hostKey(o) === hostKey(d)) ? ' · ' + d.remoteId.slice(-6) : '') })),
+    ...snapshot.devices.map(d => ({ id: d.id, title: agentName(sourceAgent(d)) + ' · ' + hosts.get(hostKey(d)) +
+      (snapshot.devices.some(o => o.id !== d.id && sourceAgent(o) === sourceAgent(d) && hostKey(o) === hostKey(d)) ? ' · ' + d.remoteId.slice(-6) : '') })),
   ], [snapshot.devices, hosts]);
   // Load each device's advertised actions once, in the background.
   const deviceIds = useMemo(() => [...new Set(snapshot.sessions.map(s => s.deviceId))].filter(id => snapshot.devices.some(d => d.id === id && d.status === 'online' && d.access === 'ready')), [snapshot.sessions, snapshot.devices]);

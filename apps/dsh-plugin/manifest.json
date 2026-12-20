@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-connect",
-  "version": "0.4.108",
+  "version": "0.4.109",
   "description": "Run Codex, Kimi Code and other agents in DeepSeek Harness. Choose a project and model, then continue the conversation on your paired phone.",
   "icon": "./icon.svg",
   "homepage": "https://github.com/slax-lab/agento#readme",
@@ -30,6 +30,7 @@
     "client.js",
     "mermaid.min.js",
     "MERMAID-LICENSE",
+    "CLAUDE-SDK-LICENSE",
     "cordis.patch.yml",
     "icon.svg",
     "locale/*.json",

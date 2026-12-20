@@ -1,19 +1,40 @@
+import { openCodeControls, openCodeInput, openCodeSkills } from './opencode-controls';
+import { CursorHistory, cursorRunning as running } from './cursor-history';
+import { cursorLaunch, cursorNative, cursorPrompt, runOptions } from './cursor-cloud';
+import { repositoryPath } from '@agento/core/repositories';
+import { cloudCapabilities, openPermissions } from './cloud-capabilities';
+import { OpenCodeHistory, openCodeFrames } from './opencode-history';
+import type {NativeRequest} from '@agento/core/session-native';
+import {serveOpenCode} from './native-local';
+import {processRPC,localAvailable} from './process';
+import {NativeEvents,answers,plan} from './native-events';
+import {artifactPath,checkedArtifact} from '@agento/core/artifacts';
+import {textAttachments} from '@agento/core/agent';
+import type {AppStream} from '@agento/core/stdio';
+import { HermesControls, hermesTurns } from './hermes-controls';
+import { submitHermes } from './hermes-attachments';
 import { HermesWebapp } from './hermes-webapp';
 import { readHermes, type HermesRun } from './hermes-stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { noCapabilities, type ChatAgent, type SessionAction, type ModelOption, type SendOptions, type CreateOptions } from '@agento/core/agent';
 import type { HubAdapter } from '@agento/core/hub';
 import type { Session, Frame } from '@agento/core/kimi';
+import { ClawHistory, clawTurns } from './openclaw-history';
 import { ClawGateway, gatewayKey } from './openclaw';
 import { list, timestamp, transcript } from './cloud-history';
 
 import { cloudProviders as cloudIds } from '@agento/core/hub';
 type Cloud = typeof cloudIds[number];
-type Input = { url: string; token: string; username?: string; hermesAuth?: 'webapp' };
+type Input = { url: string; token: string; username?: string; approvals?:boolean; admin?:boolean; hermesAuth?: 'webapp' };
 type Config = Input & { id: string; key?: string; cookies?: Record<string, string> };
 type Storage = { load(name: string): Promise<any>; save(name: string, value: any): Promise<any> };
+function permissionRules(mode:string){
+ if(!openPermissions.some(m=>m.id===mode))throw Error('无效的 OpenCode 权限');
+ const rule=(permission:string,action:string)=>({permission,pattern:'*',action});
+ if(mode==='read-only')return [rule('*','deny'),rule('read','allow'),rule('list','allow'),rule('glob','allow'),rule('grep','allow'),rule('external_directory','deny')];
+ return [rule('*','ask'),rule('read','allow'),...(mode==='edit'?[rule('edit','allow')]:[]),rule('external_directory','ask')];
+}
 const encode = encodeURIComponent;
-const running = (state: string) => ['CREATING','RUNNING','QUEUED','PENDING'].includes(state);
 const mismatch = () => Error('连接已变更，请重新选择目标设备');
 const nativeId = (id: unknown) => {
   if (typeof id !== 'string' || !id || id === '.' || id === '..') throw Error('无效的远程会话 ID');
@@ -39,6 +60,8 @@ export function cloudConfig(kind: Cloud, input: Input): Config {
   // or trim trailing slashes from either the path or the last parameter.
   const endpoint = ws && (url.pathname !== '/' || url.search) ? url.href : url.href.replace(/\/+$/, '');
   return { id: randomUUID(), token: webapp ? '' : token, username, url: endpoint,
+    ...(ws&&input.admin===true&&{admin:true}),
+    ...(ws&&input.approvals===true&&{approvals:true}),
     ...(webapp && { hermesAuth: 'webapp', cookies: {} }) };
 }
 
@@ -46,6 +69,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   private config?: Config;
   private webapp?: HermesWebapp;
   private claw?: ClawGateway;
+  private clawHistory?: ClawHistory;
   private paths = new Map<string,string>();
   private updates = new Map<string, () => void>();
   private streams = new Map<string,HermesRun>();
@@ -54,9 +78,92 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   private configuring = false;
   private versions = new Map<string, {expected_revision:number; expected_generation?:number}>();
   private models?: { expires: number; request: Promise<ModelOption[]> };
+  private openCommands=new Set<string>();
+  private openHistory?: OpenCodeHistory;
+  private openCodeHistory() {
+    const signal = this.lifetime.signal;
+    return this.openHistory ??= new OpenCodeHistory((...args) => {
+      signal.throwIfAborted();
+      return this.http(...args);
+    });
+  }
   private probe?: Awaited<ReturnType<CloudAgent['inventory']>>;
-  constructor(readonly kind: Cloud, private store: Storage) {}
+  private child?:()=>void;
+  private startup?:Promise<void>;
+  private tui?:AppStream;
+  private hermes?:HermesControls;
+  private refs=new Map<string,string>();
+  private attaching=new Map<string,Promise<string>>();
+  private events=new Map<string,NativeEvents>();
+  private runs=new Map<string,string>();
+  constructor(readonly kind: Cloud, private store: Storage,private local?:'opencode'|'hermes-local') {}
+  private state(id:string){
+    if(!this.events.has(id)) this.events.set(id,new NativeEvents());
+    return this.events.get(id)!;
+  }
+  private onEvent(id:string,type:string,payload:any){
+    const events=this.state(id);
+    events.update(type,payload);
+    if(type==='message.complete'&&payload?.usage)events.usage=payload.usage;
+    const run=this.streams.get(id);
+    if(type==='message.delta'&&run&&typeof payload?.text==='string')run.reply+=payload.text;
+    if(['message.complete','error','disconnected'].includes(type)){
+      this.streams.delete(id);
+      if(run&&type==='message.complete'&&payload?.status!=='error'){
+        const reply=payload?.text||run.reply;
+        if(reply)events.final={id:run.id,prompt:run.prompt,reply};
+      }
+      if(run&&(type!=='message.complete'||payload?.status==='error'))this.errors.set(id,type==='disconnected'?'Hermes 连接中断，请检查远程任务状态':'Hermes 执行失败，请检查远程会话');
+    }
+    this.updates.get(id)?.();
+  }
+  private async startLocal(){
+    this.lifetime.abort();
+    this.openHistory=undefined;
+    this.openCommands.clear();
+    const lifetime=this.lifetime=new AbortController();
+    const exit=()=>{if(this.lifetime===lifetime&&!lifetime.signal.aborted){this.config=undefined;this.startup=undefined;for(const id of this.updates.keys())this.onEvent(id,'disconnected',{});this.refs.clear();}};
+    let url='http://127.0.0.1',token='';
+    if(this.local==='opencode'){
+      const server=await serveOpenCode(exit);
+      if(lifetime.signal.aborted){server.close();throw mismatch()}
+      this.child=server.close;url=server.url;token=server.token;
+    }else{
+      const rpc=await processRPC('hermes-local');
+      if(lifetime.signal.aborted){rpc.close();throw mismatch()}
+      const controls=await HermesControls.discover(rpc);
+      if(lifetime.signal.aborted||rpc.isClosed){rpc.close();throw mismatch()}
+      this.tui=rpc;
+      this.hermes=controls;
+      rpc.subscribeClose(exit);
+      rpc.subscribe(m=>{
+        if(m.method!=='event'||lifetime.signal.aborted)return;
+        for(const [id,live] of this.refs) if(live===m.params.session_id)this.onEvent(id,m.params.type,m.params.payload);
+      });
+    }
+    this.config={id:'localhost',username:'opencode',url,token};
+  }
+  private async attach(id?:string,params:object={}):Promise<string>{
+    const rpc=this.tui!;
+    if(id&&this.refs.has(id))return this.refs.get(id)!;
+    if(id&&this.attaching.has(id))return this.attaching.get(id)!;
+    const work=(async()=>{
+      const ref=await rpc.rpc(id?'session.resume':'session.create',id?{session_id:id}:params);
+      const stored=nativeId(ref.stored_session_id||ref.resumed||ref.session_key||id);
+      if(rpc!==this.tui||id&&stored!==id)throw mismatch();
+      this.refs.set(stored,nativeId(ref.session_id));
+      if(ref.info?.cwd)this.paths.set(stored,ref.info.cwd);
+      return id?ref.session_id:stored;
+    })();
+    if(id)this.attaching.set(id,work);
+    try{return await work}finally{if(id)this.attaching.delete(id)}
+  }
   async restore() {
+    if(this.local){
+      if(!await localAvailable(this.local))return false;
+      if(!this.config)await (this.startup??=this.startLocal().catch(e=>{this.startup=undefined;throw e}));
+      return !!this.config;
+    }
     const saved = await this.store.load(this.kind);
     if (saved && (saved.id !== this.config?.id || this.lifetime.signal.aborted)) this.install(saved);
     return !!this.config;
@@ -76,23 +183,38 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         config.cookies = cookies;
         if (!verifying && !this.configuring) await this.store.save(this.kind, config);
       }, (id, type, payload) => {
-        if (signal.aborted) return;
-        const run = this.streams.get(id);
-        if (type === 'message.delta' && run && typeof payload?.text === 'string') run.reply += payload.text;
-        else if (['message.complete', 'error', 'disconnected'].includes(type)) {
-          this.streams.delete(id);
-          if (run && (type !== 'message.complete' || payload?.status === 'error'))
-            this.errors.set(id, type === 'disconnected' ? 'Hermes 连接中断，请检查远程任务状态' : 'Hermes 执行失败，请检查远程会话');
-        } else return;
-        this.updates.get(id)?.();
+        if(!signal.aborted)this.onEvent(id,type,payload);
       });
     }
     this.claw = config?.key ? new ClawGateway(config.url, config.token, config.key, (id,state) => {
-      if (!id || !this.updates.has(id)) return;
+      if (!id || (!this.updates.has(id)&&!this.active.has(id))) return;
       if (state === 'delta') this.active.add(id);
       else this.active.delete(id);
       this.updates.get(id)?.();
-    }) : undefined;
+    },(event,p)=>{
+      if(event==='gateway.disconnect'){
+        this.runs.clear();this.active.clear();
+        for(const [id,state] of this.events){state.pending.clear();this.updates.get(id)?.()}
+        return;
+      }
+      const id=p?.sessionKey||this.runs.get(p?.runId);
+      if(event==='chat'&&p.state!=='delta')this.runs.delete(p.runId);
+      if(!id||!this.updates.has(id)&&!this.active.has(id))return;
+      if(event==='agent'&&p.stream==='tool')this.onEvent(id,'tool.'+(p.data?.phase==='result'?'complete':p.data?.phase),p.data);
+      if(event==='agent'&&p.stream==='lifecycle'){
+        if(p.data?.phase==='start')this.active.add(id);
+        else if(['end','error'].includes(p.data?.phase))this.active.delete(id);
+        this.updates.get(id)?.();
+      }
+      if(event==='agent'&&p.stream==='subagent')this.onEvent(id,'subagent.'+p.data?.phase,p.data);
+      if(event==='session.message')this.updates.get(id)?.();
+      if(event==='session.approval'&&(!p.sourceSessionKey||p.sourceSessionKey===id)&&config.approvals&&this.claw?.allows('operator.approvals')){
+        this.state(id).approval(id,p.approval);
+        this.updates.get(id)?.();
+      }
+      if(event==='sessions.changed'||event==='session.message')this.updates.get(id)?.();
+    },config.approvals,config.admin) : undefined;
+    this.clawHistory = this.claw ? new ClawHistory(this.claw, id => this.active.has(id)||!!this.events.get(id)?.pending.size) : undefined;
   }
   async configure(input: Input | null) {
     if (this.configuring) throw Error('正在连接，请稍候');
@@ -124,6 +246,12 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   }
   suspend() {
     this.lifetime.abort();
+    this.openHistory=undefined;
+    this.openCommands.clear();
+    if(this.local)this.config=undefined;
+    this.tui?.close();this.tui=undefined;this.hermes=undefined;this.refs.clear();this.attaching.clear();
+    this.child?.();this.child=undefined;this.startup=undefined;this.events.clear();this.runs.clear();this.active.clear();this.models=undefined;this.probe=undefined;
+    this.projectCache = undefined;
     this.streams.clear();
     void this.webapp?.close();
     this.webapp = undefined;
@@ -134,7 +262,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     if (!this.config || device !== this.config.id || this.lifetime.signal.aborted) throw mismatch();
     return this.config;
   }
-  private async http(path: string, body?: object, cwd?: string, timeout = 18000) {
+  private async http(path: string, body?: object, cwd?: string, timeout = 18000,method=body?'POST':'GET',patch=false) {
     const c = this.config!;
     if (c.hermesAuth === 'webapp') throw mismatch();
     const authorization = this.kind === 'hermes-web' ? 'Bearer ' + c.token :
@@ -143,8 +271,8 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     if (cwd) url.searchParams.set('directory', cwd);
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(timeout)]);
     try {
-      const res = await fetch(url, { method: body ? 'POST' : 'GET', redirect: 'error', signal,
-        headers: { Authorization: authorization, Accept: 'application/json', ...(body && {'Content-Type':'application/json'}) },
+      const res = await fetch(url, { method, redirect: 'error', signal,
+        headers: { Authorization: authorization, Accept: patch?'text/x-diff':'application/json', ...(body && {'Content-Type':'application/json'}) },
         ...(body && { body: JSON.stringify(body) }) });
       if (!res.ok) {
         await res.body?.cancel();
@@ -158,6 +286,10 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         if (length > 32 * 1024 * 1024) throw Error('远程响应超过 32 MB');
         chunks.push(Buffer.from(chunk));
       }
+      if(patch){
+        if(!/^text\/(x-diff|plain)\b/i.test(res.headers.get('content-type')||''))throw Error('远端未提供 Git 补丁');
+        return Buffer.concat(chunks).toString();
+      }
       return length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
     } catch (e) {
       if (e instanceof Error && e.message.startsWith('远程')) throw e;
@@ -167,22 +299,24 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   private row(r: any): Session {
     const id = nativeId(this.kind === 'openclaw' ? r.key : r.id);
     const repo = r.source?.repository || r.repos?.[0]?.url || r.git?.branches?.[0]?.repoUrl;
-    const cwd = this.kind === 'opencode-web' ? r.directory : this.kind === 'cursor' && repo ?
+    const cwd = this.kind==='hermes-web' ? (r.cwd||r.metadata?.cwd||this.paths.get(id)) : this.kind === 'opencode-web' ? r.directory : this.kind === 'cursor' && repo ?
       '/' + repo.replace(/^(https?:\/\/)?github.com\//,'') : '/';
     if (cwd && cwd !== '/') this.paths.set(id,cwd);
     return { id, title: r.title || r.name || r.label || r.displayName || r.derivedTitle || r.preview || '',
       updated_at: timestamp(r.time?.updated ?? r.updatedAt ?? r.last_active ?? r.started_at ?? r.createdAt),
-      cwd: this.paths.get(id) || '/', ...(this.kind === 'cursor' && { activity: running(r.status) ? 'turn' : 'idle' }) };
+      cwd: this.paths.get(id) || '/', ...(this.kind === 'cursor' && r.status && r.status !== 'ACTIVE' && { activity: running(r.status) ? 'turn' : 'idle' }) };
   }
-  private async inventory(cursor?: string) {
+  private async inventory(cursor?: string, archived = false) {
     let rows: any[], next: string | undefined;
     switch (this.kind) {
       case 'opencode-web': {
-        const result = await this.http('/experimental/session?limit=100' + (cursor ? '&before=' + encode(cursor) : ''))
+        // OpenCode excludes even a zero archive timestamp unless archived=true.
+        const path = '/experimental/session?limit=100&archived=true';
+        const result = await this.http(path + (cursor ? '&before=' + encode(cursor) : ''))
           .catch(async e => { if (cursor) throw e; return this.http('/session'); });
         rows = list(result);
         if (rows.length === 100 && rows.at(-1)?.time?.updated) next = String(rows.at(-1).time.updated);
-        rows = rows.filter(r => !r.time?.archived);
+        rows = rows.filter(r => !!r.time?.archived === archived);
         break;
       }
       case 'openclaw': {
@@ -192,12 +326,19 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         break;
       }
       case 'cursor': {
-        const result = await this.http('/v1/agents?limit=50' + (cursor ? '&cursor=' + encode(cursor) : ''));
-        rows = list(result.items).filter(r => r.status !== 'ARCHIVED');
+        const result = await this.http('/v1/agents?limit=50&includeArchived=' + archived + (cursor ? '&cursor=' + encode(cursor) : ''));
+        rows = list(result.items).filter(r => (r.status === 'ARCHIVED') === archived);
         next = result.nextCursor;
         break;
       }
       case 'hermes-web': {
+        if(this.tui){
+          const limit=Number(cursor||0)+100;
+          const value=await this.tui.rpc('session.list',{limit:limit+1});
+          rows=list(value.sessions).slice(limit-100,limit);
+          if(value.sessions.length>limit)next=String(limit);
+          break;
+        }
         const offset = Number(cursor || 0);
         const path = '/api/sessions?limit=100&offset=' + offset;
         const webapp = this.webapp;
@@ -208,7 +349,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
             expected_revision:row.runtime_revision,expected_generation:row.runtime_generation ?? undefined,
           });
         }
-        rows = page.filter(r => !r.archived && !r.hidden);
+        rows = page.filter(r => !!r.archived === archived && !r.hidden);
         if (page.length && (webapp ? result.total > offset + page.length : result.has_more))
           next = String(offset + page.length);
         break;
@@ -221,12 +362,42 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     const page = await this.inventory();
     this.check(c.id);
     this.probe = page;
-    return { devices: [{device_id:c.id,alias:this.kind === 'cursor' ? 'Cloud Agents' : new URL(c.url).host,status:'online'}] };
+    return { devices: [{device_id:c.id,alias:this.local?'本机 · '+(this.tui?'Hermes':'OpenCode'):this.kind === 'cursor' ? 'Cloud Agents' : new URL(c.url).host,status:'online'}] };
   }
   async sessions(device: string, cursor?: string) {
     this.check(device);
     if (!cursor && this.probe) { const page = this.probe; this.probe = undefined; return page; }
     return this.inventory(cursor);
+  }
+  async archivePage(device: string, cursor?: string) {
+    this.check(device);
+    if (!this.webapp && this.kind !== 'opencode-web' && this.kind !== 'cursor') return { items: [], has_more: false };
+    return this.inventory(cursor, true);
+  }
+  async unarchive(device: string, id: string) {
+    this.check(device);
+    const path = this.path(id);
+    this.probe = undefined;
+    if (this.kind === 'cursor') return this.cursorAction(id, 'unarchive');
+    if (this.webapp) {
+      const response = await this.patchWebapp(id, { archived: false });
+      const session = response.session ?? response;
+      if (session.archived) throw Error('Hermes 没有恢复该对话');
+      if (session.id === id && session.title) return this.row(session);
+      return;
+    }
+    if (this.kind !== 'opencode-web') throw Error('此 Agent 不提供恢复归档');
+    const session = await this.http(path, { time: { archived: 0 } }, this.paths.get(id), 18000, 'PATCH');
+    if (session.id !== id || session.time?.archived) throw Error('OpenCode 没有恢复该对话');
+    return this.row(session);
+  }
+  private async patchWebapp(id: string, changes: object) {
+    const version = this.versions.get(id);
+    const fence = version ? { request_id: randomUUID(), ...version } : {};
+    const response = await this.webapp!.http(this.path(id), { ...fence, ...changes }, 'PATCH');
+    const revision = response.runtime_revision ?? response.session?.runtime_revision;
+    if (Number.isSafeInteger(revision)) this.versions.set(id, { ...version, expected_revision: revision });
+    return response;
   }
   private projectCache?: { device:string; expires:number; value:Promise<string[]> };
   async projects(device: string) {
@@ -242,30 +413,81 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   private async fetchProjects(device: string) {
     this.check(device);
     if (this.kind === 'cursor') return list((await this.http('/v1/repositories',undefined,undefined,45000)).items)
-      .map(r => new URL(r.url).pathname).filter(validRepo);
+      .map(r => repositoryPath(r.url)).filter(Boolean);
     if (this.kind === 'opencode-web') return list(await this.http('/project')).map(r => r.worktree).filter(p => p?.startsWith('/') && p !== '/');
     return [];
   }
+  private async cursorAction(id: string, action: SessionAction | 'unarchive') {
+    const path = this.path(id);
+    if (action !== 'archive' && action !== 'unarchive' && action !== 'delete')
+      throw Error('Cursor 未提供此会话操作');
+    const result = action === 'delete'
+      ? await this.http(path, undefined, undefined, 18000, 'DELETE')
+      : await this.http(path + '/' + action, {});
+    if (result?.id !== id) throw Error('Cursor 未确认目标会话');
+    this.probe = undefined;
+  }
   async sessionAction(device:string,id:string,action:SessionAction,value?:string) {
     this.check(device);
+    this.openHistory?.assertIdle(id);
+    this.clawHistory?.assertIdle(id);
+    this.hermes?.assertIdle(id);
+    if (this.kind === 'cursor') return this.cursorAction(id, action);
     const path = this.path(id);
     if (action === 'rename' && !value?.trim()) throw Error('请输入标题');
+    if(this.kind==='opencode-web'){
+      const cwd=this.paths.get(id);
+      if(action==='fork'){
+        const turns=await this.history(id);
+        const index=value?turns.findIndex(t=>t.turn_id===value):turns.length-1;
+        if(value&&index<0)throw Error('分叉位置已变化');
+        const messageID=turns[index+1]?.turn_id;
+        return this.row(await this.http(path+'/fork',messageID?{messageID}:{},cwd));
+      }
+      if(action==='delete')await this.http(path,undefined,cwd,18000,'DELETE');
+      else await this.http(path,action==='rename'?{title:value}:{time:{archived:Date.now()}},cwd,18000,'PATCH');
+      return;
+    }
+    if(this.tui){
+      if(action==='fork'){
+        if(this.streams.has(id)||value&&value!==(await this.history(id)).at(-1)?.turn_id)
+          throw Error('Hermes 仅支持分叉当前完整对话');
+        const sid=await this.attach(id);
+        const fork=await this.tui.rpc('session.branch',{session_id:sid});
+        const active=await this.tui.rpc('session.active_list',{session_id:sid});
+        const ref=list(active.sessions).find(r=>r.id===fork.session_id);
+        const key=nativeId(ref?.session_key);
+        if(key===id||fork.parent!==id)throw mismatch();
+        this.refs.set(key,ref.id);
+        return this.row({...ref,id:key});
+      }
+      if(action==='rename')await this.tui.rpc('session.title',{session_id:await this.attach(id),title:value});
+      else if(action==='delete'){
+        if(this.streams.has(id))throw Error('请先停止任务');
+        if(this.refs.has(id))await this.tui.rpc('session.close',{session_id:this.refs.get(id)});
+        this.refs.delete(id);await this.tui.rpc('session.delete',{session_id:id});
+      }else throw Error('Hermes 未提供此操作');
+      return;
+    }
     if (this.webapp) {
       if (action === 'fork') {
         if (value) throw Error('Hermes 仅支持完整对话分叉');
         return this.row({id:await this.webapp.create(undefined,id),createdAt:Date.now()});
       }
-      const version=this.versions.get(id);
-      const fence=version ? {request_id:randomUUID(),...version} : {};
       if(action==='delete') {
+        const version=this.versions.get(id);
+        const fence=version ? {request_id:randomUUID(),...version} : {};
         const query=new URLSearchParams(Object.entries(fence).filter(([,v])=>v!=null).map(([k,v])=>[k,String(v)]));
         await this.webapp.http(path+(query.size?'?'+query:''),undefined,'DELETE');
       } else if (action==='rename'||action==='archive') {
-        const response=await this.webapp.http(path,{...fence,...(action==='rename'?{title:value}:{archived:true})},'PATCH');
-        const revision=response.runtime_revision ?? response.session?.runtime_revision;
-        if (Number.isSafeInteger(revision)) this.versions.set(id,{...version,expected_revision:revision});
+        await this.patchWebapp(id, action==='rename' ? {title:value} : {archived:true});
       } else throw Error('Hermes 不支持此操作');
       return;
+    }
+    if(action==='fork' && this.clawHistory) {
+      const key=await this.clawHistory.fork(id,value);
+      this.check(device);
+      return this.row({key,updatedAt:Date.now()});
     }
     if(action==='rename' && this.claw?.supports('sessions.patch')) {
       await this.claw.call('sessions.patch',{key:id,label:value}); return;
@@ -278,8 +500,8 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     throw Error('此网关不提供该操作');
   }
   private async catalog(): Promise<ModelOption[]> {
-    if (this.webapp) {
-      const options = await this.webapp.http('/api/model/options');
+    if (this.webapp||this.tui) {
+      const options = this.tui?await this.tui.rpc('model.options',{}):await this.webapp!.http('/api/model/options');
       return list(options.providers).flatMap(p=>Array.isArray(p.models) && p.slug ?
         p.models.filter((m:any)=>typeof m==='string' && m && !p.unavailable_models?.includes(m))
           .map((m:string)=>({id:p.slug+':'+m,name:m,group:p.name||p.slug,isDefault:options.provider===p.slug && options.model===m})):[]);
@@ -292,19 +514,56 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     if (this.kind !== 'opencode-web') return [];
     const data = await this.http('/provider');
     return list(data.all).filter(p => data.connected?.includes(p.id)).flatMap(p => Object.values(p.models || {}).map((m:any) =>
-      ({id:p.id + '/' + m.id, name:m.name || m.id, group:p.name || p.id})));
+      ({id:p.id + '/' + m.id, name:m.name || m.id, group:p.name || p.id, ...(m.variants && Object.keys(m.variants).length && {efforts:Object.keys(m.variants)})})));
   }
   async deviceOptions(device: string, refresh = false) {
     this.check(device);
     if (refresh || !this.models || this.models.expires < Date.now())
       this.models = {expires:Date.now()+60000,request:this.catalog().catch(() => {this.models=undefined;return [];})};
-    const actions:SessionAction[]=this.webapp?['rename','archive','fork','delete']:[];
-    if(this.claw?.supports('sessions.patch')) actions.push('rename');
-    if(this.claw?.supports('sessions.delete')) actions.push('delete');
-    return { models:await this.models.request, actions, workspace:false,dispatch:false };
+    const {actions,workspace,controls}=this.features;
+    return { models:await this.models.request, actions, ...(controls.goal&&{goal:true}), workspace:!!workspace,dispatch:false, ...(controls.permissions&&{permissions:controls.permissions}) };
   }
-  async capabilities(device: string) {
-    return { ...noCapabilities(), models: this.webapp || (this.claw && !this.claw.supports('sessions.patch')) || this.kind === 'cursor' ? [] : (await this.deviceOptions(device)).models };
+  async revert(device:string,id:string,turn:string,tail:string){
+    this.check(device);
+    if(this.hermes){
+      const controls=this.hermes,live=await this.attach(id);
+      try{
+        await controls.rewind(id,live,turn,tail,()=>this.hermes!==controls||this.refs.get(id)!==live||
+          this.streams.has(id)||!!this.events.get(id)?.pending.size);
+        this.events.delete(id);
+      }finally{this.updates.get(id)?.()}
+      return;
+    }
+    if(this.clawHistory){
+      await this.clawHistory.rewind(id,turn,tail);
+      this.check(device);
+      this.events.delete(id);
+      this.updates.get(id)?.();
+      return;
+    }
+    const cwd=this.paths.get(id);
+    if(this.kind!=='opencode-web'||!cwd) throw Error('此会话不支持按消息撤回');
+    try {
+      await this.openCodeHistory().rewind(id,cwd,turn,tail,()=>this.active.has(id)||!!this.events.get(id)?.pending.size||this.paths.get(id)!==cwd);
+      this.events.delete(id);
+    } finally { this.updates.get(id)?.(); }
+  }
+  async workspaceSkills(device:string,cwd:string) {
+    this.check(device);
+    if(this.kind!=='opencode-web')return [];
+    return openCodeSkills(path=>this.http(path,undefined,cwd,5000));
+  }
+  async capabilities(device: string, id?:string, project?:string) {
+    this.check(device);
+    const {controls,sessionModels}=this.features;
+    const cwd=id ? this.paths.get(id) || project : project;
+    const [models,rollback,extra]=await Promise.all([
+      sessionModels ? this.deviceOptions(device).then(d=>d.models) : [],
+      this.kind==='opencode-web' ? this.openCodeHistory().supported() : undefined,
+      this.kind==='opencode-web' && cwd ? openCodeControls(path=>this.http(path,undefined,cwd,5000)) : undefined,
+    ]);
+    this.check(device);
+    return {...noCapabilities(),...controls,...extra,...(rollback!=null && {rollback}),models};
   }
   async createSession(device: string, cwd: string, options: CreateOptions = {}): Promise<Session> {
     this.check(device);
@@ -313,30 +572,51 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       const result = await this.claw!.call('sessions.create',options.model ? {model:options.model} : {});
       return this.row({...result.entry,key:result.key});
     }
+    if(this.tui){
+      const [provider,...rest]=(options.model||'').split(':');
+      const id=await this.attach(undefined,{cwd,...(options.model&&{model:rest.join(':')||provider,...(rest.length&&{provider})})});
+      return this.row({id,cwd,createdAt:Date.now()});
+    }
     if (this.webapp) return this.row({id:await this.webapp.create(options.model),createdAt:Date.now()});
     if (this.kind === 'hermes-web') return this.row((await this.http('/api/sessions', {})).session);
     if (!cwd.startsWith('/') || cwd.includes('\0')) throw Error('请填写 OpenCode 远程项目绝对路径');
-    return this.row(await this.http('/session', {}, cwd));
+    return this.row(await this.http('/session', options.permission?{permission:permissionRules(options.permission)}:{}, cwd));
   }
   // Cursor allocates the real agent ID only after accepting the first prompt.
-  async launch(device: string, cwd: string, text: string, model?: string) {
+  async launch(device: string, cwd: string, text: string, model?: string, options: SendOptions = {}) {
     this.check(device);
-    if (this.kind !== 'cursor' || !validRepo(cwd)) throw Error('请选择 GitHub 仓库或填写 owner/repo');
-    const repo = 'https://github.com' + cwd;
-    const {agent} = await this.http('/v1/agents', {prompt:{text},repos:[{url:repo}],...(model && {model:{id:model}})}, undefined, 60000);
-    return this.row({...agent, source:{repository:repo},status:'CREATING'});
+    if (this.kind !== 'cursor') throw mismatch();
+    const body = cursorLaunch(cwd, text, { ...options, model });
+    const {agent} = await this.http('/v1/agents', body, undefined, 60000);
+    return this.row({...agent, source:{repository:body.repos[0].url},status:'CREATING'});
   }
   private path(id: string) {
     const key = encode(nativeId(id));
     return this.kind === 'hermes-web' ? '/api/sessions/' + key : this.kind === 'cursor' ? '/v1/agents/' + key : '/session/' + key;
   }
-  private async startHermes(id:string,text:string,messageId:string) {
+  private async startHermes(id:string,text:string,messageId:string,attachments:import('@agento/core/agent').Attachment[]=[],goal?:string) {
     if (this.streams.has(id)) throw Error('Hermes 正在回复');
     const run:HermesRun = {id:randomUUID(), prompt:text,reply:'',controller:new AbortController()};
-    this.streams.set(id,run);
-    if (this.webapp) {
+    this.events.delete(id);this.streams.set(id,run);this.state(id).prompt=text;
+    if (this.webapp||this.tui) {
       this.errors.delete(id);
-      try { return await this.webapp.send(id, text, messageId); }
+      try {
+        const prepared=(prompt:string)=>{
+          if(this.streams.get(id)!==run)throw mismatch();
+          this.state(id).prompt=run.prompt=prompt;
+        };
+        if(this.tui){
+          const rpc=this.tui,session_id=await this.attach(id);
+          const call=(method:string,params:object)=>rpc.rpc(method,{...params,session_id});
+          return await submitHermes(call,text,attachments,async prompt=>{
+            if(goal)await this.hermes!.start(session_id,goal);
+            prepared(prompt);
+            const ack=await call('prompt.submit',{text:prompt,submission_id:messageId});
+            if(!['streaming','queued','steered','redirected'].includes(ack?.status))throw Error('Hermes 未确认接收，请检查会话');
+          });
+        }
+        return await this.webapp!.send(id, text, messageId,attachments,prepared);
+      }
       catch (e) {
         if (this.streams.get(id) === run) this.streams.delete(id);
         throw e;
@@ -367,27 +647,74 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       });
     });
   }
+  private get features(){
+    return cloudCapabilities(this.kind,{tui:!!this.tui,hermes:this.hermes?.flags,webapp:!!this.webapp,claw:this.claw});
+  }
+  get attachmentCapabilities(){
+    const {images=false,files=false,binaryFiles=false}=this.features.controls;
+    return {images,files,binaryFiles};
+  }
   private errors=new Map<string,string>();
   async send(device: string, id: string, text: string, messageId: string, options: SendOptions = {}) {
     this.check(device);
-    if (!text.trim() || options.attachments?.length) throw Error('该连接目前仅支持文本消息');
+    this.openHistory?.assertIdle(id);
+    this.clawHistory?.assertIdle(id);
+    this.hermes?.assertIdle(id);
+    if(this.events.get(id)?.pending.size)throw Error('请先处理当前会话的待回答或审批请求');
+    if(!text.trim()&&!options.attachments?.length)throw Error('请输入消息或添加附件');
+    if(options.attachments?.length&&!this.attachmentCapabilities.files)throw Error('该连接目前仅支持文本消息');
+    if(options.goal&&!this.features.controls.goal)throw Error('该连接未声明目标模式');
     const path = this.path(id);
     switch (this.kind) {
       case 'openclaw':
         if (options.model && this.claw!.supports('sessions.patch')) await this.claw!.call('sessions.patch',{key:id,model:options.model});
-        await this.claw!.call('chat.send',{sessionKey:id, message:text,idempotencyKey:messageId,deliver:false});
+        const attachments=(options.attachments||[]).filter(a=>a.mime.startsWith('image/')).map(a=>{
+          if(!a.data)throw Error('图片缺少内容');
+          return {type:'image',mimeType:a.mime,fileName:a.name,content:a.data};
+        });
+        const message=(options.goal||text)+textAttachments(options);
+        this.events.delete(id);
+        const sent=await this.claw!.call('chat.send',{sessionKey:id,message,idempotencyKey:messageId,deliver:false,
+          ...(attachments.length&&{attachments}),
+          ...(options.goal&&{intent:{kind:'session-goal-start',version:1,issuedAtMs:Date.now()}})});
+        this.state(id).prompt=message;
+        if(sent?.runId)this.runs.set(sent.runId,id);
         this.active.add(id);
         break;
       case 'cursor':
-        await this.http(path + '/runs', {prompt:{text}});
+        await this.http(path + '/runs', runOptions(text,options));
         break;
       case 'hermes-web':
-        await this.startHermes(id,text,messageId);
+        await this.startHermes(id,text,messageId,options.attachments,options.goal);
         break;
       case 'opencode-web': {
-        const [providerID,...parts] = options.model?.split('/') || [];
-        await this.http(path + '/prompt_async', {parts:[{type:'text',text}],
-          ...(providerID && parts.length && {model:{providerID, modelID:parts.join('/')}})},this.paths.get(id));
+        const cwd=this.paths.get(id), signal=this.lifetime.signal;
+        if(this.openCommands.has(id))throw Error('请先等待当前技能执行完成');
+        const input=openCodeInput(text,options);
+        if(options.permission)await this.http(path,{permission:permissionRules(options.permission)},cwd,18000,'PATCH');
+        signal.throwIfAborted();
+        this.events.delete(id);
+        this.errors.delete(id);
+        if(input.path==='/command'){
+          // /command stays open until completion, including approvals. Keep the
+          // normal history and interaction subscription running while it waits.
+          this.openCommands.add(id);
+          const job=this.http(path+input.path,input.body,cwd,30*60*1000);
+          this.active.add(id);
+          void job.then(reply=>{
+            if(reply?.info?.sessionID!==id || reply.info.error)throw Error('command failed');
+          }).catch(()=>{
+            if(!signal.aborted)this.errors.set(id,'OpenCode 未确认技能执行成功，请核对会话记录');
+          }).finally(()=>{
+            if(signal.aborted)return;
+            this.openCommands.delete(id);
+            this.updates.get(id)?.();
+          });
+        } else {
+          await this.http(path+input.path,input.body,cwd);
+          signal.throwIfAborted();
+          this.active.add(id);
+        }
       }
     }
     this.updates.get(id)?.();
@@ -400,7 +727,8 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     else if (this.kind === 'cursor') {
       const run = (await this.http(path + '/runs?limit=1')).items[0];
       if (run && running(run.status)) await this.http(path + '/runs/' + encode(nativeId(run.id)) + '/cancel',{});
-    } else if (this.webapp) {
+    } else if(this.tui)await this.tui.rpc('session.interrupt',{session_id:await this.attach(id)});
+    else if (this.webapp) {
       const run = this.streams.get(id);
       await this.webapp.interrupt(id);
       if (this.streams.get(id) === run) this.streams.delete(id);
@@ -410,37 +738,204 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     this.active.delete(id);
     this.updates.get(id)?.();
   }
-  async answer(): Promise<never> { throw Error('请在 Agent 原生客户端处理审批'); }
+  async answer(device:string,id:string,key:string,body:any){
+    this.check(device);
+    const state=this.events.get(id),item=state?.pending.get(key);
+    if(!state||!item)throw Error('请求已失效，请刷新会话');
+    const pos=key.indexOf(':'),kind=key.slice(0,pos),request=key.slice(pos+1);
+    const approved=body?.decision==='approved';
+    if(approved&&(item.request.can_approve===false||(body.scope&&!(body.scope==='session'&&item.request.session_scope||body.scope==='remember'&&item.request.remember_label))))throw Error('审批范围不可用');
+    const replies=(item.request.questions||[]).map((q:any)=>answers(body?.answers?.[q.id]));
+    if(kind==='claw'){
+      if(!this.config?.approvals||!this.claw?.allows('operator.approvals')||!this.claw.supports('approval.resolve')||Date.now()>=item.request.expires)
+        throw Error('审批已失效或网关未授权');
+      const ack=await this.claw.call('approval.resolve',{kind:item.request.approval_kind,id:request,decision:approved?'allow-once':'deny'});
+      if(!ack?.applied||ack.approval?.id!==request||ack.approval.status!==(approved?'allowed':'denied'))throw Error('审批结果未确认，请刷新');
+    }else if(kind==='permission'||kind==='question'){
+      const url='/'+kind+'/'+encode(nativeId(request));
+      const cwd=this.paths.get(id);
+      const current=list(await this.http('/'+kind,undefined,cwd)).find(x=>x.id===request&&x.sessionID===id);
+      if(!current)throw Error('该请求已经结束');
+      if(kind==='permission')await this.http(url+'/reply',{reply:approved?'once':'reject'},cwd);
+      else if(body?.dismissed)await this.http(url+'/reject',{},cwd);
+      else await this.http(url+'/reply',{answers:replies},cwd);
+    }else{
+      const method=kind+'.respond';
+      const params=kind==='approval'?{choice:!approved?'deny':body.scope==='session'?'session':body.scope==='remember'?'always':'once'}:{request_id:request,answer:replies.flat().join('、')};
+      const ack=this.tui?await this.tui.rpc(method,{session_id:this.refs.get(id),...params}):await this.webapp!.respond(id,method,params);
+      if(ack?.resolved===false||ack?.status==='expired')throw Error('审批已过期');
+    }
+    state.pending.delete(key);
+    this.updates.get(id)?.();
+  }
+  private async hermesCall(id:string,method:'session.compress'|'session.context_breakdown'|'session.usage',params:object={}){
+    if(this.webapp)return this.webapp.sessionCall(id,method,params);
+    if(this.tui)return this.tui.rpc(method,{...params,session_id:await this.attach(id)});
+    throw Error('此连接不支持 Hermes 会话控制');
+  }
+  async native(device:string,id:string,_cwd:string,req:NativeRequest){
+    this.check(device);
+    if(this.hermes&&['getGoal','setGoal','clearGoal','pauseGoal','resumeGoal','completeGoal'].includes(req.op)){
+      const controls=this.hermes;
+      const live=await this.attach(id);
+      if(req.op==='getGoal')return controls.status(live);
+      controls.assertIdle(id);
+      if(this.streams.has(id)||this.events.get(id)?.pending.size)throw Error('请等待当前回复完成');
+      const result=await controls.update(live,req.op,req.text);
+      this.updates.get(id)?.();
+      return result;
+    }
+    if (this.kind === 'cursor') {
+      const signal = this.lifetime.signal;
+      return cursorNative((...args) => {
+        signal.throwIfAborted();
+        return this.http(...args);
+      }, id, this.path(id), req, signal);
+    }
+    if(req.op==='branches'&&this.claw?.supports('sessions.branches.list')){
+      const result=await this.claw.call('sessions.branches.list',{sessionKey:id});
+      return {rows:list(result.branches).map(b=>({name:b.headline||b.leafEntryId,description:[b.active?'当前分支':'',b.messageCount+' 条消息',b.updatedAt].filter(Boolean).join(' · ')}))};
+    }
+    if(req.op==='artifacts'&&this.claw?.supports('artifacts.list')){
+      const result=await this.claw.call('artifacts.list',{sessionKey:id,limit:4,...(req.cursor&&{cursor:req.cursor})});
+      return {cursor:result.nextCursor,rows:list(result.artifacts).filter(a=>a.sessionKey===id).map(a=>({
+        name:a.title||a.fileName||a.id,id:a.id,description:[a.mimeType||a.type,a.sizeBytes!=null&&a.sizeBytes+' B'].filter(Boolean).join(' · '),
+        download:a.download?.mode==='bytes'&&this.claw?.supports('artifacts.download')
+      }))};
+    }
+    if(req.op==='artifactBytes'&&this.claw?.supports('artifacts.download')){
+      const artifactId=nativeId(req.id);
+      const result=await this.claw.call('artifacts.download',{sessionKey:id,artifactId});
+      if(result?.artifact?.sessionKey!==id||result.artifact.id!==artifactId||result.encoding!=='base64'||typeof result.data!=='string')throw Error('无法确认会话产物');
+      return checkedArtifact({dataBase64:result.data,mime:result.artifact.mimeType});
+    }
+    if(req.op==='usage'){
+      const u=await this.hermesCall(id,'session.usage');
+      this.state(id).usage=u;
+      this.updates.get(id)?.();
+      return {model:u.model,input:u.input,output:u.output,calls:u.calls,reasoning:u.reasoning,total:u.total};
+    }
+    if(req.op!=='context')throw Error('未提供此原生操作');
+    const c=await this.hermesCall(id,'session.context_breakdown');
+    return {model:c.model,tokens:{used:c.context_used||c.estimated_total,max:c.context_max||undefined},estimated:!c.context_used,
+      groups:(c.categories||[]).filter((x:any)=>Number.isFinite(x.tokens)).map((x:any)=>({role:x.label||x.id,tokens:x.tokens}))};
+  }
+  async compact(device:string,id:string,instruction?:string){
+    this.check(device);
+    this.openHistory?.assertIdle(id);
+    this.clawHistory?.assertIdle(id);
+    this.hermes?.assertIdle(id);
+    if(this.active.has(id)||this.streams.has(id))throw Error('请等待当前回复完成');
+    if(this.tui||this.webapp)await this.hermesCall(id,'session.compress',{focus_topic:instruction||''});
+    else if(instruction)throw Error('此服务不支持指定压缩重点');
+    else if(this.claw?.supports('sessions.compact'))await this.claw.call('sessions.compact',{key:id});
+    else if(this.kind==='opencode-web'){
+      const cwd=this.paths.get(id);
+      const messages=list(await this.http(this.path(id)+'/message',undefined,cwd));
+      const previous=messages.findLast(m=>m.info?.role==='assistant'&&m.info?.providerID&&m.info?.modelID)?.info;
+      if(!previous)throw Error('请在有模型回复的对话中压缩');
+      if(!await this.http(this.path(id)+'/summarize',{providerID:previous.providerID,modelID:previous.modelID,auto:false},cwd,90000))throw Error('服务未确认压缩');
+    }else throw Error('当前连接不支持压缩');
+    this.updates.get(id)?.();
+  }
+  async steer(device:string,id:string,text:string,_messageId?:string,options:SendOptions={}){
+    if (this.kind === 'cursor') {
+      this.check(device);
+      const ack = await this.http(this.path(id) + '/runs', {prompt:cursorPrompt(text,options),delivery:'steer'});
+      if (!['queued','steered'].includes(ack?.delivery)) throw Error('Cursor 未确认追加消息');
+      this.updates.get(id)?.();
+      return {accepted:true,delivery:ack.delivery};
+    }
+    if(options.attachments?.length)throw Error('Hermes 插话仅支持文字，请在下一轮发送附件');
+    this.check(device);
+    if(!this.streams.has(id)||!this.tui&&!this.webapp)throw Error('此会话当前不能插话');
+    const ack=this.tui?await this.tui.rpc('session.steer',{session_id:this.refs.get(id),text}):await this.webapp!.respond(id,'session.steer',{text});
+    if(ack?.status!=='queued')throw Error('Hermes 未接收追加指令');
+    return {accepted:true};
+  }
+  async workspaceDiff(device:string,cwd:string,id?:string){
+    this.check(device);
+    if(this.kind!=='opencode-web'||!id||cwd==='/'||!cwd.startsWith('/')||this.paths.get(id)!==cwd)throw Error('当前会话未提供工作区改动');
+    const [info,diff,files]=await Promise.all([this.http('/vcs',undefined,cwd),this.http('/vcs/diff/raw',undefined,cwd,18000,'GET',true),this.http('/vcs/status',undefined,cwd).catch(()=>[])]);
+    if(this.paths.get(id)!==cwd)throw mismatch();
+    return {sha:'HEAD',branch:info.branch,diff,status:list(files).filter(x=>typeof x.file==='string').map(x=>({path:x.file,status:x.status}))};
+  }
+  async newWorktree(device:string,cwd:string){
+    this.check(device);
+    if(this.kind!=='opencode-web')throw Error('不支持独立工作树');
+    const result=await this.http('/experimental/worktree',{},cwd,60000);
+    if(!result.directory?.startsWith('/')||result.directory===cwd)throw Error('未确认新工作树');
+    return result.directory;
+  }
+  async directory(device:string,cwd:string,path:string){
+    this.check(device);
+    if(!cwd||cwd==='/'||!path||path!==cwd&&!path.startsWith(cwd+'/')||path.split('/').includes('..'))throw Error('目录不属于当前项目');
+    let rows;
+    if(this.webapp)rows=list((await this.webapp.http('/api/files?path='+encode(path))).entries);
+    else if(this.kind==='opencode-web')rows=list(await this.http('/file?path='+encode(path.slice(cwd.length+1)||'.'),undefined,cwd));
+    else throw Error('此服务不提供文件目录');
+    return {entries:rows.slice(0,1000).map(x=>({name:x.name,type:x.is_directory||x.type==='directory'?'directory':'file'})),truncated:rows.length>1000};
+  }
+  async readFile(device:string,id:string,path:string,cwd:string){
+    this.check(device);
+    if(!cwd||this.paths.get(id)!==cwd)throw Error('请重新确认会话目录');
+    const full=artifactPath(cwd,path);
+    if(this.webapp){
+      const res=await this.webapp.http('/api/files/read?path='+encode(full));
+      return checkedArtifact({dataBase64:res.data_url.split(';base64,')[1],mime:res.mime_type});
+    }
+    if(this.kind!=='opencode-web')throw Error('服务未提供文件读取');
+    const data=await this.http('/file/content?path='+encode(full.slice(cwd.length+1)),undefined,cwd);
+    if(typeof data.content!=='string'||data.type==='binary'&&!data.content)throw Error('服务未返回文件内容');
+    return checkedArtifact({dataBase64:data.encoding==='base64'?data.content:Buffer.from(data.content).toString('base64'),mime:data.mimeType});
+  }
+  private async inspectOpenCode(id:string,status:any){
+    const path=this.path(id),cwd=this.paths.get(id),state=this.state(id);
+    const [perms,questions,todos,children]=await Promise.all(['/permission','/question',path+'/todo',path+'/children'].map(p=>this.http(p,undefined,cwd,5000).catch(()=>null)));
+    for(const [kind,rows] of [['permission',perms],['question',questions]] as const){
+      if(!Array.isArray(rows))continue;
+      const current=rows.filter(p=>p.sessionID===id&&p.id);
+      for(const key of state.pending.keys())if(key.startsWith(kind+':')&&!current.some(p=>key===kind+':'+p.id))state.pending.delete(key);
+      for(const p of current)state.addRequest(kind+':'+p.id,p,kind==='question'?p.questions:undefined);
+    }
+    if(Array.isArray(todos))state.entries=plan(todos);
+    if(Array.isArray(children)){
+      state.tasks.clear();
+      for(const c of children)if(c.id)state.update(['busy','retry'].includes(status[c.id]?.type)?'subagent.start':'subagent.complete',{child_session_id:c.id,goal:c.title});
+    }
+  }
   async older() { return { turns:[], has_more:false }; }
 
-  private async history(id: string) {
+  private async history(id: string, observed?: (frames:Frame[])=>void) {
     const path = this.path(id);
     switch (this.kind) {
+      case 'cursor': throw Error('请使用 Cursor 运行历史');
       case 'openclaw': {
         const page = await this.claw!.call('chat.history',{sessionKey:id,limit:200});
-        return transcript(page.messages,this.active.has(id));
+        if(this.updates.has(id))void this.claw!.subscribe(id);
+        return clawTurns(page.messages,this.active.has(id));
       }
-      case 'hermes-web': return transcript(this.webapp ? await this.webapp.messages(id)
+      case 'hermes-web': {
+        if(this.tui){
+          const rpc=this.tui, controls=this.hermes, session_id=await this.attach(id);
+          const rows=await rpc.rpc('session.history',{session_id});
+          if(observed&&controls?.flags.goal){
+            const goal=await controls.status(session_id).catch(()=>undefined);
+            if(goal!==undefined)observed([{type:'goal',goal}]);
+          }
+          return hermesTurns(rows.messages);
+        }
+        return transcript(this.webapp ? await this.webapp.messages(id)
         : (await this.http(path+'/messages')).data,false);
-      case 'cursor': {
-        const [history, runs] = await Promise.all([
-          this.http('/v0/agents/'+encode(id)+'/conversation').catch(e => {
-            if (/HTTP (404|410)/.test(e.message)) return null;
-            throw e;
-          }),
-          this.http(path + '/runs?limit=20'),
-        ]);
-        const latest = list(runs.items)[0];
-        if (history?.messages?.length || !latest) return transcript(history?.messages || [], running(latest?.status));
-        // V1 does not include past prompts in its runs endpoint. Never
-        // synthesize a user message from an agent name or an execution log.
-        const run = await this.http(path + '/runs/' + encode(nativeId(latest.id)));
-        return transcript([{id:run.id,role:'assistant',text:run.result || run.status,createdAt:run.updatedAt}],running(run.status));
       }
       case 'opencode-web': {
         const cwd = this.paths.get(id);
         const [messages, status] = await Promise.all([this.http(path+'/message',undefined,cwd),this.http('/session/status',undefined,cwd)]);
-        return transcript(messages, ['busy','retry'].includes(status[id]?.type));
+        const busy=this.openCommands.has(id)||['busy','retry'].includes(status[id]?.type);
+        if(busy||!this.events.has(id)||this.events.get(id)?.pending.size||this.active.has(id))await this.inspectOpenCode(id,status);
+        if(!busy)this.active.delete(id);
+        observed?.(openCodeFrames(list(messages)));
+        return transcript(messages,busy);
       }
     }
   }
@@ -449,6 +944,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     this.check(device);
     const signal = this.lifetime.signal;
     let timer: ReturnType<typeof setTimeout>, stopped = false, pending = false, repeat = false;
+    const shown=new Map<string,string>();
     let previous = '', connected = false, failures = 0;
     let cached: ReturnType<typeof transcript>|undefined;
     let scheduled = false;
@@ -458,13 +954,29 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       clearTimeout(timer);
       scheduled = true; timer = setTimeout(read, 180);
     };
+    const cursor = this.kind === 'cursor' ? new CursorHistory(
+      this.path(id),
+      async path => { signal.throwIfAborted(); return this.http(path); },
+      async (path, stop, lastEvent) => {
+        signal.throwIfAborted();
+        const config = this.check(device);
+        return fetch(config.url + path, {
+          headers: { Authorization: 'Basic ' + Buffer.from(config.token + ':').toString('base64'),
+            Accept: 'text/event-stream', ...(lastEvent && {'Last-Event-ID': lastEvent}) },
+          redirect: 'error', signal: AbortSignal.any([signal, stop]),
+        });
+      },
+      refresh,
+      event => { if (!stopped && !signal.aborted) frame({...event, session_id:id,agent_id:'main'}); }
+    ) : undefined;
     const read = async () => {
       if (stopped || signal.aborted) return;
       scheduled = false; pending = true;
       let delay = 30000;
       try {
         const run = this.streams.get(id);
-        if (!run || !cached) cached = await this.history(id);
+        let metadata:Frame[]=[];
+        if (!run || !cached) cached = cursor ? await cursor.read() : await this.history(id,frames=>{metadata=frames;});
         let turns = cached;
         if (run && this.streams.get(id) === run) {
           const last=cached.at(-1);
@@ -474,11 +986,52 @@ export class CloudAgent implements HubAdapter, ChatAgent {
             ...(run.reply?[{item_id:run.id+'-reply',type:'assistant_message',text:run.reply}]:[])]}];
         }
         if (stopped || signal.aborted) return;
+        const state=this.events.get(id);
+        const final=state?.final;
+        if(final&&!run){
+          const last=turns.at(-1);
+          const same=last?.items.some(x=>x.type==='user_message'&&x.text===final.prompt);
+          if(same&&last!.items.some(x=>x.type==='assistant_message'&&x.text?.trim()===final.reply.trim()))state.final=undefined;
+          else if(final.anchor===undefined||final.anchor===last?.turn_id||same){
+            final.anchor=last?.turn_id||'';
+            const tail=same?last!:{turn_id:final.id,ordinal:turns.length,status:'ended',items:[{item_id:final.id+'-user',type:'user_message',text:final.prompt}]};
+            turns=[...(same?turns.slice(0,-1):turns),{...tail,items:[...tail.items,{item_id:final.id+'-reply',type:'assistant_message',text:final.reply}]}];
+          }else state.final=undefined;
+        }
+        if(state?.items.size&&turns.length&&(!state.prompt||turns.at(-1)!.items.some(i=>i.type==='user_message'&&i.text===state.prompt))){
+          const last=turns.at(-1)!;
+          const extras=[...state.items.values()].filter(i=>!last.items.some(x=>x.item_id===i.item_id));
+          if(extras.length)turns=[...turns.slice(0,-1),{...last,items:[...last.items,...extras]}];
+        }
         if (turns.at(-1)?.status === 'running') delay = this.kind === 'cursor' ? 5000 : 1800;
         const next = JSON.stringify(turns);
         if (!connected) status('已连接');
         if (next !== previous || !connected)
           frame({type:'turns',session_id:id,agent_id:'main',turns,has_more:false,history_replay:true});
+        if(state)for(const [k,v] of state.pending)if(v.request?.expires){
+          const left=v.request.expires-Date.now();
+          if(left<=0)state.pending.delete(k);else delay=Math.min(delay,left);
+        }
+        for(const key of shown.keys())if(key.startsWith('i:')&&!state?.pending.has(key.slice(2))){
+          frame({type:'interaction',interaction_id:key.slice(2),status:'resolved',session_id:id});shown.delete(key);
+        }
+        const send=(key:string,value:Frame)=>{
+          const json=JSON.stringify(value);if(shown.get(key)===json)return;
+          shown.set(key,json);frame({...value,session_id:id,agent_id:'main'});
+        };
+        for(const event of metadata)send(event.type,event);
+        if(state){
+          const u=state.usage;
+          if(u&&Number.isFinite(u.input)&&Number.isFinite(u.output))send('usage',{type:'usage',usage:{total:{inputTokens:u.input,outputTokens:u.output,totalTokens:u.total||u.input+u.output}}});
+          if(u&&u.context_used>0&&u.context_max>0)send('context',{type:'context',context_tokens:u.context_used,max_context_tokens:u.context_max});
+          for(const [k,v] of state.pending)send('i:'+k,v);
+          if (this.kind==='opencode-web') {
+            for(const key of shown.keys()) if(key.startsWith('t:')&&!state.tasks.has(key.slice(2))) shown.delete(key);
+            send('children',{type:'task.list', tasks:[...state.tasks.values()].filter(t=>t.status!=='ended')});
+          }
+          for(const [k,v] of state.tasks) if(this.kind!=='opencode-web'||v.status==='ended')send('t:'+k,v);
+          if(state.entries&&turns.length)send('plan',{type:'plan',turn_id:turns.at(-1)!.turn_id,entries:state.entries});
+        }
         const error=this.errors.get(id);
         if(error) {this.errors.delete(id);frame({type:'turns.failed',session_id:id,msg:error});}
         previous = next;
@@ -499,10 +1052,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     };
     this.updates.set(id, refresh);
     void read();
-    return () => { stopped = true; clearTimeout(timer); if (this.updates.get(id) === refresh) this.updates.delete(id); };
+    return () => { stopped = true; cursor?.close(); clearTimeout(timer); if (this.updates.get(id) === refresh){ this.updates.delete(id);this.claw?.unsubscribe(id);if(this.claw)this.events.get(id)?.pending.clear();} };
   }
-}
-
-function validRepo(cwd: string) {
-  return /^\/[a-zA-Z0-9_-]+\/(?!\.\.?$)[a-zA-Z0-9_.-]+$/.test(cwd);
 }

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { submitHermes } from './hermes-attachments';
+import type { Attachment } from '@agento/core/agent';
 import { list } from './cloud-history';
 
 type Cookies = Record<string, string>;
@@ -119,7 +121,7 @@ export class HermesWebapp {
 
   async messages(id: string) {
     if (this.fresh.has(id)) return [];
-    const path = '/api/sessions/' + encodeURIComponent(id) + '/messages?order=latest&inline_images=false';
+    const path = '/api/sessions/' + encodeURIComponent(id) + '/messages?order=latest&inline_images=true';
     let page = await this.http(path);
     const pages = [list(page.messages)];
     // Older dashboards return the entire transcript without a cursor.
@@ -284,8 +286,19 @@ export class HermesWebapp {
     return (await this.attach(undefined,parent ? {parent_session_id:parent} : pick,!!parent)).stored;
   }
 
-  async send(id: string, text: string, submission: string) {
+  async send(id: string, text: string, submission: string, attachments:Attachment[]=[], prepared?:(prompt:string)=>void) {
     const ref = await this.attach(id);
+    const call=(method:string,params:object)=>{
+      if(this.sessions.get(id)!==ref)throw disconnected();
+      return this.rpc(method,{...params,session_id:ref.live});
+    };
+    await submitHermes(call,text,attachments,async prompt=>{
+      prepared?.(prompt);
+      await this.submit(ref,prompt,submission);
+    });
+    this.fresh.delete(id);
+  }
+  private async submit(ref:Remote,text:string,submission:string){
     const ack = await this.rpc('prompt.submit', {
       session_id: ref.live,
       text,
@@ -297,9 +310,17 @@ export class HermesWebapp {
         : !['streaming', 'queued', 'steered', 'redirected'].includes(ack?.status)
     )
       throw Error('Hermes 未确认接收，请检查会话');
-    this.fresh.delete(id);
   }
 
+  async sessionCall(id:string,method:'session.compress'|'session.context_breakdown'|'session.usage',params:object){
+    const ref=await this.attach(id);
+    return this.rpc(method,{...params,session_id:ref.live});
+  }
+  async respond(id:string,method:string,params:object){
+    const ref=this.sessions.get(id);
+    if(!ref)throw Error('Hermes 请求已过期');
+    return this.rpc(method,{...params,session_id:ref.live});
+  }
   async interrupt(id: string) {
     const ref = await this.attach(id);
     if (this.canonical && typeof ref.generation !== 'number') throw Error('请重新连接 Hermes 后再停止');

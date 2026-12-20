@@ -1,3 +1,4 @@
+import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { AgentDevice, Projects } from './workspace.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
@@ -67,7 +68,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
       !caps.skills.some((s) => s.name === v.skill && (s.path || '') === (v.path || '')))
   );
   const execute = v.defaults.includes('execute') || v.members.some((m) => m.allow.includes('execute'));
-  const kimi = device?.provider === 'kimi';
+  const kimi = agentProfile(device).protocol === 'kimi';
   const member = (i, x) => patch({ members: v.members.map((m, j) => (j === i ? { ...m, ...x } : m)) });
   useEffect(() => {
     let valid = true,
@@ -81,7 +82,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
         list(rows);
         deviceFail('');
         pending =
-          !rows.some((d) => d.provider === 'codex' || d.provider === 'codex-local') ||
+          !rows.length ||
           rows.some((d) => !d.online || d.reconnecting);
       } catch (e) {
         if (valid) {
@@ -184,7 +185,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             key={v.deviceId}
             {...{ device, rpc, ctx }}
             paths={v.cwd ? [v.cwd, ...(v.additionalDirs || [])] : []}
-            multiple={caps?.multiProject ?? device?.multiProject}
+            multiple={caps?.multiProject ?? (device?.multiProject && projectOptions(device || {}).multi)}
             change={([cwd = '', ...additionalDirs]) =>
               patch({ cwd, additionalDirs, ...(cwd !== v.cwd && { skill: '', path: '' }) })
             }
@@ -246,15 +247,13 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                 ? '请在 Agento 连接中完成 Codex 配对。'
                 : v.deviceId
                   ? '等待设备就绪，连接后自动加载工作区和模型。'
-                  : !devices.some((d) => d.provider === 'codex' || d.provider === 'codex-local')
-                    ? '还未发现 Codex，请在 Agento 连接中启用本机 Codex 或配对远程设备。'
-                    : ''}
+                  : '请选择已连接的 Agent 和设备。'}
             </small>
           )}
           {error && <small role="alert">{error}</small>}
           {!error && loading && <small>正在读取设备…</small>}
           {!deviceError && !error && !loading && !devices.length && (
-            <small>请在 Agento 中启用 Codex 或 Kimi Code 并连接设备。</small>
+            <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode、Claude Code 或 Qwen Code。</small>
           )}
           <small>
             每位成员的私聊和各群对话分别保存上下文。发送「新对话」可重新开始。

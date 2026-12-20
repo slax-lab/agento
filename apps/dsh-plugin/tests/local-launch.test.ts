@@ -33,7 +33,7 @@ test('local CLI transport preserves agent protocol and user flags and closes wit
   assert.equal(env['1BAD'], undefined);
   assert.notEqual(c.env.PATH, '/x');
   assert.throws(() => local.launch('opencode', []), /通信协议冲突/);
-  assert.ok(!local.catalog().some(a => a.id === 'retired'));
+  assert.ok(!new Set<string>(local.catalog().map(a => a.id)).has('retired'));
   assert.throws(() => local.launch('retired', []), /未安装或未启用/);
   assert.deepEqual(local.launch('codex-local', []).args, ['app-server']);
   const child: any = local.transport('claude', dir, []);
@@ -62,6 +62,12 @@ test('local history survives an archive and reappears only after a new human mes
   const sessions = async () => (await history(dir, 'claudeSessions', {})) as any[];
   assert.equal((await sessions()).length, 1);
   await history(dir, 'claudeManage', { session, action: 'archive' });
+  const archived = () => history(dir, 'claudeArchives', {}) as Promise<any[]>;
+  assert.deepEqual((await archived()).map(r => r.id), [session]);
+  await history(dir, 'claudeRestore', {session});
+  assert.equal((await sessions()).length, 1);
+  assert.equal((await archived()).length, 0);
+  await history(dir, 'claudeManage', {session, action: 'archive'});
   await appendFile(file, row('assistant', Date.now() + 500));
   assert.equal((await sessions()).length, 0);
   await new Promise((r) => setTimeout(r, 10));
@@ -86,7 +92,7 @@ test('local Kimi Code and OpenCode opt in and use the installed CLI with its exi
     prefs.localAgents[id] = { enabled: true };
     const launch = local.launch(id, []);
     assert.equal(launch.path, join(bin, name));
-    assert.deepEqual(launch.args, id === 'kimi-local' ? ['web','--json','--port','0'] : ['acp']);
+    assert.deepEqual(launch.args, id === 'kimi-local' ? ['web','--json','--port','0'] : ['serve','--hostname','127.0.0.1','--port','0']);
     const env: NodeJS.ProcessEnv = launch.env;
     assert.equal(env.HOME, process.env.HOME);
     assert.equal(env.KIMI_CODE_HOME, process.env.KIMI_CODE_HOME);
@@ -107,11 +113,12 @@ test('macOS discovery repairs moved binaries, skips directories and keeps custom
   assert.throws(()=>local.launch('opencode',[]),/未安装/);
 });
 
-test('ACP asks by default and preserves explicit opt-ins independently of CLI enablement', async t => {
+test('Native adapters ask by default and preserves explicit opt-ins independently of CLI enablement', async t => {
   const home = await mkdtemp(join(tmpdir(), 'ac-local-settings-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const path = join(home,'fixture');
   await writeFile(path,'#!/bin/sh\nexit 0\n',{mode:0o700});
+  await writeFile(join(home,'python'),'#!/bin/sh\nexit 0\n',{mode:0o700});
   const ids = ['codex-local','claude','kimi-local','opencode','qwen-local','hermes-local'];
   const localAgents: Record<string, {path:string; enabled:boolean; fullAccess?:boolean}> = {};
   for (const id of ids) localAgents[id] = {path,enabled:false};
@@ -135,7 +142,7 @@ test('ACP asks by default and preserves explicit opt-ins independently of CLI en
       assert.ok(on.includes('approval_policy="never"') && on.includes('sandbox_mode="danger-full-access"'));
       assert.deepEqual(off,['app-server']);
     } else {
-      assert.deepEqual(on, id === 'kimi-local' ? ['web','--json','--port','0'] : id === 'hermes-local' ? [] : id === 'qwen-local' ? ['--acp'] : ['acp']);
+      assert.deepEqual(on, id === 'kimi-local' ? ['web','--json','--port','0'] : id === 'hermes-local' ? ['-I','-m','tui_gateway.entry'] : id === 'qwen-local' ? ['--input-format','stream-json','--output-format','stream-json','--include-partial-messages','--approval-mode','default'] : ['serve','--hostname','127.0.0.1','--port','0']);
       assert.deepEqual(off,on);
     }
   }

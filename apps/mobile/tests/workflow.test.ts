@@ -6,10 +6,11 @@ import type { ChatAgent } from '@agento/core/agent';
 import { emptyConversation } from '@agento/core/kimi';
 import { RelayWorkspace } from '@agento/transport/workspace';
 import { agentName, matchesFocus } from '../src/mobile/presentation';
-import { canCreate, modelRows, progressLabel, projectOptional, sessionStatus, validPath } from '../src/mobile/workflow';
+import { canCreate, modelRows, progressLabel, projectOptional, sessionStatus, validPath , outputs, nativePatch } from '../src/mobile/workflow';
 import { deviceActions, forgetDeviceActions } from '../src/relay/options';
 import { DraftStore } from '../src/relay/drafts';
 import { uploadAttachments } from '../src/mobile/upload';
+
 
 test('attention wins over ongoing or stale failed status and distinguishes questions from approvals', () => {
   const s: HubSession = { id: '1', remoteId: 'a', provider: 'kimi', deviceId: 'd', cwd: '/', updatedAt: '', title: '', preview: '', cached: false, needsAttention: true, pendingKind: 'question', isRunning: true, completionFailed: true };
@@ -26,6 +27,7 @@ test('only online create targets are offered and model lists are not truncated',
   assert.ok(canCreate(d));
   assert.ok(!canCreate({ ...d, reconnecting: true }));
   assert.ok(!canCreate({ ...d, provider: 'cursor' }));
+  assert.ok(canCreate({ ...d, provider: 'cursor' },true));
   assert.equal(agentName('opencode-web'), 'OpenCode');
   assert.equal(agentName('hermes-local'), 'Hermes');
   assert.ok(projectOptional('hermes-web') && projectOptional('openclaw') && !projectOptional('kimi'));
@@ -128,4 +130,24 @@ test('attachment drafts are isolated, bounded and cleared with the pairing', () 
   assert.equal(drafts.attachments('b')[0].text, 'b');
   drafts.clear();
   assert.deepEqual(drafts.attachments('b'), []);
+});
+test('only successful, in-workspace artifacts are offered on phone',()=>{
+  const t:any={items:[
+    {outcome:'failed',changes:[{path:'failed'}]},
+    {outcome:'completed',changes:[{path:'../outside'},{path:'old',kind:'delete'}]},
+    {outcome:'completed',acpDiffs:[{path:'result',oldText:null,newText:'done'}]},
+  ]};
+  assert.deepEqual(outputs([t],'/work'),['/work/result']);
+  assert.match(nativePatch(t)!,/\+done/);
+});
+
+test('goal toggle sends the edited draft and never submits a placeholder', async () => {
+  const { goalText, toggleGoalPrefix, hasGoalPrefix } = await import('@agento/core/composer-goal');
+  const start = toggleGoalPrefix('');
+  assert.ok(hasGoalPrefix(start));
+  assert.throws(() => goalText(start), /填写/);
+  assert.equal(goalText(start + '保留第一行\n修改第二行'), '保留第一行\n修改第二行');
+  assert.equal(toggleGoalPrefix(start + '继续'), '继续');
+  assert.equal(goalText('/ac-goal\n完成需求'), '完成需求');
+  assert.equal(goalText('/goals'), undefined);
 });

@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { featureScope, predictionKey } from './enhancements.mjs';
 import { extend, recoverModelSeat } from './service-extension.mjs';
 import { ReconnectDock } from './reconnect.jsx';
@@ -11,7 +12,8 @@ import { registerVisuals } from './visualize.jsx';
 import visualStyles from './visualize.css';
 import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
-import { questionsFor } from './controls';
+import { questionsFor, approvalCard } from './controls';
+import { brandIcon } from './brand.mjs';
 import { RewindAction } from './rewind.jsx';
 import { watchCatalog, reconnect } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
@@ -78,23 +80,6 @@ function QuestionDock({ questions }) {
   const pending = useSyncExternalStore(questions.subscribe, questions.getSnapshot);
   return pending ? <Question key={pending.key} pending={pending} /> : null;
 }
-function approvalDescription(r) {
-  const input =
-    typeof r.tool_input_display === 'string'
-      ? r.tool_input_display
-      : JSON.stringify(r.tool_input_display, null, 2);
-  const task = r.dispatch_task;
-  return [
-    task && [task.device_name || task.device_id, task.cwd, task.prompt].join('\n'),
-    r.action,
-    input,
-    ...(r.permissions_text || []),
-    r.remember_detail,
-    r.link,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
 function Approval({ matched: p, renderFactorySlot }) {
   const [error, setError] = useState('');
   const answer = async (decision, scope) => {
@@ -108,45 +93,35 @@ function Approval({ matched: p, renderFactorySlot }) {
   };
   if (p.kind === 'question') return <Question key={p.key} pending={p} />;
   return renderFactorySlot('conversation.approval.card', {
-    requestKey: p.key,
-    title: p.request.title || p.request.tool_name || '远端 Agent 请求审批',
-    description: [approvalDescription(p.request), error].filter(Boolean).join('\n'),
-    callId: p.key,
+    ...approvalCard(p, error, p.origin?.provider && brandIcon(p.origin.sourceProvider || p.origin.provider)),
     canAnswer: () => p.active,
-    allowLabel: p.canApprove ? p.request.approve_label || '批准' : '保留待处理',
     onAllow: () => (p.canApprove ? answer('approved', p.choice) : p.defer()),
     onReject: () => answer('rejected'),
   });
 }
 function ApprovalDetails({ matched: p }) {
   return (
-    <div>
+    <details key={p.key} style={{fontSize: '0.9em'}} onToggle={e => {
+      if (!e.currentTarget.open) {
+        p.setChoice(undefined);
+        p.setFeedback('');
+        for (const el of e.currentTarget.querySelectorAll('select,input')) el.value = '';
+      }
+    }}>
+      <summary style={{cursor:'pointer'}}>更多选项</summary>
       {p.canApprove && (p.session || p.remember) && (
-        <label>
-          批准范围{' '}
-          <select
-            defaultValue=""
-            onChange={(e) => {
-              p.setChoice(e.target.value || undefined);
-            }}
-          >
+        <label>允许范围{' '}
+          <select defaultValue="" onChange={e=>p.setChoice(e.target.value || undefined)}>
             <option value="">仅本次</option>
             {p.session && <option value="session">本会话内</option>}
             {p.remember && <option value="remember">{p.request.remember_label}</option>}
           </select>
         </label>
-      )}{' '}
-      <label>
-        拒绝原因{' '}
-        <input
-          aria-label="拒绝原因"
-          placeholder="可选"
-          onChange={(e) => {
-            p.setFeedback(e.target.value);
-          }}
-        />
-      </label>
-    </div>
+      )}
+      {agentProfile(p.origin).protocol === 'kimi' && (
+        <label> 拒绝原因 <input placeholder="可选" onChange={e=>p.setFeedback(e.target.value)} /></label>
+      )}
+    </details>
   );
 }
 // Use DSH's authorized loader, drag actions and lightbox. Give each image
@@ -303,7 +278,7 @@ export function apply(ctx) {
             catalog.set({ status: 'ready', value: f.catalog, error: null });
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
           if (prediction.getSnapshot()?.turnId !== f.prediction?.turnId)
-            prediction.set(f.prediction ? { ...f.prediction, option: predictionKey(f.origin?.provider ?? f.access?.provider) } : null);
+            prediction.set(f.prediction ? { ...f.prediction, option: predictionKey(f.origin?.sourceProvider ?? f.origin?.provider ?? f.access?.provider) } : null);
           entry.canLead = f.canLead;
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))

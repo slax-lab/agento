@@ -32,7 +32,8 @@ export function groupMarks(items, list) {
   for (const { workspaceId, sessionIds } of items) {
     if (workspaceId === 'agent-connect-view/dsh') marks.push([workspaceId, 'deepseek']);
     if (!workspaceId.startsWith('agent-connect-view/agent/')) continue;
-    const provider = rowOrigin(list, sessionIds[0])?.provider;
+    const origin = rowOrigin(list, sessionIds[0]);
+    const provider = origin?.sourceProvider || origin?.provider;
     if (provider) marks.push([workspaceId, provider]);
   }
   return marks;

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { requireFeature } from './enhancements.mjs';
-import { acpAgentIDs } from '@agento/core/local-launch';
+import { nativeCLIIDs } from '@agento/core/local-launch';
 import { catalogGroups, modelProvider } from './draft-models.mjs';
 import { workspaceAccess } from './workspace-access.mjs';
 import { originOf } from './origin.mjs';
@@ -131,6 +131,8 @@ export function describe(source, id, f) {
   const row = source.rows?.get(id)?.row;
   const device = source.index?.devices?.find((d) => d.id === row?.deviceId);
   const origin = device && row && originOf(row, device);
+  const underlying = row?.sourceProvider || f.provider;
+  const displayName = row?.sourceProvider && origin?.agent || underlying;
   const pref = source.selections.get(id);
   const model = models.some((m) => m.id === pref?.model)
     ? pref.model
@@ -139,23 +141,24 @@ export function describe(source, id, f) {
   const selected = { provider: modelProvider(provider, models.find(m => m.id === model)), model, ...(effort && { reasoningEffort: effort }) };
   // A configured model can be active while absent from model/list. Let
   // DSH label the live selection, without adding an unverified send target.
-  const groups = catalogGroups(provider, f.provider, models);
+  const groups = catalogGroups(provider, displayName, models);
   const routableProviders = groups.map(g => g.id);
   // A label for host-managed defaults, never a selectable or transmitted model ID.
-  if (!models.length && !f.model && acpAgentIDs.includes(f.provider))
-    groups.push({ id: provider, name: origin?.agent || f.provider, models: [{ id: model, name: '默认模型' }] });
+  if (!models.length && !f.model && nativeCLIIDs.includes(underlying))
+    groups.push({ id: provider, name: origin?.agent || underlying, models: [{ id: model, name: '默认模型' }] });
   if (f.model && f.model === model && !models.some(m=>m.id===model)) {
     const current = groups.find(g=>g.id===provider);
     const item = {id:model,name:model};
     if (current) current.models.unshift(item);
-    else groups.unshift({id:provider,name:f.provider,models:[item]});
+    else groups.unshift({id:provider,name:displayName,models:[item]});
   }
   return {
     selected,
     canLead: f.canLead === true,
     ...(f.prediction && f.online && !f.reconnecting && !f.readOnly && !f.approvals.length && { prediction: f.prediction }),
-    ...((f.permissions?.length || /^(codex|kimi)(-local)?$/.test(f.provider)) && { access: {
-      provider: f.provider, deviceId: row?.deviceId, cwd: row?.cwd,
+    ...((f.permissions?.length || f.goal || /^(codex|kimi)(-local)?$/.test(underlying)) && { access: {
+      provider: underlying, deviceId: row?.deviceId, cwd: row?.cwd,
+      ...(f.goal != null && {goal:f.goal}),
       permissions: f.permissions,
       permission: source.controls?.get(id)?.permission ?? f.permission,
       disabled: !f.online || !!f.readOnly || !!f.reconnecting,

@@ -441,10 +441,21 @@ export class KimiClient {
   async unarchive(device: string, session: string) {
     const paths = (await this.schema(device)).paths;
     if (!paths?.['/api/v1/sessions/{session_id}:restore']?.post) throw Error('该 Kimi 主机没有提供恢复操作');
-    await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
+    const path = this.path(device, '/api/v1/sessions/' + encodeURIComponent(session));
+    const restored = await this.request(path + ':restore', {});
+    // A restored session keeps its original date. Reloading only the first
+    // page can't recover its device binding on a forwarding computer.
+    const match = (row: any): row is Session =>
+      row?.id === session && !row.archived && typeof row.updated_at === 'string';
+    const row = restored?.session ?? restored;
+    if (match(row)) return row;
+    if (paths['/api/v1/sessions/{session_id}']?.get) {
+      const current = await this.request(path).catch(() => undefined);
+      if (match(current)) return current;
+    }
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
-  async generateTitle(device: string, session: string) {
+  async initialTitle(device: string, session: string) {
     const api = await this.schema(device);
     if (!api.paths?.['/api/v1/sessions/{session_id}/title/generate']?.post) return null;
     const result = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/title/generate'),
@@ -545,7 +556,7 @@ export class KimiClient {
       (!multiple || !!(paths['/api/v1/worktrees']?.get && paths['/api/v1/sessions/{session_id}:delete']?.post)) &&
       await this.multiProject(device);
   }
-  async createWorkspaceCheckouts(device: string, roots: string[], model: string) {
+  async createWorkspaceCheckouts(device: string, roots: string[], model: string | undefined) {
     if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
       throw Error('该 Kimi 版本不支持独立工作区');
     if (!await this.workspaceGit(device, roots.length > 1)) throw Error('该 Kimi 版本未提供多项目独立检出接口');
@@ -592,14 +603,14 @@ export class KimiClient {
         (tree?.path !== cwd && !await this.matchesTree(device, tree, cwd)) || tree.missing || tree.setup?.status !== 'ready')
       throw Error('原共享 worktree 已变化，请开启新对话');
   }
-  async createWorktreeSession(device: string, cwd: string, reference: string, model: string) {
+  async createWorktreeSession(device: string, cwd: string, reference: string, model: string | undefined) {
     if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
       throw Error('当前 Kimi 不支持独立 worktree 或手动审批');
     const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     const { branch } = await this.request(url(reference) + '/fs:git_status', { root: cwd, include_pull_request: false });
     return this.checkout(device, cwd, model, branch, reference);
   }
-  private async checkout(device: string, cwd: string, model: string, branch: string, reference?: string, workspaceId?: string) {
+  private async checkout(device: string, cwd: string, model: string | undefined, branch: string, reference?: string, workspaceId?: string) {
     const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     if (typeof branch !== 'string' || !branch || branch === 'HEAD') throw Error('请先选择有本地分支的工作区');
     const created = await this.request(this.path(device, '/api/v1/sessions'), {
@@ -803,7 +814,8 @@ export class KimiClient {
       const supported = kimiSessionActions(schema);
       for (const action of ['archive', 'delete', 'fork'] as const) if (supported.has(action)) actions.push(action);
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
-      return { actions, permissions:kimiPermissions(schema), models, defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(!models.length && { note: '模型列表暂时不可用，会话管理仍可使用' }) };
+      const multiProject = await this.multiProject(device);
+      return { actions, multiProject, namedWorkspaces: multiProject && !!paths['/api/v1/workspaces']?.get, permissions:kimiPermissions(schema), models, defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(!models.length && { note: '模型列表暂时不可用，会话管理仍可使用' }) };
     })().finally(() => { if (this.management.get(device) === task) this.management.delete(device); });
     this.management.set(device, task);
     return task;

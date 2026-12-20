@@ -1,0 +1,151 @@
+import { readdir, realpath } from 'node:fs/promises';
+import { projectPath } from '@agento/core/project-folders';
+import type { AgentCapabilities, ChatAgent } from '@agento/core/agent';
+import type { HubSession } from '@agento/core/hub';
+import { agentProfile } from '@agento/core/agent-profiles';
+import type { NativeRequest } from '@agento/core/session-native';
+
+type Scope = {
+  api: ChatAgent;
+  row: HubSession;
+  command: (op: string, args: object) => Promise<any>;
+};
+
+// No host configuration, cross-session search, authentication or arbitrary RPC.
+// Every operation uses the session chosen on the sharing machine.
+const nativeOps = new Set([
+  'queue',
+  'promote',
+  'remove',
+  'edit',
+  'reorder',
+  'start',
+  'enqueue',
+  'wait',
+  'continue',
+  'context',
+  'usage',
+  'dailyUsage',
+  'workflow',
+  'enableWorkflow',
+  'disableWorkflow',
+  'items',
+  'changes',
+  'file',
+  'occurrences',
+  'timeline',
+  'attachments',
+  'configure',
+  'getGoal',
+  'setGoal',
+  'pauseGoal',
+  'resumeGoal',
+  'clearGoal',
+  'completeGoal',
+  'approvedPlan',
+  'recovery',
+  'discover',
+]);
+const filterActions = (actions: string[] = []) => actions.filter((op) => nativeOps.has(op));
+async function native({ api, row, command }: Scope, { request }: { request: NativeRequest }) {
+  if (!api.native || !nativeOps.has(request?.op)) throw Error('未开放该原生会话操作');
+  const { op, id, text, turn, path, ids, cursor, timeout, phase, options } = request;
+  if (op === 'enqueue' && agentProfile(row).protocol === 'kimi') {
+    if (!text?.trim() || !id) throw Error('排队消息无效');
+    return command('send', { key: row.id, messageId: id, text, delegated: true, trackOrigin: true });
+  }
+  const result = await api.native('localhost', row.remoteId, row.cwd, {
+    op,
+    id,
+    text,
+    turn,
+    path,
+    ids,
+    cursor,
+    timeout,
+    phase,
+    ...(op === 'configure' &&
+      options && {
+        options: { plan: options.plan, swarm: options.swarm, tower: options.tower, goal: options.goal },
+      }),
+  });
+  return op === 'discover' ? { actions: filterActions(result.actions) } : result;
+}
+
+async function directory({ row }: Scope, { path }: { path: string }) {
+  const cwd = projectPath(row.cwd),
+    target = projectPath(path);
+  const within = (base: string, child: string) =>
+    base !== '/' && (base === child || child.startsWith(base + '/'));
+  if (!within(cwd, target)) throw Error('只能浏览当前项目');
+  const [root, dir] = await Promise.all([realpath(cwd), realpath(target)]);
+  if (!within(root, dir)) throw Error('目录链接指向工作区之外');
+  const rows = await readdir(dir, { withFileTypes: true });
+  return {
+    entries: rows
+      .slice(0, 2000)
+      .map((e) => ({ name: e.name, type: e.isDirectory() ? 'directory' : e.isFile() ? 'file' : 'other' })),
+    truncated: rows.length > 2000,
+  };
+}
+
+type Action = (ctx: Scope, p: any) => Promise<unknown>;
+const actions = new Map<string, Action>([
+  ['directory', directory],
+  ['native', native],
+  [
+    'review',
+    ({ command, row }, p) => command('review', { key: row.id, target: p.target, detached: !!p.detached }),
+  ],
+  [
+    'steer',
+    ({ command, row }, p) =>
+      command('steer', {
+        key: row.id,
+        text: p.text,
+        messageId: p.messageId,
+        delegated: true,
+        options: { attachments: p.attachments, replyTurnId: p.replyTurnId },
+      }),
+  ],
+  ['compact', ({ command, row }, p) => command('compact', { key: row.id, instruction: p.instruction })],
+  [
+    'rollback',
+    ({ command, row }, p) =>
+      command('rollback', { key: row.id, turn: p.turn, tail: p.tail, fromDesktop: true }),
+  ],
+  [
+    'goal',
+    async ({ api, row }, p) => {
+      if (!api.goal) throw Error('该设备不支持持续目标');
+      return api.goal('localhost', row.remoteId, p.objective);
+    },
+  ],
+  [
+    'lastCompletedTurn',
+    async ({ api, row }) => {
+      if (!api.lastCompletedTurn) throw Error('请在任务结束后分叉');
+      return api.lastCompletedTurn('localhost', row.remoteId);
+    },
+  ],
+]);
+
+export function desktopAction(op: string) {
+  return actions.get(op);
+}
+export function desktopCapabilities(api: ChatAgent, row: HubSession, caps: AgentCapabilities) {
+  const protocol = agentProfile(row).protocol;
+  return {
+    ...caps,
+    workspaceFiles: !!row.cwd?.startsWith('/') && row.cwd !== '/',
+    workspaceDiff: !!api.workspaceDiff && !!caps.workspaceDiff,
+    nativeActions: api.native ? filterActions(caps.nativeActions) : [],
+    nativeQueue: !!api.native && (protocol === 'codex' || !!caps.nativeQueue),
+    nativeWriter: !!api.native && (protocol === 'kimi' || !!api.canQueue?.('localhost', row.remoteId)),
+    review: !!api.review && !!caps.review,
+    steer: !!api.steer && !!caps.steer,
+    rollback: !!api.revert && (api.canRevert?.('localhost', row.remoteId) ?? !!caps.rollback),
+    compact: !!api.compact && !!caps.compact,
+    goalControl: !!api.native && !!caps.goalControl,
+  };
+}

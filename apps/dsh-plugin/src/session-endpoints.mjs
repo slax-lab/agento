@@ -1,7 +1,11 @@
+import { goalText } from '@agento/core/composer-goal';
+import { agentProfile } from '@agento/core/agent-profiles';
 import { randomUUID } from 'node:crypto';
 import { goalView } from './goal-view.mjs';
 import { applyControls } from './native-operations.mjs';
 import { nativeCall } from './session-mirror.mjs';
+
+export { goalText };
 
 // Agent lookup is redirected only for imported IDs. Native agents still arrive
 // as their original Agent instances and keep all of DSH's lifecycle semantics.
@@ -15,7 +19,7 @@ async function goalAction(source, id, name, args) {
   }
   const mirror = thread.mirror;
   const current = mirror.values.goal;
-  const kimi = source.rows.get(id)?.row.provider?.startsWith('kimi');
+  const kimi = agentProfile(source.rows.get(id)?.row).protocol === 'kimi';
   const view = (v) =>
     v
       ? {
@@ -58,14 +62,6 @@ async function goalAction(source, id, name, args) {
   const next = view(mirror.values.goal);
   if (!next) throw Error('远端尚未返回目标');
   return create ? { ref: { id: next.id, revision: next.revision } } : next;
-}
-
-export function goalText(text) {
-  const match = /^\s*\/(?:ac-)?goal(?:\s+|$)([\s\S]*)$/i.exec(text);
-  if (!match) return;
-  const objective = match[1].trim();
-  if (!objective || objective.length > 12000) throw Error('请在 /goal 后填写目标，最多 12000 字');
-  return objective;
 }
 
 export async function commandAction(source, id, name, line, attachments) {

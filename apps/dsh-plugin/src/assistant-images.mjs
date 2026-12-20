@@ -1,10 +1,11 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { createHash, randomUUID } from 'node:crypto';
 import { toolImage } from './media-history.mjs';
 import { posix } from 'node:path';
 import { artifactPath, artifactLimit, codexDeliveryPath } from '@agento/core/artifacts';
 
 const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-const supported = new Set(['codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local', 'claude']);
+const supported = new Set(['codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local','hermes-web','opencode-web', 'claude']);
 const textBlock = text => ({ type: 'text', text });
 
 // DSH's Markdown /api/file is local to the host. A path in an imported
@@ -72,7 +73,7 @@ function toolDestination(path, row, native) {
     return { path: artifactPath(row.cwd, path), mediaType };
   } catch {
     if (native && row.provider === 'codex' && codexDeliveryPath(path)) return { path, mediaType, delivered: true };
-    if (row.provider.startsWith('codex') && row.remoteId && path.startsWith('/') &&
+    if (agentProfile(row).protocol === 'codex' && row.remoteId && path.startsWith('/') &&
         path.includes('/' + row.remoteId + '/') && !path.split('/').includes('..'))
       return { path, mediaType, sessionImage: true };
   }
@@ -178,7 +179,7 @@ export class AssistantImages {
   // cursor and streamed text stay unchanged. Do not block text-only frames.
   project(id, frame) {
     const row = this.source.rows.get(id)?.row;
-    if (!row || !supported.has(row.provider)) return frame;
+    if (!row || !supported.has(row.provider === 'relay' ? row.sourceProvider : row.provider)) return frame;
     const records = frame.records || [frame];
     const changes = [];
     for (const [index, record] of records.entries()) {

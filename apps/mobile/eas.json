@@ -5,6 +5,11 @@
   "build": {
     "production": {
       "distribution": "store",
+      "android": {
+        "buildType": "apk",
+        "autoIncrement": true,
+        "credentialsSource": "remote"
+      },
       "ios": {
         "autoIncrement": true,
         "credentialsSource": "remote"

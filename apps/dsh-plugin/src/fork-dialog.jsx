@@ -1,3 +1,4 @@
+import { projectOptions } from '@agento/core/agent-profiles';
 import React, {
   useCallback,
   useEffect,
@@ -122,7 +123,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
   const saving = useRef(false);
   const native = device.id === 'dsh',
     cursor = device.provider === 'cursor';
-  const remoteFolders = !device.local && ['kimi', 'codex'].includes(device.provider);
+  const remoteFolders = !device.local && projectOptions(device).browse;
   const localFolders = device.local && !!workspace.listDirectory;
   const browseLocal = useCallback(
     async (_id, path, signal) => {

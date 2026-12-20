@@ -1,4 +1,6 @@
 import { visibleView, requireFeature } from './enhancements.mjs';
+import { agentProfile } from '@agento/core/agent-profiles';
+import { nativeCall } from './session-mirror.mjs';
 import { randomUUID } from 'node:crypto';
 import { pinImportedSession } from './workspaces.mjs';
 import { sessionId } from './history.mjs';
@@ -6,7 +8,19 @@ import { sessionId } from './history.mjs';
 // Translate only imported sessions. Never pass a phone-supplied DSH id to the registry.
 export async function phoneAction(source, method, input) {
   if (source.disposed || source.recovering) throw Error('DSH 正在重连');
+  if(method==='kanban'){
+    if(!source.phoneBoard)return {available:false};
+    const data=source.phoneBoard(input);
+    return {...data,available:true,cards:data.cards.map(({sessionId,...c})=>({...c,key:source.rows.get(sessionId)?.row?.id}))};
+  }
   const id = source.rowIds.get(input.key);
+  if(method==='sessionOutput'){
+    await requireFeature(source,'download');
+    const entry=source.rows.get(id);
+    if(!entry || entry.row.id!==input.key || !agentProfile(entry.row).outputs)throw Error('会话未提供产物');
+    const request=input.id ? {op:'artifactBytes',id:input.id} : {op:'artifacts',cursor:input.cursor};
+    return nativeCall(source,id,request);
+  }
   if (method === 'mobileRewind') {
     await requireFeature(source, 'rewind');
     if (!id) throw Error('会话不可用');

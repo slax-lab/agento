@@ -15,7 +15,7 @@ export const SessionRow = memo(function SessionRow({ session: s, hideIcon, devic
     : s.unread ? <Image systemName="circle.fill" size={9} color="blue" /> : null;
   const row = <Button onPress={() => open(s)} modifiers={[buttonStyle('plain')]}>
     <HStack spacing={12} alignment="top" modifiers={[padding({ vertical: 4 }), contentShape(shapes.rectangle())]}>
-      {!hideIcon && <RNHostView matchContents><AgentIcon provider={s.provider} size={34} /></RNHostView>}
+      {!hideIcon && <RNHostView matchContents><AgentIcon provider={s.sourceProvider || s.provider} size={34} /></RNHostView>}
       <VStack alignment="leading" spacing={3}>
         <HStack spacing={6}>
           <Text modifiers={[font({ size: 16, weight: s.unread ? 'semibold' : 'regular' }), lineLimit(1)]}>{s.title?.slice(0, 256) || '新对话'}</Text>
@@ -25,7 +25,7 @@ export const SessionRow = memo(function SessionRow({ session: s, hideIcon, devic
         {!!s.preview && s.preview !== s.title && <Text modifiers={[font({ size: 14 }), secondary, lineLimit(1)]}>{s.preview.slice(0, 256)}</Text>}
         <HStack spacing={5}>
           <Image systemName="folder" size={11} color="secondary" />
-          <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>{`${projectName(s.cwd)} · ${device || agentName(s.provider)}`}</Text>
+          <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>{`${projectName(s.cwd)} · ${device || agentName(s.sourceProvider || s.provider)}`}</Text>
           <Spacer />
           {status}
         </HStack>

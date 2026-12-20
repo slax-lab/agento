@@ -15,6 +15,7 @@ export default function Layout() {
     <Stack.Screen name="settings" options={{ title: '设置', presentation: 'modal', contentStyle: { backgroundColor: color.grouped } }} />
     <Stack.Screen name="pair" options={{ title: '连接 Mac', presentation: 'modal' }} />
     <Stack.Screen name="connect" options={{ title: '正在连接', presentation: 'modal' }} />
+    <Stack.Screen name="operations" options={{title:'工作台',contentStyle:{backgroundColor:color.grouped}}}/>
     <Stack.Screen name="tasks" options={{ title: '调度任务' }} />
     <Stack.Screen name="changes" options={{ title: '文件改动', presentation: 'modal' }} />
     <Stack.Screen name="artifact" options={{ title: '文件', presentation: 'modal' }} />

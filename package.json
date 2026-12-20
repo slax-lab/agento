@@ -21,6 +21,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "mobile:local": "node scripts/mobile-local.mjs",
     "start": "npm run start --workspace @agento/mobile --",
     "ios": "npm run ios --workspace @agento/mobile --",
     "android": "npm run android --workspace @agento/mobile --",

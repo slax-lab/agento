@@ -25,11 +25,11 @@ export function agentActivity(conversation, live) {
     const name = short(child.path) || short(child.role) || short(child.model) || '子 Agent';
     const step = conversation.childPlans?.[child.id]?.entries.find(e => phase(e.status) === 'running');
     const task = short(step?.step) || short(child.prompt);
-    rows.push({ id: 'agent/' + child.id, text: task && task !== name ? name + ' · ' + task : name, status });
+    rows.push({ id: 'agent/' + child.id, ...(child.parent && {parent:'agent/'+child.parent}), text: task && task !== name ? name + ' · ' + task : name, status });
   }
   for (const job of jobs) {
     if (job.child) continue;
-    rows.push({ id: 'job/' + job.id, text: short(job.command) || short(job.kind) || '后台任务',
+    rows.push({ id: 'job/' + job.id, ...(job.owner && job.owner!=='main' && {parent:'agent/'+job.owner}), text: short(job.command) || short(job.kind) || '后台任务',
       status: phase(job.active ? 'running' : job.status) });
   }
   const steps = conversation.plan ?? conversation.plans?.[conversation.planTurn]?.entries ?? [];

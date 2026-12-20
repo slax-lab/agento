@@ -6,7 +6,7 @@ import { RelayWorkspace, shareConversations } from '../src/workspace';
 import { parsePairingLink, pairingLink, relayServer, RelayTransport, type RelaySocket } from '../src/protocol';
 import type { Frame } from '@agento/core/kimi';
 
-function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5], bridge?: ConstructorParameters<typeof RelayWorkspace>[3]) {
+function fixture(provider: 'kimi' | 'codex' | 'cursor' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5], bridge?: ConstructorParameters<typeof RelayWorkspace>[3]) {
   let subscriptions = 0, closed = 0, pages = 0, sent = 0;
   const streams = new Map<string, (frame: Frame) => void>();
   const agent: ChatAgent & HubAdapter = {
@@ -342,4 +342,83 @@ test('a fresh Kimi chat message clears stale offline state, a history replay doe
   await f.workspace.command('phone', 'send', { key, messageId: 'now', text: 'ok' });
   assert.equal(f.counts().sent, 1);
   f.workspace.leave('phone');
+});
+
+test('phone project selection rejects duplicate roots before forwarding a named project set', async () => {
+  const sent:any[] = [];
+  const {workspace, hub} = fixture('kimi',undefined,async (method,params) => {
+    sent.push({method,params});
+  });
+  await hub.restore();
+  await hub.refresh();
+  workspace.join('phone');
+  const deviceId=hub.snapshot().devices[0].id;
+  const create=(additionalDirs:string[])=>workspace.command('phone','create',{
+    deviceId,cwd:'/project',additionalDirs,workspaceName:' Project set '
+  });
+  await assert.rejects(create(['/project/']));
+  await assert.rejects(create(['relative']));
+  await assert.rejects(create(['/']));
+  await create(['/second','/third/']);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].method,'create');
+  assert.deepEqual(sent[0].params.additionalDirs,['/second','/third']);
+  assert.equal(sent[0].params.workspaceName,'Project set');
+  assert.equal(sent[0].params.deviceId,deviceId);
+  workspace.leave('phone');
+});
+
+test('a phone-created chat requests its native title once, only after an accepted send, preserving a manual rename',async t=>{
+ const {agent,hub,workspace,streams}=fixture('kimi');
+ await hub.restore(); await hub.refresh();
+ workspace.join('phone');
+ t.after(()=>workspace.leave('phone'));
+ const calls:string[]=[];
+ let finish!:(v:string)=>void;
+ agent.initialTitle=async(device,session)=>{
+  calls.push(device+'/'+session);
+  return new Promise<string>(resolve=>{finish=resolve});
+ };
+ const deviceId=hub.snapshot().devices[0].id;
+ const row=await workspace.command('phone','create',{deviceId,cwd:'/project'});
+ const key=row.id;
+ await workspace.command('phone','select',{key});
+ const send=()=>workspace.command('phone','send',{key,messageId:'id',text:'test'});
+ const original=agent.send;
+ agent.send=async()=>{throw Error('offline')};
+ await assert.rejects(send(),/offline/);
+ assert.deepEqual(calls,[]);
+ agent.send=original;
+ await send(); await send();
+ assert.deepEqual(calls,['mac/created']);
+ hub.setTitle(key,'手动命名');
+ finish('迟到的自动标题');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(hub.session(key).title,'手动命名');
+ streams.get('created')!({type:'session.title',session_id:'created',title:'来自主机的新标题'});
+ assert.equal(hub.session(key).title,'来自主机的新标题');
+ streams.get('created')!({type:'session.title',session_id:'created',title:'旧标题',history_replay:true});
+ assert.equal(hub.session(key).title,'来自主机的新标题');
+});
+
+test('Cursor on phone requires explicit first prompt and scopes repository and artifact calls to the selected account',async()=>{
+ const calls:any[]=[];
+ const {workspace,hub}=fixture('cursor',undefined,async(method,params)=>{
+   calls.push({method,params});
+   if(method==='cloudProjects')return ['/o/a','/o/b'];
+ });
+ await hub.restore();await hub.refresh();
+ workspace.join('phone');
+ const deviceId=hub.snapshot().devices[0].id;
+ const key=hub.snapshot().sessions[0].id;
+ const create={deviceId,cwd:'/o/a',additionalDirs:['/o/b']};
+ await assert.rejects(workspace.command('phone','create',create));
+ assert.equal(calls.length,0);
+ assert.deepEqual(await workspace.command('phone','cloudProjects',{deviceId}),['/o/a','/o/b']);
+ await workspace.command('phone','create',{...create,prompt:'check both'});
+ assert.equal(calls[1].params.prompt,'check both');
+ assert.deepEqual(calls[1].params.additionalDirs,['/o/b']);
+ await workspace.command('phone','sessionOutput',{key,id:'file',url:'https://untrusted.invalid'});
+ assert.deepEqual(calls[2],{method:'sessionOutput',params:{key,id:'file'}});
+ workspace.leave('phone');
 });

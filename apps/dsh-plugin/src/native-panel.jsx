@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import React, { useState } from 'react';
 
 export function Authorize({ run, sid, name }) {
@@ -28,6 +29,10 @@ const labels = {
   wait: '运行状态',
   items: '上下文明细',
   context: '上下文用量',
+  workflow:'工作流',
+  usage:'会话用量', dailyUsage:'今日用量',
+  branches:'会话分支',
+  artifacts:'会话产物',
   changes: '文件历史',
   search: '搜索本设备',
   occurrences: '搜索本对话',
@@ -75,12 +80,12 @@ function Summary({ info }) {
   return (
     <>
       <strong>
-        {info.model} · {info.tokens.used?.toLocaleString()} / {info.tokens.max?.toLocaleString()} tokens
+        {info.model} · {info.estimated?'约 ':''}{info.tokens.used?.toLocaleString()} / {info.tokens.max?.toLocaleString()||'未知'} tokens
       </strong>
       {info.groups?.map((g) => (
         <div key={g.role} className="ac-bar">
           <span>
-            {roles[g.role] || g.role} · {g.count}
+            {roles[g.role] || g.role}{g.count!=null?' · '+g.count:''}
           </span>
           {g.tokens.toLocaleString()}
         </div>
@@ -90,8 +95,9 @@ function Summary({ info }) {
 }
 
 export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
-  const codex = cap.provider?.startsWith('codex');
-  const [actions, available] = useState(cap.nativeActions || []);
+  const codex = agentProfile(cap).protocol === 'codex';
+  const [discovered, available] = useState();
+  const actions = discovered || cap.nativeActions || [];
   const [open, expand] = useState(false),
     [op, select] = useState(''),
     [result, show] = useState(),
@@ -149,6 +155,11 @@ export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
               ))}
           </div>
           {!actions.length && <small>这台设备没有提供额外的会话工具</small>}
+          {op==='workflow' && result && <div className="ac-bar">
+            <span>{!result.available?'当前会话未开放工作流':result.enabled?'工作流已开启':'工作流已关闭'}</span>
+            {result.available && can(result.enabled?'disableWorkflow':'enableWorkflow') &&
+              <button onClick={()=>change(result.enabled?'disableWorkflow':'enableWorkflow')}>{result.enabled?'关闭':'开启'}</button>}
+          </div>}
           {cap.proposal && codex && (
             <Confirm
               label="生成计划执行提示"
@@ -222,6 +233,11 @@ export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
               )}
             </>
           )}
+          {['usage','dailyUsage'].includes(op) && result && <div>{result.model && result.model + ' · '}输入 {result.input??'—'} · 输出 {result.output??'—'}
+            {result.cached != null && ' · 缓存命中 ' + result.cached}
+            {result.reasoning != null && ' · 推理 ' + result.reasoning}
+            {result.calls != null && ' · 共 ' + result.calls + ' 次调用'}
+            {result.runs != null && ' · 共 ' + result.runs + ' 轮'}</div>}
           <Summary info={op === 'context' ? result : result?.summary} />
           {!!result?.tools?.length && (
             <details>
@@ -283,6 +299,15 @@ export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
                   </small>
                 </div>
                 {r.text || r.preview || r.description || (op === 'queue' ? '[附件]' : null)}
+                {op==='artifacts'&&r.download&&<button onClick={async()=>{
+                  const result=await call('artifactBytes',{id:r.id});
+                  if(!result?.dataBase64)return;
+                  const bytes=Uint8Array.from(atob(result.dataBase64),x=>x.charCodeAt(0));
+                  const link=document.createElement('a');
+                  link.href=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+                  link.download=r.name.replace(/[\\/]/g,'_');
+                  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+                }}>下载</button>}
                 {op === 'search' && <button onClick={() => openSession(r.id)}>打开对话</button>}
                 {op === 'queue' && (
                   <div className="ac-bar">
