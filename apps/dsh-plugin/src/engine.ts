@@ -1,3 +1,5 @@
+import { isSessionWrite, sessionWrites } from './runtime/desktop-actions';
+import { requireWritable } from '@agento/core/presence';
 import { NativeDesktop } from './runtime/desktop-dsh';
 import { sharing } from './runtime/sharing';
 import { recentWork } from './agent-activity.mjs';
@@ -5,7 +7,7 @@ import { desktopActivity, activityRequest } from './runtime/desktop-activity';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { workspaceRoots } from '@agento/core/project-folders';
 import {
-  phoneBridge,desktops,desktopHost,
+  phoneBridge,desktops,desktopHost,wantsDispatch,
   aiTool,
   cachedOptions,
   canLead,
@@ -395,7 +397,7 @@ async function studio(p: any): Promise<any> {
 // Retain only the attachment identities from those pages for this watch.
 const watches = new Map<string, { close(): void; schedule(): void; option?: string; suggestions: boolean; prediction: PromptPrediction; olderMedia: Map<string, boolean> }>();
 const mediaKey = (turn: string, item: string, file: string) => JSON.stringify([turn, item, file]);
-async function dispatch(method: string, params: any) {
+async function dispatch(method: string, params: any, recheck?: () => void) {
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   // Host-only operation. Never expose this as a renderer studio action.
@@ -487,11 +489,24 @@ async function dispatch(method: string, params: any) {
     releaseIdleReader(params.key);
     return null;
   }
-  if (['send', 'steer', 'stop', 'answer'].includes(method)) {
+  if (isSessionWrite(method)) {
     const row = hub.session(params.key),
       device = hub.device(row.deviceId);
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     watches.get(params.key)?.prediction.clear();
+    // Forward the original intent before interpreting the receiver's partial transcript.
+    // Pick the protocol once. A lost acknowledgement must never trigger a legacy retry.
+    if (row.provider === 'relay' && desktops.canForwardWrites(device.remoteId)) {
+      requireWritable(device);
+      const send = () => desktops.forwardWrite(device.remoteId, row.remoteId, method, params, wantsDispatch(params));
+      if (method === 'answer')
+        return interactionState.submit(row.id, params.interaction,
+          params.interaction.startsWith('async:') && agentProfile(row).protocol === 'codex', send);
+      const result = await send();
+      if (method === 'send' || method === 'steer') hub.userSent(row.id, params.submittedAt ?? Date.now());
+      if (method === 'send') hub.acceptedMessage(row.id, params.text);
+      return result;
+    }
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
     if ((method === 'send' || method === 'steer') &&
@@ -531,14 +546,15 @@ async function dispatch(method: string, params: any) {
           ? command('steer', {
               key: params.key,
               text: asyncReply(pending.request, body),
+              delegated: true,
               messageId: params.messageId,
               options: { ...params.options, replyTurnId: pending.request.asyncTurn },
-            })
-          : command('answer', { key: params.key, interaction: pending.id, body, expected: params.expected }),
+            }, recheck)
+          : command('answer', { key: params.key, interaction: pending.id, body, expected: params.expected }, recheck),
       );
     }
   }
-  if (method !== 'watch' && method !== 'history') return command(method, params);
+  if (method !== 'watch' && method !== 'history') return command(method, params, recheck);
   const key = params.key,
     row = hub.session(key),
     device = hub.device(row.deviceId);
@@ -669,10 +685,7 @@ const commands = new Set([
   'watch',
   'unwatch',
   'history',
-  'send',
-  'steer',
-  'stop',
-  'answer',
+  ...sessionWrites,
   'features',
   'dshDispatch',
   'approvedDispatch',
@@ -712,6 +725,12 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
   if(desktopHost.native)desktopHost.native.api.onReading=()=>desktopHost.index.notify(JSON.stringify(['deepseek','localhost']));
   desktopHost.automation = phone ? input=>phone('desktopAutomation',input) : undefined;
   desktopHost.sharing = dispatch;
+  desktopHost.writeSession = async (method, params, recheck) => {
+    // An encrypted desktop reader can be the only viewer on the host.
+    if (method !== 'stop') await pool.ready(open(params.key));
+    recheck();
+    return dispatch(method, params, recheck);
+  };
   desktopHost.activity = studio;
   desktopHost.layout = phone ? (keys,native)=>phone('desktopLayout',{keys,native}) : undefined;
   desktopHost.lead = (key,device)=>canLead(key,device,true);

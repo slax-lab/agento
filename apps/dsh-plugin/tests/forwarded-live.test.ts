@@ -199,7 +199,8 @@ test('paired native requests retain typed fields and only approved options acros
     if (op === 'discover') assert.deepEqual(result, { actions: [...reads, ...writes] });
     else assert.deepEqual(result, { ...request, op });
   }
-  const options = { permission: 'read-only', plan: true, goal: 'test', model: 'm', skill: { name: 's' } };
+  const options = { permission: 'read-only', plan: true, goal: 'test', model: 'm', skill: { name: 's' },
+    tower: false, swarm: true, mediaId: 'uploaded', mode: 'default' };
   const steer: any = await desktopAction('steer')!(scope, {
     options: { ...options, workspaceRoots: ['/ignored'] },
   });

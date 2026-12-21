@@ -176,6 +176,14 @@ const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as an
   }
   throw Error('Unexpected method');
 });
+const writes: {op:string; p:any}[] = [];
+desktopHost.writeSession = async (op,p,recheck) => {
+  recheck();
+  writes.push({op,p});
+  if (p.messageId === 'ended') throw Object.assign(Error('ended'),{code:'turn-inactive'});
+  if (p.messageId === 'lost') throw Error('timeout');
+  return {origin:'confirmed',key:p.key};
+};
 desktopHost.recordedUsage=row=>[row.deviceId];
 desktopHost.activity = async request => request;
 for (const [name, adapter] of Object.entries(agents)) {
@@ -482,6 +490,33 @@ try {
     assert.notEqual(a.device_id,b.device_id);
     await desktopHub.loadDevice(north);
     await desktopHub.loadDevice(south);
+    assert.ok(desktop.canForwardWrites(a.device_id));
+    const owner = JSON.stringify(['codex','north','demo']);
+    const intent = {
+      key:'other', messageId:'message', text:'follow up', mentionText:'follow up', submittedAt:123,
+      options:{mediaId:'upload',model:'m',mode:'test',tower:false,swarm:true,goal:'task',plan:false,
+        skill:{name:'review',path:'/untrusted'},workspaceRoots:['/override'],replyTurnId:'other',lead:true},
+    };
+    assert.deepEqual(await desktop.forwardWrite(a.device_id,'demo','send',intent,false),{origin:'confirmed'});
+    assert.equal(writes[0].p.key,owner);
+    assert.deepEqual(writes[0].p.options,{mediaId:'upload',model:'m',mode:'test',tower:false,swarm:true,
+      goal:'task',plan:false,skillName:'review'});
+    assert.equal(writes[0].p.delegated,true);
+    await desktop.forwardWrite(a.device_id,'demo','steer',intent,false);
+    assert.deepEqual(writes[1].p,writes[0].p);
+    const reply = {answers:{q:{text:'yes'}}};
+    await desktop.forwardWrite(a.device_id,'demo','answer',{...intent,interaction:'async:q',expected:'identity',reply},false);
+    assert.deepEqual(writes[2].p,{key:owner,interaction:'async:q',messageId:'message',expected:'identity',reply,
+      decision:undefined,scope:undefined,feedback:undefined,options:{attachments:undefined,mediaId:'upload'}});
+    await desktop.forwardWrite(a.device_id,'demo','stop',intent,false);
+    assert.deepEqual(writes[3].p,{key:owner});
+    await assert.rejects(desktop.forwardWrite(b.device_id,'demo','send',intent,false),/仅可浏览/);
+    await assert.rejects(desktop.forwardWrite(a.device_id,'demo','steer',intent,true),/调度权限/);
+    await assert.rejects(desktop.forwardWrite(a.device_id,'demo','answer',{interaction:'remote-task:1'},false),/调度权限/);
+    await assert.rejects(desktop.forwardWrite(a.device_id,'demo','steer',{...intent,messageId:'ended'},false),{code:'turn-inactive'});
+    await assert.rejects(desktop.forwardWrite(a.device_id,'demo','steer',{...intent,messageId:'lost'},false),/timeout/);
+    assert.deepEqual(writes.map(x=>x.op),['send','steer','answer','stop','steer','steer']);
+    console.log('PASS: host-owned send, steer, answer and stop, exact target and no replay after timeout.');
     assert.equal((await desktop.projectFolders(a.device_id)).path,'/north');
     assert.deepEqual(await desktop.goal(a.device_id,'demo','one'),['north','demo','one']);
     await assert.rejects(desktop.goal(b.device_id,'demo','two'),/仅可浏览/);

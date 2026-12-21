@@ -48,6 +48,7 @@ export class ConversationPool {
     };
   }
   retain(keys: Set<string>) { this.retained = keys; }
+  keys() { return this.entries.keys(); }
   connectedKeys() { return [...this.entries.values()].filter(e => e.loaded && e.status === '已连接').map(e => e.key); }
   hydrate(key: string, value: CachedConversation) {
     const entry = this.entries.get(key);

@@ -9,7 +9,14 @@ import { localAgentIDs, type LocalAgentID } from '@agento/core/local-launch';
 import { DesktopSuggestions } from './desktop-suggestions';
 import { DesktopMedia } from './desktop-media';
 import type { CodexClient } from '@agento/core/codex';
-import { desktopAction, desktopCapabilities } from './desktop-actions';
+import {
+  desktopAction,
+  desktopCapabilities,
+  hostWrite,
+  isSessionWrite,
+  promptOptions,
+  type SessionWrite,
+} from './desktop-actions';
 import { agentProfile, forwardingPeer } from '@agento/core/agent-profiles';
 import type { NativeRequest } from '@agento/core/session-native';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -123,6 +130,7 @@ function activeDevices(scope: DesktopGrant) {
   return grantedDevices(scope).filter((id) => allowed(JSON.parse(id)[0]));
 }
 type Link = {
+  sessionWrites?: boolean;
   automation?: boolean;
   board?: boolean;
   remoteSchedules?: boolean;
@@ -173,6 +181,7 @@ export class DesktopHost {
   native?: NativeDesktop;
   automation?: (p: any) => Promise<unknown>;
   sharing?: Call;
+  writeSession?: (op: SessionWrite, params: any, recheck: () => void) => Promise<any>;
   activity?: (request: object) => Promise<unknown>;
   constructor(
     private relay: RelayHost,
@@ -356,6 +365,7 @@ export class DesktopHost {
       return {
         name: hostname(),
         protocol: 2,
+        sessionWrites: this.writeSession ? 1 : 0,
         board: scope.board === true,
         remoteSchedules: scope.remoteSchedules === true,
         ...(scope.automation && { automation: true }),
@@ -543,6 +553,15 @@ export class DesktopHost {
       throw Error('共享权限已变更');
     if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
+    if (p.sessionWrite === 1) {
+      if (!write || native || !this.writeSession || !isSessionWrite(op)) throw Error('未开放该会话操作');
+      const args = hostWrite(op, row.id, p.input, p.lead === true, dispatch);
+      const result = await this.writeSession(op, args, () => {
+        if (JSON.stringify(this.relay.scope(peer)) !== JSON.stringify(scope)) throw Error('共享权限已变更');
+        this.target(d.id);
+      });
+      return result?.origin ? { origin: result.origin } : null;
+    }
     if (op === 'recordedUsage') return native ? [] : (this.recordedUsage?.(row) ?? []);
     if (op === 'canLead') return dispatch && !native && !!(await this.lead?.(row.id, d.id));
     if (op === 'mcpStatus') {
@@ -821,8 +840,6 @@ export class DesktopHost {
     if (op === 'read') return this.command('artifact', { key: row.id, path: p.path });
     if (op === 'send') {
       if (p.lead === true && !dispatch) throw Error('调度权限已撤销');
-      const { model, effort, permission, attachments, skill, plan, mode, goal, swarm, tower, mediaId } =
-        p.options || {};
       const sent = await this.command('send', {
         key: row.id,
         text: p.text,
@@ -830,17 +847,8 @@ export class DesktopHost {
         delegated: !dispatch || p.lead !== true,
         trackOrigin: true,
         options: {
-          model,
-          effort,
-          permission,
-          attachments,
-          skill,
-          plan,
-          mode,
-          goal,
-          swarm,
-          tower,
-          mediaId,
+          ...promptOptions(p.options),
+          skill: p.options?.skill,
           replyTurnId: p.options?.replyTurnId,
         },
       });
@@ -1078,6 +1086,7 @@ export class DesktopAgent implements ChatAgent {
                   link.remoteSchedules !== (data.remoteSchedules === true) ||
                   link.board !== (data.board === true) ||
                   JSON.stringify(agents) !== JSON.stringify(previous);
+                link.sessionWrites = data.sessionWrites === 1;
                 link.agents = agents;
                 link.label = data.name;
                 link.write = data.write === true;
@@ -1192,6 +1201,19 @@ export class DesktopAgent implements ChatAgent {
     if (!link?.online || !link.automation) throw Error('电脑离线或未授权管理自动化');
     return link.transport.request('automation', input);
   }
+  canForwardWrites(device: string) {
+    const id = forwardingPeer(device),
+      link = this.links.get(id);
+    return (
+      !!link?.sessionWrites &&
+      !!link.agents?.some((a) => !a.nativeHost && remoteKey(id, a, link.agents!.length > 1) === device)
+    );
+  }
+  forwardWrite(device: string, id: string, method: SessionWrite, params: any, lead: boolean) {
+    // Only the host maps wire options to its own session. No second options schema here.
+    const { key: _localKey, ...input } = params;
+    return this.call(device, method, { sessionWrite: 1, id, input, lead });
+  }
   async call(device: string, method: string, params: object = {}) {
     const id = forwardingPeer(device);
     const link = this.links.get(id);
@@ -1291,21 +1313,15 @@ export class DesktopAgent implements ChatAgent {
     return this.call(device, 'compact', { id, instruction });
   }
   steer(device: string, id: string, text: string, messageId: string, options?: SendOptions) {
+    const { attachments, replyTurnId, lead, ...rest } = options ?? {};
     return this.call(device, 'steer', {
       id,
       text,
       messageId,
-      attachments: options?.attachments,
-      replyTurnId: options?.replyTurnId,
-      lead: options?.lead === true,
-      options: options && {
-        model: options.model,
-        effort: options.effort,
-        permission: options.permission,
-        skill: options.skill,
-        goal: options.goal,
-        plan: options.plan,
-      },
+      attachments,
+      replyTurnId,
+      lead: lead === true,
+      options: rest,
     });
   }
   async revert(device: string, id: string, turn: string, tail: string) {

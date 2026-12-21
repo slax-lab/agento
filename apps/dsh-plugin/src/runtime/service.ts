@@ -228,8 +228,17 @@ const hub = new AgentHub(clients, snapshot => {
   // Running sessions change updatedAt on every activity; persist the summary at most every 10 s.
   if (summariesReady) pendingSummary = snapshot;
   if (!cacheTimer) cacheTimer = setTimeout(() => { cacheTimer = undefined; const value = pendingSummary; pendingSummary = undefined; if (value) { summarySavedAt = Date.now(); void platformCall('cacheSave', hub.cacheIndex(value)); } }, Date.now() - summarySavedAt > 10000 ? 1500 : 10000 - (Date.now() - summarySavedAt));
-  const allowed = new Set(snapshot.sessions.map(s => s.id)); pool.reconcile(allowed);
-  pool.retain(new Set(snapshot.sessions.filter(s => s.isRunning || s.needsAttention).map(s => s.id)));
+  // The sidebar hides duplicate Codex threads. A paired peer can still be
+  // using the hidden remote writer, so only retire genuinely inaccessible rows.
+  const allowed = new Set<string>(), active = new Set<string>();
+  for (const key of pool.keys()) {
+    const row = hub.accessibleSession(key);
+    if (!row) continue;
+    allowed.add(key);
+    if (row.isRunning || row.needsAttention) active.add(key);
+  }
+  pool.reconcile(allowed);
+  pool.retain(active);
   if (warmingEnabled) { background.reconcile(snapshot.devices); }
 }, id => preferences.localAgents?.[id]?.enabled !== false);
 function saveTranscript(key: string, { conversation, capabilities }: CachedConversation) {
@@ -605,6 +614,10 @@ export async function canLead(key?: string, deviceId?: string, forwarded=false) 
   return (device.remoteId === 'localhost' || device.provider === 'codex') && (await deviceOptions(id)).dispatch;
 }
 
+export function wantsDispatch(p: any) {
+  return !p.delegated && dispatchEnabled && mentionNames(p.mentionText ?? p.text ?? '').length > 0;
+}
+
 async function prepareLead(key: string, text: string, message: string) {
   remoteTools.end(key);
   kimiCalls.end(key);
@@ -776,7 +789,7 @@ async function createConversation(p: any) {
       return item;
 }
 const writes = new Set(['send', 'steer', 'answer', 'review', 'compact', 'rollback', 'sessionAction']);
-async function command(method: string, p: any) {
+async function command(method: string, p: any, recheck?: () => void) {
   if (writes.has(method)) requireWritable(hub.device(hub.session(p.key).deviceId));
   switch (method) {
     case 'mcpStatus': {
@@ -1093,7 +1106,8 @@ async function command(method: string, p: any) {
       dispatchJournal.cancelWaits(p.key);
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? text ?? '', p.messageId);
       const submittedAt = p.submittedAt ?? Date.now();
-      if(entry.client===desktops) options.lead=!p.delegated && dispatchEnabled && mentionNames(p.mentionText ?? text ?? '').length>0;
+      if(entry.client===desktops) options.lead=wantsDispatch(p);
+      recheck?.();
       const result = await entry.client.send(entry.device, entry.session, text, p.messageId, options)
         .catch(error => { remoteTools.end(p.key); kimiCalls.end(p.key); throw error; }) as any;
       hub.userSent(p.key, submittedAt);
@@ -1118,7 +1132,7 @@ async function command(method: string, p: any) {
     case 'steer': {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
       if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
-      if (!e.conversation.turns.some(t => t.status === 'running'))
+      if (e.client !== desktops && !e.conversation.turns.some(t => t.status === 'running'))
         throw Object.assign(Error('当前一轮已经结束'), { code: 'turn-inactive' });
       checkAttachments(hub.session(p.key), e.capabilities, p.options?.attachments, true);
       const submittedAt = p.submittedAt ?? Date.now();
@@ -1126,8 +1140,9 @@ async function command(method: string, p: any) {
       if (!p.delegated) await prepareLead(p.key, p.mentionText ?? p.text ?? '', p.messageId);
       try {
         const options = e.client === desktops
-          ? { ...p.options, lead: !p.delegated && dispatchEnabled && mentionNames(p.mentionText ?? p.text ?? '').length>0 }
+          ? { ...p.options, lead: wantsDispatch(p) }
           : p.options;
+        recheck?.();
         await e.client.steer(e.device, e.session, p.options?.attachments?.length && !p.text ? '' : required(p.text, 'text'), required(p.messageId, 'messageId', 200), options);
       } catch (error) { remoteTools.end(p.key); kimiCalls.end(p.key); throw error; }
       hub.userSent(p.key, submittedAt); return null;
@@ -1194,6 +1209,7 @@ async function command(method: string, p: any) {
       const pending = e.conversation.interactions.find(i => i.interaction_id === p.interaction);
       if (!pending) throw Error('问题或审批已失效，请刷新会话');
       const body = checkedAnswer(row.sourceProvider || row.provider, pending, p.body, p.expected);
+      recheck?.();
       const submit = () => e.client.answer(e.device, e.session, p.interaction, body, approvalIdentity(pending.request || {}));
       if (p.delegated) await interactionState.submit(p.key, p.interaction, false, submit);
       else await submit();

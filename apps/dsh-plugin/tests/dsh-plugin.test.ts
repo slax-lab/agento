@@ -1334,6 +1334,16 @@ test('repeated DSH steer while a turn ends cannot also drain the same prompt', a
   assert.deepEqual(writes, ['steer:q']);
 });
 
+test('a stale desktop index cannot turn an explicit forwarded steer into a new turn', async t => {
+  const { source, id, itemId, writes, prompt } = await queuedSteer(t, async () => {});
+  await source.updateQueue({ sessionId: id, itemId, action: { kind: 'remove' } });
+  source.updateIndex({ ...snapshot, sessions: [{...row, provider:'relay', sourceProvider:'codex', isRunning:false}] });
+  const request = { ...prompt, mode:'steer', requestId:'forward' };
+  await Promise.all([source.write('prompt', request), source.write('prompt', request)]);
+  assert.deepEqual(writes, ['steer:forward']);
+  assert.deepEqual(source.inbox(id)['next-turn'], []);
+});
+
 test('a direct steer rejected on completion drains once as an ordinary prompt', async t => {
   const { source, id, itemId, writes, prompt } = await queuedSteer(t, async () => {
     throw Object.assign(Error('no active turn'), { code: 'turn-inactive' });

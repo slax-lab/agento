@@ -422,7 +422,7 @@ export class SessionSource {
       queue.items.splice(index, 1);
     } else if (action.kind === 'steer') {
       if (item.failed) throw Error(item.failed + ' 请核对后编辑重试或移除。');
-      if (queue.steering || !this.remoteRunning(id)) {
+      if (queue.steering || (this.rows.get(id)?.row.provider !== 'relay' && !this.remoteRunning(id))) {
         this.flushQueue(id);
         throw queueError('session/steer-unavailable', item.id, '当前无法插话，消息仍按队列处理');
       }
@@ -978,7 +978,7 @@ export class SessionSource {
     if (this.reconnecting(id)) throw Error(this.rows.get(id).summary.projections.values.agentConnectOrigin.device + ' 设备重连中，消息尚未发送');
     if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
-    if (request.mode === 'steer' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
+    if (request.mode === 'steer' && row.provider !== 'relay' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
     if (this.access?.failed) throw Error('无法读取已保存的会话权限，消息尚未发送，请重新加载插件');
     let controls = this.controls.get(id);
     const first = request.content.find(p => p.type === 'text');

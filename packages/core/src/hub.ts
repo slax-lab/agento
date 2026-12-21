@@ -159,12 +159,14 @@ export class AgentHub {
     persist(this.removedDevices().filter(d => d.id !== id));
     this.removed.delete(id);
   }
+  accessibleSession(id: string) {
+    const row = this.sessions.get(id), device = row && this.devices.get(row.deviceId);
+    if (device && (device.access === 'ready' || device.offlineCache) &&
+        (row.provider !== 'deepseek' || device.status === 'online' || device.offlineCache)) return row;
+  }
   snapshot({ includeMirrors = false } = {}): HubSnapshot {
     const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
-    const visible = [...this.sessions.values()].filter(s => {
-      const d = this.devices.get(s.deviceId);
-      return d && (d.access === 'ready' || d.offlineCache) && (s.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
-    });
+    const visible = [...this.sessions.values()].filter(s => this.accessibleSession(s.id));
     // A Codex thread id is a global UUID. When this Mac is also paired as a remote
     // host, the same thread arrives from the relay and from the local app-server;
     // keep the local row while the local Codex is online.
