@@ -35,7 +35,7 @@ export class RelayTransport {
   private timer?: ReturnType<typeof setTimeout>;
   private watchdog?: ReturnType<typeof setInterval>;
   private disconnect?: () => void;
-  private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, { method: string; resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private stopped = true;
   private serial = 0;
   private attempts = 0;
@@ -126,7 +126,16 @@ export class RelayTransport {
         }
         if (value.type === 'response') {
           const pending = this.pending.get(value.id!);
-          if (pending) { this.pending.delete(value.id!); clearTimeout(pending.timer); if (value.error) pending.reject(new Error(value.error)); else pending.resolve(value.result); }
+          if (pending) {
+            this.pending.delete(value.id!);
+            clearTimeout(pending.timer);
+            if (value.error) {
+              const error = new Error(value.error);
+              if (pending.method === 'steer' && value.code === 'turn-inactive')
+                Object.assign(error, { code: value.code });
+              pending.reject(error);
+            } else pending.resolve(value.result);
+          }
         }
         this.options.message(value);
       } catch { close(); this.options.status('无法验证中转数据，请检查两端版本并重新扫码', false); }
@@ -163,7 +172,7 @@ export class RelayTransport {
     const id = `${Date.now()}-${++this.serial}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('操作等待超时。请查看最新会话，避免重复提交。')); }, 60000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       try { this.send({ type: 'request', id, method, params }); } catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
     });
   }

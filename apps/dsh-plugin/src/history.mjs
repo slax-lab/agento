@@ -14,6 +14,12 @@ import { applyChatPatch } from '@agento/transport/sync';
 // DSH Session format the journal is written in (dsh-session SESSION_FORMAT_VERSION).
 const SESSION_FORMAT_VERSION = 4;
 export const sessionId = (key) => 'agent-connect-' + createHash('sha256').update(key).digest('hex');
+// Codex may reissue the item ID on completion. Keep the DSH identity
+// (including upload receipts and rewind targets) stable across that change.
+export const messageIdFor = (row, turn, item) => sessionId(JSON.stringify([
+  row.id, turn.turn_id, item.provider === 'codex' && item.type === 'user_message' && item.clientId
+    ? ['client', item.clientId] : item.item_id,
+]));
 const text = (value) => (typeof value === 'string' ? value : JSON.stringify(value ?? ''));
 const millis = (value) => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0)
@@ -131,10 +137,11 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   for (const [index, raw] of items.entries()) {
     const item = kimi ? visibleItem(raw) : raw;
     if (!item) continue;
-    const id = sessionId(JSON.stringify([row.id, source.turn_id, item.item_id]));
+    const id = messageIdFor(row, source, item);
     if (item.type === 'user_message') {
       const receipt = receipts.get(id);
-      const rpcId = receipt?.id;
+      // A native queue or reconnect can outlive this History's pending list.
+      const rpcId = receipt?.id ?? (item.provider === 'codex' ? item.clientId : undefined);
       const media = splitMedia(item.text);
       const blocks = receipt?.blocks?.length ? receipt.blocks : item[mediaBlocks] || [];
       const files = blocks.filter(b => b.type === 'file').map(({ attachment: { name, attachmentId } }) =>
@@ -401,7 +408,7 @@ export class History {
     const index = turns.findIndex(t => {
       if (!this.known.has(t.turn_id + ':u:' + messageId)) return false;
       const opener = this.rewindOpener(t);
-      return opener && sessionId(JSON.stringify([this.row.id, t.turn_id, opener.item_id])) === messageId;
+      return opener && messageIdFor(this.row, t, opener) === messageId;
     });
     if (index < 0) throw Error('请选择一轮已结束对话的第一条用户消息');
     const item = this.rewindOpener(turns[index]);
@@ -422,15 +429,15 @@ export class History {
   matchReceipts(turn) {
     for (const item of turn.items) {
       if (item.type !== 'user_message') continue;
-      const id = sessionId(JSON.stringify([this.row.id, turn.turn_id, item.item_id]));
+      const id = messageIdFor(this.row, turn, item);
       if (this.receipts.has(id)) continue;
       const typed = visibleUserText(splitMedia(item.text).text);
-      const receipt = this.pending.find(
-        (p) =>
-          !p.known.has(id) &&
-          (typed === p.text.trim() ||
-            (p.blocks?.length && typed.startsWith((p.text + '\n\n<attachment').trim()))),
-      );
+      const receipt = this.pending.find((p) => {
+        if (p.known.has(id)) return false;
+        if (item.provider === 'codex' && item.clientId) return p.id === item.clientId;
+        return typed === p.text.trim() ||
+          (p.blocks?.length && typed.startsWith((p.text + '\n\n<attachment').trim()));
+      });
       if (receipt) {
         this.receipts.set(id, receipt);
         this.pending.splice(this.pending.indexOf(receipt), 1);
@@ -529,10 +536,13 @@ export class History {
       const sent = this.sent.get(turn.turn_id);
       if (!sent || !value.fresh) continue;
       if (this.closed.has(turn.turn_id) && turn.status === 'running' && !value.superseded) return true;
+      // The DSH journal is append-only. Equal sets can still put a
+      // recovered prompt after its reply. Reopen on a non-prefix change.
       const wanted = new Set(value.records.map((r) => r.key));
       // A late final reply may arrive after turn/end, including during a reconnect.
       if (this.closed.has(turn.turn_id) && wanted.size !== sent.size) return true;
-      for (const key of sent) if (!wanted.has(key)) return true;
+      const order = wanted.values();
+      for (const key of sent) if (order.next().value !== key) return true;
     }
     const minPresent = groups[0]?.turn.ordinal ?? Infinity;
     for (const turnId of this.sent.keys())

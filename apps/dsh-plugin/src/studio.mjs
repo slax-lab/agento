@@ -4,7 +4,7 @@ import { crossFork, forkTargets } from './cross-fork.mjs';
 import { requireFeature } from './enhancements.mjs';
 import { nativeRewind } from './native-rewind.mjs';
 import { applyControls, sessionOperation } from './native-operations.mjs';
-import { sessionId, visibleUserText } from './history.mjs';
+import { sessionId, visibleUserText, messageIdFor } from './history.mjs';
 import { taskPlan, dispatchGroup } from './task-group.mjs';
 import { draftTargets } from './draft-routing.mjs';
 import { overview, readFleet, readInsights } from './insights.mjs';
@@ -40,7 +40,7 @@ function messages(turns, history) {
           seq: history.known.get(t.turn_id + ':turn'),
           number: history.number(t),
           ...(i.type === 'user_message' && i === history.rewindOpener(t) && { opener: true }),
-          messageId: sessionId(JSON.stringify([history.row.id, t.turn_id, i.item_id])),
+          messageId: messageIdFor(history.row, t, i),
         }),
         type: i.type,
         done: t.status !== 'running',

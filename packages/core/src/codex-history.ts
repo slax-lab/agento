@@ -6,14 +6,21 @@ const visible = (i: Item) =>
   i.type === 'user_message' ||
   (i.type === 'assistant_message' && !i.questions?.length && i.delivery !== 'async');
 
-export function retainCodexText(next: Turn, prior: Turn): Turn {
+// Summary and completion frames omit live tool steps. A full history read
+// is authoritative for tools. In both cases follow the new order, even if
+// an answer was the first event observed while reconnecting.
+export function retainCodexText(next: Turn, prior: Turn, partial = false): Turn {
   const old = prior.items.filter(visible);
-  if (!old.length) return next;
+  if (!old.length && !partial) return next;
+  const clients = new Map<string, number>();
+  next.items.forEach((item, index) => {
+    if (item.type === 'user_message' && item.clientId) clients.set(item.clientId, index);
+  });
   const ids = new Map(next.items.map((item, index) => [item.item_id, index]));
   const matched = new Map<string, number>();
   const used = new Set<number>();
   for (const item of prior.items) {
-    const index = ids.get(item.item_id);
+    const index = ids.get(item.item_id) ?? (item.type === 'user_message' ? clients.get(item.clientId) : undefined);
     if (index !== undefined) {
       matched.set(item.item_id, index);
       used.add(index);
@@ -27,7 +34,9 @@ export function retainCodexText(next: Turn, prior: Turn): Turn {
     for (const item of before) {
       const text = item.text;
       if (!text) continue;
-      const index = after.find((n) => !used.has(n) && next.items[n].text === text);
+      const index = after.find((n) => !used.has(n) && next.items[n].text === text &&
+        !(item.clientId && next.items[n].clientId) &&
+        (!partial || type === 'user_message' || item.phase === 'final_answer' && next.items[n].phase === item.phase));
       if (index !== undefined) {
         matched.set(item.item_id, index);
         used.add(index);
@@ -35,33 +44,50 @@ export function retainCodexText(next: Turn, prior: Turn): Turn {
     }
     const left = before.filter((i) => !matched.has(i.item_id)),
       right = after.filter((n) => !used.has(n));
-    if (left.length === right.length) left.forEach((i, n) => matched.set(i.item_id, right[n]));
+    if (!partial && left.length === right.length) left.forEach((i, n) => {
+      if (!(i.clientId && next.items[right[n]].clientId)) matched.set(i.item_id, right[n]);
+    });
   }
   const items = next.items.slice();
   const inserts = new Map<number, Item[]>();
-  let anchor = items.length,
-    changed = false;
-  for (let n = prior.items.length - 1; n >= 0; n--) {
-    const item = prior.items[n],
-      index = matched.get(item.item_id);
-    if (index !== undefined) anchor = index;
-    if (!visible(item) || !item.text?.trim()) continue;
+  // Older caches did not retain clientId and could append a second
+  // copy of the prompt after the final answer. Only discard that echo
+  // when a settled, full turn confirms the original and its final answer.
+  const final = !partial && next.items_complete && next.status === 'ended'
+    ? prior.items.findIndex(i => i.phase === 'final_answer' && matched.has(i.item_id)) : -1;
+  // On partial pages keep each omitted run immediately after its last
+  // known predecessor. On full pages retain omitted text before the next
+  // known item (typically the next tool), or at the tail.
+  let anchor = partial ? Number(items[0]?.type === 'user_message') : items.length;
+  let changed = false;
+  for (let pos = 0; pos < prior.items.length; pos++) {
+    const n = partial ? pos : prior.items.length - pos - 1;
+    const item = prior.items[n], index = matched.get(item.item_id);
+    if (index !== undefined) anchor = partial ? index + 1 : index;
+    else if (n === 0 && item.type === 'user_message' && items[0]?.type !== 'user_message') anchor = 0;
+    if (!partial && (!visible(item) || !item.text?.trim())) continue;
     if (index === undefined) {
+      if (final >= 0 && item.type === 'user_message' && !item.clientId && n > final &&
+          items.some(i => i.type === 'user_message' && i.clientId && i.text === item.text)) continue;
       const group = inserts.get(anchor) ?? [];
       group.push(item);
       inserts.set(anchor, group);
       changed = true;
     } else {
       const fresh = items[index];
-      if (fresh.type === item.type && fresh.text !== item.text && item.text.startsWith(fresh.text || '')) {
-        items[index] = { ...fresh, text: item.text };
+      if (item.clientId && !fresh.clientId && fresh.type === 'user_message') {
+        items[index] = { ...fresh, clientId: item.clientId };
+        changed = true;
+      }
+      if (visible(item) && item.text && fresh.type === item.type && fresh.text !== item.text && item.text.startsWith(fresh.text || '')) {
+        items[index] = { ...items[index], text: item.text };
         changed = true;
       }
     }
   }
   if (!changed) return next;
   for (const [index, group] of [...inserts].sort((a, b) => b[0] - a[0]))
-    items.splice(index, 0, ...group.reverse());
+    items.splice(index, 0, ...(partial ? group : group.reverse()));
   return { ...next, items };
 }
 

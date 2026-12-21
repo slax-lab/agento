@@ -32,6 +32,8 @@ const AUTH = 'https://auth.openai.com';
 const BASE = 'https://chatgpt.com/backend-api/wham/remote/control';
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+const unloadedThread = (error: any, id: string) => error?.code === -32600 &&
+  (error.message === 'thread not found: ' + id || error.message === 'thread not loaded: ' + id);
 export const codexActiveWriter = /thread \S+ already has an active writer/i;
 export const codexActiveWriterStatus = '这个对话正在另一个 Codex 窗口中打开，这里只能查看';
 function pendingFlag(status:any) {
@@ -53,6 +55,7 @@ export function codexItem(item: any): Item {
     const text = (item.content || []).filter((c: any) => !(images.length && c.type === 'image')).map((c: any) =>
       c.text || (/image/i.test(c.type) ? '[图片]' : /audio/i.test(c.type) ? '[音频]' : c.name || '')).join('\n');
     return { ...base, type: 'user_message', text, ...(images.length && { images }),
+      ...(typeof item.clientId === 'string' && item.clientId && item.clientId.length <= 256 && { clientId: item.clientId }),
       ...(item.startedAtMs > 0 && Number.isSafeInteger(item.startedAtMs) && { created_at: item.startedAtMs }) };
   }
   if (item.type === 'agentMessage' && item.questions?.length) {
@@ -899,10 +902,9 @@ export class CodexClient {
   }
   async send(device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
     const stream = await this.stream(device);
-    const write = () => this.startTurn(stream, device, threadId, text, messageId, options);
     const subscriptions = this.subscriptionsFor(device);
-    if (!subscriptions) return write();
-    return subscriptions.send(stream, threadId, async () => {
+    if (!subscriptions) return this.startTurn(stream, device, threadId, text, messageId, options);
+    const attach = async () => {
       try {
         const settings = await this.resume(stream, threadId, options?.permission, options?.workspaceRoots);
         if (options?.workspaceRoots) confirmRoots(options.workspaceRoots, settings.runtimeWorkspaceRoots ?? settings.thread?.environments?.[0]?.runtimeWorkspaceRoots);
@@ -915,7 +917,19 @@ export class CodexClient {
           throw Error(codexWriterConflict);
         throw error;
       }
-    }, write);
+    };
+    return subscriptions.send(stream, threadId, attach,
+      () => this.startTurn(stream, device, threadId, text, messageId, options, attach));
+  }
+  private async reconcileSubmission(stream: AppStream, threadId: string, messageId: string) {
+    const page = await stream.rpc('thread/turns/list', {
+      threadId, limit: 2, sortDirection: 'desc', itemsView: 'full',
+    }, 10000).catch(() => null);
+    if (stream.isClosed || !page?.data?.[0]?.id)
+      throw Error('无法核实 Codex 是否收到消息，请刷新对话后确认，未自动重发');
+    const accepted = page.data.find((turn: any) => turn.items?.some((item: any) =>
+      item.type === 'userMessage' && messageId && item.clientId === messageId));
+    return { accepted, running: page.data[0].status === 'inProgress' };
   }
   private async messageInput(stream: AppStream, threadId: string, text: string, options?: SendOptions) {
     const paths = await stageCodexFiles(stream, options, () => this.io.randomSecret(), threadId);
@@ -923,7 +937,7 @@ export class CodexClient {
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
     return input;
   }
-  private async startTurn(stream: AppStream, device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
+  private async startTurn(stream: AppStream, device: string, threadId: string, text: string, messageId: string, options?: SendOptions, reattach?: () => Promise<void>) {
     const input = await this.messageInput(stream, threadId, text, options);
     if (options?.skill) input.push({ type: 'skill', name: options.skill.name, path: options.skill.path });
     if (options?.goal) await this.goal(device, threadId, options.goal);
@@ -941,7 +955,25 @@ export class CodexClient {
       const listed = models.find(m => m.id === model);
       extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: options?.effort || listed?.defaultEffort || 'medium', developer_instructions: null } };
     }
-    const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(this.threadKey(device, threadId)); if (options?.model) this.threadModels.set(this.threadKey(device, threadId), options.model);
+    const start = () => stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra });
+    const result = await start().catch(async error => {
+      // An unload can race a cached writer. Only retry an explicit rejection
+      // of this turn/start. Never repeat attachment uploads or goal changes.
+      if (!reattach || !unloadedThread(error, threadId) || stream.isClosed) throw error;
+      const head = await this.reconcileSubmission(stream, threadId, messageId);
+      if (head.accepted) {
+        // The writer is gone. Follow the stored turn without holding a
+        // subscription that will never receive another completion event.
+        this.subscriptionsFor(device)?.event(stream, 'thread/closed', threadId);
+        this.refreshReaders(this.threadKey(device, threadId), 0, true);
+        return { turn: head.accepted };
+      }
+      if (head.running) throw Error(codexWriterConflict);
+      await reattach();
+      if (stream.isClosed || !this.holdsThread(threadId, device)) throw Error('Codex 连接已断开');
+      return start();
+    });
+    this.freshThreads.delete(this.threadKey(device, threadId)); if (options?.model) this.threadModels.set(this.threadKey(device, threadId), options.model);
     if (options && (options.model || options.effort || options.permission || extra.collaborationMode)) this.settingsWatchers.get(this.threadKey(device, threadId))?.({ model: options.model, effort: options.effort, permission: options.permission, ...(extra.collaborationMode && {plan_mode: extra.collaborationMode.mode === 'plan'}) });
     return result;
   }
@@ -1196,8 +1228,17 @@ export class CodexClient {
       try {
         return await this.optional(device, 'turn/steer', {
           threadId: session, expectedTurnId: target, clientUserMessageId: messageId, input,
-        });
+        }, undefined, stream);
       } catch (error: any) {
+        if (unloadedThread(error, session) && !stream.isClosed) {
+          this.refreshReaders(key, 0, true);
+          const head = await this.reconcileSubmission(stream, session, messageId);
+          if (head.accepted) return { turnId: head.accepted.id };
+          // No writer here. Let DSH keep the original submission in its
+          // queue. Never attach to a different turn to answer a question.
+          if (options?.replyTurnId) throw Error('请在运行此任务的 Codex 窗口回答，未发送到其他轮次');
+          throw inactive();
+        }
         const message = String(error?.message || '');
         const mismatch = /expected active turn id [`'"]?([\w-]+)[`'"]? but found [`'"]?([\w-]+)/i.exec(message);
         // Never retry a timeout or a transport error: it may have been delivered.

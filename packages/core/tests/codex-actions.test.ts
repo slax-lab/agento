@@ -654,3 +654,50 @@ test('a desktop joining a local reader follows a silent external start and detac
   assert.deepEqual(statuses,['ended','running','ended']);
   assert.equal(f.calls.some(c=>c.method==='thread/resume'),false);
 });
+
+test('an unloaded Codex writer rejects steering without losing a queued follow-up or repeating a confirmed send', async t => {
+  let clientId = 'another';
+  const f = local({
+    'thread/turns/list': () => ({ data: [{ id: 'turn', status: 'inProgress', items: [{ type: 'userMessage', id: 'q', clientId }] }] }),
+    'turn/steer': () => { throw Object.assign(Error('thread not found: thread'), { code: -32600 }); },
+  });
+  f.client.useOnDemandThreads();
+  await new Promise<void>(resolve => t.after(f.client.watch('localhost', 'thread', () => {}, s => {
+    if (s === '已连接') resolve();
+  })));
+  await assert.rejects(f.client.steer('localhost', 'thread', 'more', 'req'), { code: 'turn-inactive' });
+  clientId = 'sent';
+  await f.client.steer('localhost', 'thread', 'more', 'sent');
+  assert.equal(f.calls.filter(c => c.method === 'turn/steer').length, 2);
+  assert.ok(!f.calls.some(c => c.method === 'thread/resume' || c.method === 'turn/start'));
+});
+
+test('only an explicit unloaded turn/start for this thread can reattach once, preserving the submission ID', async t => {
+  for (const reason of ['unloaded', 'already-sent', 'timeout', 'other', 'history-failed', 'twice']) {
+    const writes: string[] = [];
+    const f = local({
+      'thread/resume': () => ({}),
+      'thread/turns/list': () => {
+        if (reason === 'history-failed') throw Error('unavailable');
+        return { data: [{ id: 'last', status: 'completed', items: [{ type: 'userMessage', clientId: reason === 'already-sent' ? 'req' : 'old' }] }] };
+      },
+      'turn/start': p => {
+        writes.push(p.clientUserMessageId);
+        if (reason === 'timeout') throw Error('timeout');
+        if (writes.length === 1 || reason === 'twice')
+          throw Object.assign(Error('thread not found: ' + (reason === 'other' ? 'another' : 'thread')), { code: -32600 });
+        return { turn: { id: 'new' } };
+      },
+    });
+    f.client.useOnDemandThreads();
+    t.after(() => f.client.suspend());
+    const send = f.client.send('localhost', 'thread', 'hello', 'req');
+    if (reason === 'already-sent') {
+      assert.equal((await send).turn.id, 'last');
+      assert.equal(f.client.holdsThread('thread'), false);
+    } else if (reason === 'unloaded') assert.equal((await send).turn.id, 'new');
+    else await assert.rejects(send);
+    assert.deepEqual(writes, reason === 'unloaded' || reason === 'twice' ? ['req', 'req'] : ['req']);
+    assert.equal(f.calls.filter(c => c.method === 'thread/resume').length, writes.length);
+  }
+});

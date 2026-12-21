@@ -525,3 +525,18 @@ test('a forwarded viewer joining an open Codex thread gets status before cached 
   leave();
   stop();
 });
+
+test('forwarded steering can distinguish a rejected turn from a lost acknowledgement', async t => {
+  let id = '';
+  const socket: RelaySocket = { onopen: null, onmessage: null, onclose: null, onerror: null, send: raw => { id = JSON.parse(raw).id; }, close() {} };
+  const transport = new RelayTransport({ server: 'https://relay.example.com', auth: { role: 'mobile' }, socket: () => socket, message() {}, status() {}, unauthorized() {} });
+  t.after(() => transport.stop());
+  transport.start();
+  socket.onopen!();
+  socket.onmessage!({ data: '{"type":"ready"}' });
+  for (const [method, code] of [['steer', 'turn-inactive'], ['steer', 'timeout'], ['send', 'turn-inactive']]) {
+    const pending = transport.request(method);
+    socket.onmessage!({ data: JSON.stringify({ type: 'response', id, error: 'turn-inactive', code }) });
+    await assert.rejects(pending, (e: any) => e.code === (method === 'steer' && code === 'turn-inactive' ? code : undefined));
+  }
+});

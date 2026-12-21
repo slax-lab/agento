@@ -200,8 +200,18 @@ export class RelayHost {
         return;
       }
       pending.add(id);
-      const respond = (result: any, error?: string) => { pending.delete(id); if (session === this.sessions.get(peer)) { try { this.send(peer, { type: 'response', id, result: result ?? null, error }); } catch { /* Connection closed; writes are never replayed. */ } } };
-      void this.io.command(peer, request.method!, request.params || {}).then(result => respond(result), error => respond(null, errorMessage(error)));
+      const respond = (result: any, error?: string, code?: string) => {
+        pending.delete(id);
+        if (session !== this.sessions.get(peer)) return;
+        try { this.send(peer, { type: 'response', id, result: result ?? null, error, code }); }
+        catch { /* Connection closed; writes are never replayed. */ }
+      };
+      void this.io.command(peer, request.method!, request.params || {}).then(result => respond(result), error => {
+        // A definite steer rejection can stay queued. Never infer it from
+        // free-form error text or forward arbitrary provider error objects.
+        const inactive = request.method === 'steer' && error?.code === 'turn-inactive';
+        respond(null, errorMessage(error), inactive ? 'turn-inactive' : undefined);
+      });
     }
   }
   async registerNotifications(peer: string, token: unknown) {

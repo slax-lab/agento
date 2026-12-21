@@ -159,9 +159,8 @@ export function retainReplies(turns: Turn[], prior: Turn[], codex = false) {
     if (codex && old && t.items_complete === false && old.items.length) {
       // A summary is a partial update. Keep the hydrated tools and intermediate
       // messages until a complete item page for this turn replaces them.
-      const items = [...new Map([...old.items, ...t.items].map(i => [i.item_id, i])).values()];
       const complete = old.items_complete && old.status === 'ended' && old.outcome === t.outcome;
-      return retainCodexText({ ...t, items, items_complete: !!complete }, old);
+      return retainCodexText({ ...t, items_complete: !!complete }, old, true);
     }
     return codex && old && old !== t ? retainCodexText(t, old) : keepReply(t, old);
   });
@@ -261,13 +260,12 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
       : frame.turn.ordinal;
     // Even a "full" completion can omit previously emitted tool steps. A
     // terminal notification closes the live turn, it is not a deletion.
-    const items = frame.turn.items_complete === false || (codex && old && frame.type === 'turn.ended')
-      ? [...new Map([...(old?.items || []), ...(frame.turn.items || [])].map(item => [item.item_id, item])).values()]
-      : frame.turn.items?.length ? frame.turn.items : old?.items || [];
+    const items = frame.turn.items?.length ? frame.turn.items : old?.items || [];
     const earlier = state.turns.filter(t => t !== old).map(t =>
       codex && t.ordinal < ordinal ? superseded(t) : t);
     const next = { ...frame.turn, ordinal, items, ...(old?.decodeSamples && {decodeSamples:old.decodeSamples}) };
-    const received = codex && old && frame.type === 'turn.ended' ? retainCodexText(next, old) : keepReply(next, old);
+    const received = codex && old && (frame.type === 'turn.ended' || frame.turn.items_complete === false)
+      ? retainCodexText(next, old, true) : keepReply(next, old);
     const turns = [...earlier, received].sort((a, b) => a.ordinal - b.ordinal);
     return { ...state, ...(codex && state.planTurn && turns.at(-1) === received && state.planTurn !== received.turn_id
       ? { plan: state.plans?.[received.turn_id]?.entries, planTurn: received.turn_id } : {}), turns };
@@ -277,7 +275,9 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     if (turn.turn_id !== frame.turn_id) return turn;
     let items = turn.items;
     if (frame.type === 'item.started' || frame.type === 'item.ended') {
-      const index = items.findIndex(i => i.item_id === frame.item.item_id);
+      const index = items.findIndex(i => i.item_id === frame.item.item_id ||
+        (frame.item.provider === 'codex' && frame.item.type === 'user_message' && frame.item.clientId &&
+          i.type === 'user_message' && i.clientId === frame.item.clientId));
       const before = items[index], incoming = frame.item;
       const item = before?.type === 'assistant_message' && incoming.type === before.type && before.text && !incoming.text && !incoming.questions?.length
         ? { ...incoming, text: before.text } : incoming;

@@ -206,3 +206,22 @@ test('paired native requests retain typed fields and only approved options acros
   assert.deepEqual(JSON.parse(JSON.stringify(steer.options)), options);
   assert.equal(steer.delegated, true);
 });
+
+test('a corrected Codex order rebuilds the DSH journal and a reconnect retires the original submission', () => {
+  const history = new History({ id: 'key', provider: 'relay', sourceProvider: 'codex-local' });
+  const sync = new ChatSync(true);
+  const user = { type: 'user_message', item_id: 'q', text: 'question', clientId: 'req', provider: 'codex' };
+  const answer = { type: 'assistant_message', item_id: 'a', text: 'answer' };
+  function update(items: any[]) {
+    const turn = { turn_id: 'same', ordinal: 0, status: 'ended', items, items_complete: true };
+    history.update({ received: true, patch: sync.next({ ...emptyConversation(), turns: [turn] }) });
+  }
+  update([answer, user]);
+  update([user, answer]);
+  const events = history.records.filter((r: any) => r.type.endsWith('/message'));
+  assert.deepEqual(events.map((r: any) => r.type), ['user/message', 'assistant/message']);
+  assert.equal(events[0].data.source.rpcId, 'req');
+  const generation = history.generation;
+  update([user, answer]);
+  assert.equal(history.generation, generation);
+});

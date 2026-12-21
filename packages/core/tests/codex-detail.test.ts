@@ -92,3 +92,35 @@ test('summary updates preserve hydrated Codex tools and earlier turns', () => {
   assert.deepEqual(next.turns[1].items.map(i => i.item_id), ['u', 'tool', 'answer']);
   assert.equal(next.turns[1].items_complete, true);
 });
+
+test('Codex settles a live prompt once across new rollout IDs and keeps a repeated steer distinct', () => {
+  const prompt = (id: string, clientId: string) => ({ type: 'userMessage', id, clientId, content: [{ type: 'text', text: 'again' }] });
+  const reply = { type: 'agentMessage', id: 'a', text: 'answer', phase: 'final_answer' };
+  const tool = { type: 'commandExecution', id: 'c', command: 'ls' };
+  const frame = (items: any[], status = 'completed') => codexTurn({ ...summary, status, items }, 0);
+  const start = reduceFrame(emptyConversation(), { type: 'turn.started', turn: frame([prompt('live', 'one'), tool], 'inProgress') });
+  const end = reduceFrame(start, { type: 'turn.ended', turn: frame([prompt('stored', 'one'), reply]) });
+  assert.deepEqual(end.turns[0].items.map(i => i.item_id), ['stored', 'c', 'a']);
+  const again = reduceFrame(end, { type: 'turns', provider: 'codex', turns: [frame([prompt('stored', 'one'), prompt('more', 'two'), reply])] });
+  assert.deepEqual(again.turns[0].items.map(i => i.item_id), ['stored', 'c', 'more', 'a']);
+  const page = (items: any[], itemsView = 'summary') => ({ type: 'turns', provider: 'codex', turns: [codexTurn({ ...summary, itemsView, items }, 0)] });
+  const q = prompt('q', 'one');
+  for (const itemsView of ['summary', 'full']) {
+    const late = reduceFrame(reduceFrame(emptyConversation(), page([reply])), page([q, reply], itemsView));
+    const partial = reduceFrame(reduceFrame(emptyConversation(), page([q])), page([reply], itemsView));
+    for (const chat of [late, partial]) assert.deepEqual(chat.turns[0].items.map(i => i.item_id), ['q', 'a']);
+  }
+});
+
+test('a completed Codex page repairs legacy cached echoes and preserves tool order before the final answer', () => {
+  const prompt = { type: 'userMessage', id: 'q', content: [{ type: 'text', text: 'same' }] };
+  const answer = { type: 'agentMessage', id: 'a', phase: 'final_answer', text: 'done' };
+  const page = (items: any[], itemsView = 'full') => ({ type: 'turns', provider: 'codex', turns: [codexTurn({ ...summary, itemsView, items }, 0)] });
+  const old = reduceFrame(emptyConversation(), page([prompt, answer, { ...prompt, id: 'extra' }]));
+  const fixed = reduceFrame(old, page([{ ...prompt, clientId: 'req' }, answer]));
+  assert.deepEqual(fixed.turns[0].items.map(i => i.item_id), ['q', 'a']);
+  const tools = ['c1', 'c2'].map(id => ({ type: 'commandExecution', id, command: 'ls' }));
+  const initial = reduceFrame(emptyConversation(), page([prompt, ...tools]));
+  const final = reduceFrame(initial, page([prompt, answer], 'summary'));
+  assert.deepEqual(final.turns[0].items.map(i => i.item_id), ['q', 'c1', 'c2', 'a']);
+});
