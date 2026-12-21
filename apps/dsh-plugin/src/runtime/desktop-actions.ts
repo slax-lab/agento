@@ -6,6 +6,7 @@ import { canRewind, attachmentSupport } from '@agento/core/session-controls';
 import { agentProfile } from '@agento/core/agent-profiles';
 import type { NativeRequest } from '@agento/core/session-native';
 
+const origin = (row:HubSession) => row.deviceId ? JSON.parse(row.deviceId)[1] : 'localhost';
 type Scope = {
   api: ChatAgent;
   row: HubSession;
@@ -51,7 +52,7 @@ async function native({ api, row, command }: Scope, { request }: { request: Nati
     if (!text?.trim() || !id) throw Error('排队消息无效');
     return command('send', { key: row.id, messageId: id, text, delegated: true, trackOrigin: true });
   }
-  const result = await api.native('localhost', row.remoteId, row.cwd, {
+  const result = await api.native(origin(row), row.remoteId, row.cwd, {
     op,
     id,
     text,
@@ -69,12 +70,17 @@ async function native({ api, row, command }: Scope, { request }: { request: Nati
   return op === 'discover' ? { actions: filterActions(result.actions) } : result;
 }
 
-async function directory({ row }: Scope, { path }: { path: string }) {
+async function directory({ row, api }: Scope, { path }: { path: string }) {
   const cwd = projectPath(row.cwd),
     target = projectPath(path);
   const within = (base: string, child: string) =>
     base !== '/' && (base === child || child.startsWith(base + '/'));
   if (!within(cwd, target)) throw Error('只能浏览当前项目');
+  if (origin(row)!=='localhost') {
+    const remote=api as ChatAgent & {directory?:(device:string,cwd:string,path:string,id:string)=>Promise<unknown>};
+    if(!remote.directory)throw Error('远程设备未提供目录浏览');
+    return remote.directory(origin(row),cwd,target,row.remoteId);
+  }
   const [root, dir] = await Promise.all([realpath(cwd), realpath(target)]);
   if (!within(root, dir)) throw Error('目录链接指向工作区之外');
   const rows = await readdir(dir, { withFileTypes: true });
@@ -115,14 +121,14 @@ const actions = new Map<string, Action>([
     'goal',
     async ({ api, row }, p) => {
       if (!api.goal) throw Error('该设备不支持持续目标');
-      return api.goal('localhost', row.remoteId, p.objective);
+      return api.goal(origin(row), row.remoteId, p.objective);
     },
   ],
   [
     'lastCompletedTurn',
     async ({ api, row }) => {
       if (!api.lastCompletedTurn) throw Error('请在任务结束后分叉');
-      return api.lastCompletedTurn('localhost', row.remoteId);
+      return api.lastCompletedTurn(origin(row), row.remoteId);
     },
   ],
 ]);
@@ -135,14 +141,14 @@ export function desktopCapabilities(api: ChatAgent, row: HubSession, caps: Agent
   return {
     ...caps,
     ...attachmentSupport(row, caps),
-    workspaceFiles: !!row.cwd?.startsWith('/') && row.cwd !== '/',
+    workspaceFiles: (origin(row)==='localhost'||'directory' in api) && !!row.cwd?.startsWith('/') && row.cwd !== '/',
     workspaceDiff: !!api.workspaceDiff && !!caps.workspaceDiff,
     nativeActions: api.native ? filterActions(caps.nativeActions) : [],
     nativeQueue: !!api.native && (protocol === 'codex' || !!caps.nativeQueue),
-    nativeWriter: !!api.native && (protocol === 'kimi' || !!api.canQueue?.('localhost', row.remoteId)),
+    nativeWriter: !!api.native && (protocol === 'kimi' || !!api.canQueue?.(origin(row), row.remoteId)),
     review: !!api.review && !!caps.review,
     steer: !!api.steer && !!caps.steer,
-    rollback: canRewind(api, 'localhost', row.remoteId, caps),
+    rollback: canRewind(api, origin(row), row.remoteId, caps),
     compact: !!api.compact && !!caps.compact,
     goalControl: !!api.native && !!caps.goalControl,
   };

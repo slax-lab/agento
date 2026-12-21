@@ -130,7 +130,7 @@ async function studio(p: any): Promise<any> {
   if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {
-      aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
+      aiAccess: { allowConfig:p.enabled===true && p.config===true, enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
     });
   if (action === 'mcpCopy') return command('copyAIConfig', {});
   if (action === 'localGet' || action === 'localSave') {
@@ -161,7 +161,7 @@ async function studio(p: any): Promise<any> {
       revoke: 'relayRevoke',
     };
     if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
-    const result = await command(methods[p.op], { deviceId: p.deviceId,deviceIds:p.deviceIds,link:p.link,write:p.write,writeIds:p.writeIds });
+    const result = await command(methods[p.op], { deviceId: p.deviceId,deviceIds:p.deviceIds,link:p.link,write:p.write,writeIds:p.writeIds,automation:p.automation });
     if (p.op === 'enable' || p.op === 'disable')
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
@@ -682,6 +682,8 @@ const commands = new Set([
   'verify',
   'pair',
   'studio',
+  'remoteSchedule',
+  'desktopAutomation',
   'phoneState',
   'codexFile',
   'sharingOptions',
@@ -698,6 +700,7 @@ const commands = new Set([
 
 export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any, phone?: typeof phoneBridge.action) {
   phoneBridge.action = phone;
+  desktopHost.automation = phone ? input=>phone('desktopAutomation',input) : undefined;
   desktopHost.sharing = dispatch;
   desktopHost.activity = studio;
   const env = init(onEvent, system, command);
@@ -714,13 +717,19 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
         if (method === 'phoneGroups') return phoneBridge.refresh();
+        if(method==='remoteSchedule'){
+          const d=hub.device(p.deviceId);
+          if(d.provider!=='deepseek'||d.status!=='online'||d.access!=='ready')throw Error('远程 DSH 未连接');
+          return (clients.deepseek as import('@agento/core/dsh-remote').DSHRemoteClient).schedule(d.remoteId,p.method,p.request);
+        }
+        if(method==='desktopAutomation')return desktops.automation(p.peer,p.input);
         if (method === 'phoneState') {
           const info = await env.phoneInfo();
           const local = hub.snapshot().devices
             .filter(d => d.remoteId === 'localhost' && d.access === 'ready' && d.status === 'online')
             .map(({id, name, provider}) => ({id, name, provider}));
           return {
-            ...info, local, desktops: desktops.list(),
+            ...info, local, shareable:desktopHost.shareable(), desktops: desktops.list(),
             devices: info.devices?.map((d: {id:string}) => ({...d, ...desktopHost.grants(d.id)})),
           };
         }

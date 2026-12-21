@@ -1,3 +1,4 @@
+import { Automation } from './schedules.jsx';
 import { registerUpdates } from './updates.jsx';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { eligible, sources, sourceOf } from './rule-sources.mjs';
@@ -547,35 +548,21 @@ function Assignment({ ctx, c, run, close }) {
     );
   return <NewAssignment {...{ ctx, c, run, close, handoff, options }} />;
 }
-function Rules({ data, ctx, run, close }) {
-  const [adding, add] = useState(false);
+function Rules({ data, ctx, run, close, request, peer, editing:adding, edit:add }) {
+  const rpc=request;
   const [preview, setPreview] = useState();
   const result = preview?.revision === data.revision ? preview : null;
   const moveRule = (id,direction)=>run(()=>rpc('moveRule',{id,direction,revision:data.revision}));
   if (adding)
-    return <NewAssignment ctx={ctx} c={{}} data={data} mode="addRule" run={run} close={() => add(false)} />;
+    return <NewAssignment ctx={ctx} c={{target:adding.id?adding:undefined}} initial={adding.id?adding:undefined} request={rpc} peer={peer} data={data} mode={adding.id?'editRule':'addRule'} run={run} close={close} />;
   return (
     <>
-      <h2>
-        <Workflow size={20} /> 自动处理
-      </h2>
-      <p>新任务优先命中第一条规则。语义分派只会从同时匹配并已开启语义分派的规则中选择。结果由你验收。</p>
-      <label>同时执行<select value={data.concurrency||1} onChange={e=>run(()=>rpc('setConcurrency',{value:Number(e.target.value)}))}>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} 个任务</option>)}</select></label>
-      {!!data.rules?.length && <label>试算规则
-        <select value={result?.id||''} onChange={e=>{
-          const card=data.cards.find(c=>c.id===Number(e.target.value));
-          if(!card)return setPreview(null);
-          run(async()=>setPreview(await rpc('previewRules',{id:card.id,rev:card.rev})));
-        }}>
-          <option value="">选择任务预览匹配结果，不执行</option>
-          {data.cards.filter(c=>['inbox','todo'].includes(c.stage)).map(c=><option key={c.id} value={c.id}>K-{c.id} · {c.title}</option>)}
-        </select>
-        {result && <small>{result.linked?'任务已绑定或在队列中，仅供参考 · ':''}{result.matched.length?'命中 '+result.matched.length+' 条，'+(result.candidates.length>1?'按语义选择':'使用首条'):'无可用规则'}</small>}
-      </label>}
+
       {data.rules?.map((r,index) => (
         <div className="kb-group" key={r.id}>
           <div className="kb-line">
-            <span>优先级 {index+1}{result?.matched.includes(r.id)?result.candidates.includes(r.id)?result.candidates.length>1?' · 语义候选':' · 将选用':' · 命中但未选用':''}</span>
+            <span className="kb-trigger">任务匹配</span><span>优先级 {index+1}{result?.matched.includes(r.id)?result.candidates.includes(r.id)?result.candidates.length>1?' · 语义候选':' · 将选用':' · 命中但未选用':''}</span>
+            <button onClick={()=>add({...r,revision:data.revision})}>编辑</button>
             <button disabled={!index} onClick={()=>moveRule(r.id,-1)}>上移</button>
             <button disabled={index===data.rules.length-1} onClick={()=>moveRule(r.id,1)}>下移</button>
           </div>
@@ -599,20 +586,32 @@ function Rules({ data, ctx, run, close }) {
           </details>
         </div>
       ))}
-      <footer>
-        <button className="kb-major" onClick={() => add(true)}>
-          <Plus size={16} /> 新建规则
-        </button>
-      </footer>
+      {!!data.rules?.length&&<details className="kb-rule-options"><summary>任务匹配顺序、并发与试算</summary>
+      <p>新任务优先命中第一条规则。语义分派只会从同时匹配并已开启语义分派的规则中选择。结果由你验收。</p>
+      <label>同时执行<select value={data.concurrency||1} onChange={e=>run(()=>rpc('setConcurrency',{value:Number(e.target.value)}))}>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>{n} 个任务</option>)}</select></label>
+      {!peer && !!data.rules?.length && <label>试算规则
+        <select value={result?.id||''} onChange={e=>{
+          const card=data.cards.find(c=>c.id===Number(e.target.value));
+          if(!card)return setPreview(null);
+          run(async()=>setPreview(await rpc('previewRules',{id:card.id,rev:card.rev})));
+        }}>
+          <option value="">选择任务预览匹配结果，不执行</option>
+          {data.cards.filter(c=>['inbox','todo'].includes(c.stage)).map(c=><option key={c.id} value={c.id}>K-{c.id} · {c.title}</option>)}
+        </select>
+        {result && <small>{result.linked?'任务已绑定或在队列中，仅供参考 · ':''}{result.matched.length?'命中 '+result.matched.length+' 条，'+(result.candidates.length>1?'按语义选择':'使用首条'):'无可用规则'}</small>}
+      </label>}
+      </details>}
     </>
   );
 }
-function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
-  const rule = mode === 'addRule';
-  const [kind, setKind] = useState(rule ? 'local' : sourceOf(c.source));
-  const [keyword, setKeyword] = useState(''),
-    [scope, setScope] = useState('');
-  const [extra, change] = useState({ supplement: '', includeComments: false, reply: false });
+const localRequest=rpc;
+function NewAssignment({ ctx, c, run, close, handoff, options, mode, data,initial,request,peer }) {
+  const rpc=request||localRequest;
+  const rule = mode === 'addRule'||mode==='editRule';
+  const [kind, setKind] = useState(rule ? initial?.kind||'local' : sourceOf(c.source));
+  const [keyword, setKeyword] = useState(initial?.keyword||''),
+    [scope, setScope] = useState(initial?.scope||'');
+  const [extra, change] = useState(initial || { supplement: '', includeComments: false, reply: false });
   const github = ['issue', 'pr'].includes(kind);
   const choices =
     rule && kind !== 'local'
@@ -631,10 +630,10 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
     [devices, list] = useState([]),
     [target, pick] = useState(c.target?.deviceId || ''),
     [project, choose] = useState(c.target?.deviceId ? c.target.cwd : c.target?.workspaceId || ''),
-    [model, select] = useState(''),
+    [model, select] = useState(initial?.model?'saved':''),
     [models, setModels] = useState([]),
     [supportsProjects, setSupportsProjects] = useState(),
-    [additionalDirs, setDirs] = useState([]),
+    [additionalDirs, setDirs] = useState(initial?.additionalDirs||[]),
     [error, fail] = useState('');
   const device = devices.find((d) => d.id === target);
   const canWorktree = !target || !!agentProfile(device).checkout;
@@ -649,7 +648,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
         if (c.target?.sessionId && !c.target.deviceId)
           choose(data.projects.find((w) => w.path === c.target.cwd)?.id || '');
         if (data.remote) {
-          const result = await remote('targets');
+          const result = peer ? await rpc('targets') : await remote('targets');
           if (valid) list(result.devices);
         }
       })
@@ -659,11 +658,11 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
     return () => {
       valid = false;
     };
-  }, [c.target?.sessionId, c.target?.deviceId, c.target?.cwd]);
+  }, [c.target?.sessionId, c.target?.deviceId, c.target?.cwd, rpc, peer]);
   useEffect(() => {
     let valid = true;
     if (target)
-      remote('tools', { action: 'options', deviceId: target })
+      (peer ? rpc('options',{deviceId:target}) : remote('tools', { action: 'options', deviceId: target }))
         .then((data) => {
           if (valid) {
             setModels(data.models || []);
@@ -676,8 +675,8 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
     return () => {
       valid = false;
     };
-  }, [target]);
-  const [preset, setPreset] = useState('');
+  }, [target, peer, rpc]);
+  const [preset, setPreset] = useState(initial?.preset||'');
   const dirs =
     device && info
       ? [...new Set([...device.projects, ...(device.local ? info.projects.map((w) => w.path) : [])])].map(
@@ -687,19 +686,20 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
         ? []
         : info?.projects || [];
   async function launch() {
-    const m = current[Number(model)];
+    const m = model==='saved'?initial:current[Number(model)];
     const label = device?.label || info.presets.find((p) => p.id === preset)?.name || 'DSH';
     const result = await rpc(mode || 'launch', {
       ...(mode ? { ...extra, kind, keyword, scope } : options),
-      id: c.id,
+      id: initial?.id??c.id,
+      revision:initial?.revision,
       rev: c.rev,
       label,
       deviceId: target,
       workspaceId: project,
       cwd: project,
-      ...(additionalDirs.length && { additionalDirs }),
+      additionalDirs,
       preset,
-      model: model ? m.id : '',
+      model: model==='saved'?initial.model:model ? m.id : '',
       provider: model ? m.provider : '',
     });
     if (mode) return close();
@@ -717,10 +717,10 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
   }
   return (
     <>
-      <h2>
+      {!rule&&<h2>
         <Bot size={20} />
-        {rule ? '新建自动处理规则' : mode ? '单次自动处理' : '指派 Agent'}
-      </h2>
+        {mode ? '单次自动处理' : '指派 Agent'}
+      </h2>}
       {rule ? (
         <div className="kb-group">
           <label>
@@ -800,7 +800,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
           </select>
         </label>
       )}
-      {device && (device.local || projects.browse) ? (
+      {device && (peer ? projects.browse && !device.local : device.local || projects.browse) ? (
         <Projects
           key={target}
           device={{ ...device, projects: dirs.map((d) => d.path) }}
@@ -834,7 +834,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
           </select>
         </label>
       )}
-      {!target && info?.nativeRoots && dirs.some((d) => d.id === project) && (
+      {!peer && !target && info?.nativeRoots && dirs.some((d) => d.id === project) && (
         <Projects
           key={project}
           fixed
@@ -855,6 +855,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
         模型
         <select value={model} onChange={(e) => select(e.target.value)}>
           <option value="">跟随 Agent 默认模型</option>
+          {initial?.model && target===initial.deviceId && <option value="saved">{initial.model} · 原配置</option>}
           {current.map((m, i) => (
             <option key={i} value={String(i)}>
               {[m.group || m.provider, m.name || m.id].filter(Boolean).join(' · ')}
@@ -865,7 +866,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
       {error && <p>{error}</p>}
       {mode ? (
         <>
-          <label>
+          <label className="kb-instructions">
             补充执行要求
             <textarea
               rows={3}
@@ -922,7 +923,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
           }
           onClick={() => run(launch)}
         >
-          {rule ? '启用规则' : mode ? '加入自动处理队列' : '创建对话并执行'} <Icon name="arrow" />
+          {initial?'保存修改':rule ? '启用规则' : mode ? '加入自动处理队列' : '创建对话并执行'} <Icon name="arrow" />
         </button>
       </footer>
     </>
@@ -1780,7 +1781,7 @@ function Panel({ ctx }) {
           {banner}
           <fieldset disabled={busy}>
             {detail === 'rules' ? (
-              <Rules {...{ ctx, data, run, close }} />
+              <Automation {...{ctx,data,run,rpc,Rules}} />
             ) : typeof detail === 'string' ? (
               <Settings ctx={ctx} initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
             ) : (

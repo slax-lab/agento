@@ -1103,7 +1103,7 @@ function Access({ run }) {
         if (
           await run('accessSave', {
             enabled: f.has('enabled'),
-            tasks: f.has('tasks'),
+            tasks: f.has('tasks'), config:f.has('config'),
           })
         )
           await q.load();
@@ -1118,6 +1118,11 @@ function Access({ run }) {
         <input type="checkbox" name="tasks" defaultChecked={d.tasksAllowed} />
         允许外部 MCP 创建任务
       </label>
+      <label>
+        <input type="checkbox" name="config" defaultChecked={d.ai?.allowConfig} />
+        允许外部 MCP 管理 Agento 和 Kanban
+      </label>
+      <small>持有本机 MCP 密钥的客户端可直接修改共享权限、飞书机器人、看板规则和定时任务，无需逐次确认。仅对可信客户端开启。</small>
       <div className="ac-bar">
         <button>保存权限</button>
         {d.ai?.enabled && (
@@ -1129,7 +1134,7 @@ function Access({ run }) {
     </form>
   </>);
 }
-export function ConnectionOptions({ page, openLocal, connections }) {
+export function ConnectionOptions({ page, openLocal, openRemote, connections }) {
   const [note, show] = useState(''),
     [busy, set] = useState(false);
   const run = async (action, extra) => {
@@ -1150,7 +1155,7 @@ export function ConnectionOptions({ page, openLocal, connections }) {
   return (
     <section className="ac-advanced">
       <fieldset disabled={busy} className={page === 'access' ? 'ac-tools ac-card ac-form' : ''}>
-        <Body key={page} run={run} openLocal={openLocal} connections={connections} />
+        <Body key={page} run={run} openLocal={openLocal} openRemote={openRemote} connections={connections} />
       </fieldset>
       {note && (
         <div role={page === 'phone' ? 'alert' : 'status'} className={page === 'phone' ? 'ac-alert' : 'ac-muted'}>

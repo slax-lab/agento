@@ -535,7 +535,7 @@ function Connections() {
       <div className="ac-controls ac-connection-tabs">
         <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />
       </div>
-      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} connections={c} openLocal={() => setTab('local')} /> : <Status {...c} />}
+      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} connections={c} openRemote={() => setTab('remote')} openLocal={() => setTab('local')} /> : <Status {...c} />}
       {c.data && tab === 'remote' && <RemoteAgents connections={c} />}
       {c.data && tab === 'local' && <LocalAgents connections={c} />}
     </section>

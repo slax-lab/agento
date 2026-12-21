@@ -4,6 +4,7 @@ import { nativeProjects } from './native-projects.mjs';
 import { messageProgress } from './delegated-turn.mjs';
 import { sharedAgent } from './shared-agent.mjs';
 import { enabled, predictionKey } from './enhancements.mjs';
+import { bridge, manage } from './management.mjs';
 import { phoneAction } from './phone-actions.mjs';
 import { installRecovery } from './session-recovery.mjs';
 import { goalText, installSessionEndpoints } from './session-endpoints.mjs';
@@ -260,7 +261,7 @@ export class SessionSource {
   controls = new Map();
   receipts = new Map();
   disposed = false;
-  constructor(ctx, factory = (event, exit) => new PluginRuntime(event, exit, (method, input) => phoneAction(this, method, input))) {
+  constructor(ctx, factory = (event, exit) => new PluginRuntime(event, exit, (method, input) => bridge(this,method,input,()=>phoneAction(this, method, input)))) {
     this.ctx = ctx;
     this.uploads = new Uploads(ctx.attachments);
     this.images = new AssistantImages(this);
@@ -1221,6 +1222,11 @@ export function apply(ctx) {
         throw Error('该设备无法创建独立工作树');
       if(worktree && additionalDirs?.length && checkout === 'single')
         throw Error('该 Agent 一次仅支持一个工作树');
+    },
+    manageAutomation:input=>manage(source,input),
+    registerBoardManager(manager){
+      source.boardManager=manager;
+      return ()=>{if(source.boardManager===manager)source.boardManager=undefined};
     },
     registerBoard(fn){
       source.phoneBoard=fn;

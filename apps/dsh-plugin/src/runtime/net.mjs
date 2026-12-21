@@ -229,6 +229,7 @@ export class MCP {
     return {
       enabled: !!this.server?.listening,
       endpoint: this.endpoint,
+      allowConfig: !!this.store.prefs.aiAccess?.allowConfig,
       allowTasks: !!this.store.prefs.aiAccess?.allowTasks,
       error: this.error || '',
     };

@@ -14,6 +14,7 @@ export class DesktopSuggestions {
     private session: string,
     settleMs: number,
     private emit: (frame: Frame) => void,
+    private device = 'localhost',
   ) {
     this.prediction = new PromptPrediction(settleMs);
   }
@@ -22,7 +23,7 @@ export class DesktopSuggestions {
     if (this.enabled === value) return;
     this.enabled = value;
     this.clear();
-    this.api.setSuggestions?.('localhost', this.session, value, this.token);
+    this.api.setSuggestions?.(this.device, this.session, value, this.token);
   }
 
   clear() {
@@ -67,7 +68,7 @@ export class DesktopSuggestions {
         status: '已连接',
         capabilities: {},
         conversation: { interactions: [], turns: [this.tail] },
-        device: 'localhost',
+        device: this.device,
         session: this.session,
         client: this.api,
       },

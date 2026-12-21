@@ -309,7 +309,7 @@ async function saveSettings(p: any) {
     return settings();
   }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
-  if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
+  if (p.aiAccess) preferences.aiAccess = { allowConfig:p.aiAccess.allowConfig===true, enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
   if (typeof p.relayEnabled === 'boolean') preferences.relayEnabled = p.relayEnabled;
   await platformCall('preferencesSave', preferences);
   await settings();
@@ -894,9 +894,9 @@ async function command(method: string, p: any) {
     case 'relayAutoConnect': await relay.autoConnect(); return null;
     case 'relayConfigure': await relay.configure(typeof p.registrationKey === 'string' ? p.registrationKey : ''); return null;
     case 'desktopUpdate':
-      await desktopHost.update(p.deviceId,p.deviceIds,p.writeIds);return true;
+      await desktopHost.update(p.deviceId,p.deviceIds,p.writeIds,p.automation);return true;
     case 'desktopPair':
-      desktopHost.pair(p.deviceIds ?? [p.deviceId],p.write===true,p.writeIds);return true;
+      desktopHost.pair(p.deviceIds ?? [p.deviceId],p.write===true,p.writeIds,p.automation);return true;
     case 'desktopAdd':
       await desktops.add(p.link);
       await hub.restore(['relay']);return true;
@@ -947,8 +947,15 @@ async function command(method: string, p: any) {
     case 'copyAIConfig': return platformCall('aiCopyConfig');
     case 'kimiSetup': return kimiSetup(p.deviceId, p.op);
     case 'dispatchTools': return { tools: [remoteTool] };
-    case 'aiTools': return { tools: agentTools };
-    case 'aiTool': return aiTool(p.name, p.arguments || {}, false, '');
+    case 'aiTools':
+    case 'aiTool': {
+      const allowed = ()=>preferences.aiAccess?.enabled===true && preferences.aiAccess.allowConfig===true && !!phoneBridge.action;
+      if(method==='aiTools')return {tools:allowed()?[...agentTools,...await phoneBridge.action!('mcpTools',{})]:agentTools};
+      if(p.name!=='agento_config' && p.name!=='toagent_config')return aiTool(p.name,p.arguments||{},false,'');
+      const check=()=>{if(!allowed())throw Error('未授予外部 MCP 管理权限');};
+      check();
+      return phoneBridge.action!('mcpConfig',{name:p.name,arguments:p.arguments??{},check});
+    }
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': {
       if (!dispatchEnabled) throw Error('远程 Agent 调度已关闭');

@@ -96,8 +96,11 @@ export function configure(ctx, b, v) {
       return;
     }
     let list = rules(b);
-    if (v.action === 'addRule') {
-      if (list.length >= 50) throw Error('最多设置 50 条规则');
+    if (v.action === 'addRule'||v.action==='editRule') {
+      const editing=v.action==='editRule';
+      const index=editing?list.findIndex(r=>r.id===v.id):-1;
+      if(editing && (index<0||v.revision!==b.revision))throw Error('规则已变化，请刷新');
+      if (!editing && list.length >= 50) throw Error('最多设置 50 条规则');
       const kind = text(v.kind);
       if (!Object.hasOwn(sources, kind)) throw Error('请选择来源');
       const key = binding(b, kind);
@@ -107,7 +110,13 @@ export function configure(ctx, b, v) {
       if (kind !== 'local' && !scope) throw Error('请指定可信的发送人、创建人或仓库');
       if (['issue', 'pr'].includes(kind) && !b.setting('github').repos.split(', ').includes(scope))
         throw Error('请选择已监控的仓库');
-      list.push({ ...target(ctx, v), id: randomUUID(), kind, keyword, scope, binding: key, enabled: true });
+      const next={...target(ctx,v),kind,keyword,scope,binding:key};
+      if(!editing)list.push({...next,id:randomUUID(),enabled:true});
+      else {
+        const prior=list[index];
+        list[index]={...next,id:prior.id,enabled:prior.enabled};
+        cancelQueued(b, prior.id,'规则已修改，取消原排队');
+      }
     } else {
       const rule = list.find((r) => r.id === v.id);
       if (!rule) throw Error('规则已删除');
@@ -117,14 +126,7 @@ export function configure(ctx, b, v) {
         if (rule.enabled && binding(b, rule.kind) !== rule.binding) throw Error('数据源已变化，请重新配置');
       }
       if (!rule.enabled || v.action === 'removeRule') {
-        for (const row of b.q(
-          "SELECT * FROM cards WHERE json_extract(body,'$.automation.pending')=1 AND json_extract(body,'$.automation.ruleId')=?",
-          rule.id,
-        )) {
-          const card = b.read(row);
-          delete card.automation;
-          b.save(card, '规则已停用，取消排队');
-        }
+        cancelQueued(b,rule.id,'规则已停用，取消排队');
       }
     }
     b.set('automation', { ...b.setting('automation'), rules: list });
@@ -150,4 +152,15 @@ export function claim(b, c, chosen) {
   c.automation = { label: cfg.label, ruleId: cfg.id };
   if (cfg.reply && c.source?.kind === 'task' && commentAllowed(b.setting('inbox'), c)) c.stageComments = true;
   if (cfg.reply && c.source?.message) c.replySource = true;
+}
+
+function cancelQueued(b,id,reason){
+        for (const row of b.q(
+          "SELECT * FROM cards WHERE json_extract(body,'$.automation.pending')=1 AND json_extract(body,'$.automation.ruleId')=?",
+          id,
+        )) {
+          const card = b.read(row);
+          delete card.automation;
+          b.save(card, reason);
+        }
 }

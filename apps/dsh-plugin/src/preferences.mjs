@@ -1,3 +1,4 @@
+import { managementActions } from './management.mjs';
 import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
 import { visibleView, requireFeature, sections, enabled } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
@@ -52,7 +53,7 @@ export function registerAgentoConfig(ctx, source) {
       await source.call('localAgent', {id,enabled});
     });
   }
-  registerConfig(ctx,'agento_config','Configure Agento enhancements, conversation grouping and local Agent switches.',settings);
+  source.config=registerConfig(ctx,'agento_config','Configure Agento enhancements, conversation grouping and local Agents, pairing grants and local or paired DSH schedules.',settings,managementActions(source));
 }
 
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected

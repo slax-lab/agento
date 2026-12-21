@@ -1,6 +1,10 @@
 // Local end-to-end test: real Go relay + production host/mobile transports,
 // with deterministic Agent adapters. Never reads user accounts or runs tools.
 import assert from 'node:assert/strict';
+import { Board } from '../apps/dsh-connect-agent/src/store.mjs';
+import { boardAutomation } from '../apps/dsh-connect-agent/src/config.mjs';
+import { configure } from '../apps/dsh-connect-agent/src/automation.mjs';
+import { onThisHost } from '../apps/dsh-plugin/src/management.mjs';
 import { localAgentIDs } from '@agento/core/local-launch';
 import {DesktopAgent,DesktopHost} from '../apps/dsh-plugin/src/runtime/desktop';
 import { spawn } from 'node:child_process';
@@ -133,8 +137,13 @@ const agents = {
   opencode: agent('opencode'), 'hermes-local': agent('hermes-local'),
 };
 for (const adapter of Object.values(agents)) adapter.devices = local.devices;
-const desktopHub:AgentHub=new AgentHub(agents,()=>desktopHost.syncTitles());
-const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,agents as any,async(method,p)=>{
+const remoteCodex=agent('Remote Codex');
+remoteCodex.devices=async()=>({devices:['north','south'].map(device_id=>({device_id,alias:device_id,status:'online',pairing:'paired' as const}))});
+remoteCodex.goal=async(device,id,text)=>[device,id,text];
+remoteCodex.projectFolders=async device=>({path:'/'+device,folders:[],truncated:false});
+const bridgeAgents={...agents,codex:remoteCodex};
+const desktopHub:AgentHub=new AgentHub(bridgeAgents,()=>desktopHost.syncTitles());
+const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as any,async(method,p)=>{
   if (method === 'answer') {
     assert.equal(p.expected, 'fixture-request');
     assert.equal(p.delegated, true);
@@ -423,6 +432,54 @@ try {
     }finally{for(const stop of stopGoals)stop()}
     console.log('PASS: independent Claude and Hermes goals over the same pairing and session ID.');
     console.log('PASS: five agents restored after restart, one removed, four still writable with unchanged IDs.');
+    const remotes=desktopHost.shareable().filter(d=>d.remote);
+    assert.equal(remotes.length,2);
+    const [north,south]=remotes.map(r=>r.id);
+    const board = new Board(':memory:');
+    const ctx = {
+      workspaceRegistry: { get: () => ({path:'/demo'}) },
+      get: (key:string) => key==='schedule' ? {list:()=>({items:[],total:0})} : undefined,
+    };
+    const boardManager = {
+      automation: (op:string,p:any) => boardAutomation(board,(v:any)=>configure(ctx,board,v),op,p),
+    };
+    desktopHost.automation = p => onThisHost({ctx,boardManager},p);
+    const control = (action:string,p={}) => desktop.automation(complete.id,{...p,action}) as Promise<any>;
+    await assert.rejects(desktop.automation(complete.id,{action:'rules'}),/授权/);
+    await desktopHost.update(complete.id,[deviceId,north,south],[north],true);
+    await waitFor(()=>desktop.list()[0]?.automation===true,'automation grant');
+    const targets=(await desktop.devices()).devices;
+    const a=targets.find(x=>x.alias.endsWith('north'))!,b=targets.find(x=>x.alias.endsWith('south'))!;
+    assert.notEqual(a.device_id,b.device_id);
+    await desktopHub.loadDevice(north);
+    await desktopHub.loadDevice(south);
+    assert.equal((await desktop.projectFolders(a.device_id)).path,'/north');
+    assert.deepEqual(await desktop.goal(a.device_id,'demo','one'),['north','demo','one']);
+    await assert.rejects(desktop.goal(b.device_id,'demo','two'),/仅可浏览/);
+    const rev = (await control('rules')).revision;
+    await control('addRule',{revision:rev,workspaceId:'w',kind:'local',keyword:'agent'});
+    const {rules,revision}=await control('rules');
+    assert.equal(rules[0].keyword,'agent');
+    assert(!('binding' in rules[0]));
+    await assert.rejects(control('removeRule',{revision:rev,id:rules[0].id}),/刷新/);
+    await control('editRule',{...rules[0],revision,keyword:'edited'});
+    assert.equal((await control('rules')).rules[0].keyword,'edited');
+    await assert.rejects(control('sharing'),/未开放/);
+    await assert.rejects(control('desktopPair'),/未开放/);
+    await desktopHost.update(complete.id,[south,north],[south]);
+    await waitFor(()=>desktop.list()[0]?.automation===false,'automation revoke');
+    await assert.rejects(desktop.automation(complete.id,{action:'rules'}),/授权/);
+    await assert.rejects(desktop.call(b.device_id,'automation',{action:'rules'}),/未获/);
+    assert.deepEqual(await desktop.goal(b.device_id,'demo','two'),['south','demo','two']);
+    await assert.rejects(desktop.goal(a.device_id,'demo','one'),/仅可浏览/);
+    await desktopHost.update(complete.id,[],[],true);
+    await waitFor(()=>desktop.list()[0].agents?.length===0,'standalone automation grant');
+    assert.equal((await desktop.devices()).devices.length,0);
+    await control('removeRule',{revision:(await control('rules')).revision,id:rules[0].id});
+    assert.deepEqual((await control('rules')).rules,[]);
+    assert.equal((await control('schedules')).total,0);
+    board.db.close();
+    console.log('PASS: independent remote Codex targets, directory routing, reordered grants and automation revocation.');
     await host.revoke(complete.id);
     await waitFor(()=>!!desktop.list()[0]?.error,'full revoke');
     await desktop.remove(complete.id);

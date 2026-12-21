@@ -6,7 +6,7 @@ import type { CodexClient } from '@agento/core/codex';
 import { desktopAction, desktopCapabilities } from './desktop-actions';
 import { agentProfile, forwardingPeer } from '@agento/core/agent-profiles';
 import type { NativeRequest } from '@agento/core/session-native';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import {
@@ -17,7 +17,7 @@ import {
   type SendOptions,
   type CreateOptions,
 } from '@agento/core/agent';
-import type { AgentHub, HubSession, ProviderID, HubAdapter } from '@agento/core/hub';
+import { providers, type AgentHub, type HubSession, type ProviderID, type HubAdapter } from '@agento/core/hub';
 import type { Frame, Session, KimiClient } from '@agento/core/kimi';
 import { projectFolders, projectPath } from '@agento/core/project-folders';
 import {
@@ -52,21 +52,24 @@ type Watch = {
   frame: (f: Frame) => void;
   status: (s: string) => void;
 };
-type Target = { provider: LocalAgentID; online: boolean; write?: boolean; primary?: boolean };
+type Target = { provider: ProviderID; targetId?: string; name?:string; online: boolean; write?: boolean; primary?: boolean };
 // One transport per computer. Single-agent pairs keep their existing hub IDs.
 const remoteKey = (pair: string, agent: Target, multi: boolean) =>
-  (agent.primary ?? !multi) ? pair : pair + ':' + agent.provider;
+  agent.targetId ? pair + ':' + agent.targetId : (agent.primary ?? !multi) ? pair : pair + ':' + agent.provider;
 function primary(scope: DesktopGrant) {
   const ids = grantedDevices(scope);
   return scope.primaryId !== undefined ? scope.primaryId : ids.length === 1 ? ids[0] : null;
 }
 const isLocal = (value: string): value is LocalAgentID => localAgentIDs.includes(value as LocalAgentID);
+const allowed = (provider:string) => provider !== 'relay' && providers.some(d=>d.id===provider);
+const targetId = (id:string) => createHash('sha256').update(id).digest('hex');
 // Old grants can mix retired providers and active ones. Keep the original
 // primary identity and index only the supported subset for dispatch.
 function activeDevices(scope: DesktopGrant) {
-  return grantedDevices(scope).filter(id => isLocal(JSON.parse(id)[0]));
+  return grantedDevices(scope).filter(id => allowed(JSON.parse(id)[0]));
 }
 type Link = {
+  automation?:boolean;
   pair: MobileCredentials;
   transport: RelayTransport;
   online: boolean;
@@ -82,6 +85,7 @@ type Link = {
 // through a client-supplied device, hub key, arbitrary method or MCP config.
 export class DesktopHost {
   private readers = new Map<string, Map<string, Reader>>();
+  automation?: (p:any)=>Promise<unknown>;
   sharing?: Call;
   activity?: (request: object) => Promise<unknown>;
   constructor(
@@ -91,22 +95,30 @@ export class DesktopHost {
     private command: Call,
     private prepare?: (key: string) => void,
   ) {}
-  local(deviceId: string) {
+  shareable() {
+    return this.hub.snapshot().devices.flatMap(d => {
+      try { this.target(d.id); } catch { return []; }
+      return [{id:d.id, provider:d.provider, name:d.name, remote:!isLocal(d.provider)}];
+    });
+  }
+  target(deviceId: string) {
     const d = this.hub.device(deviceId);
-    if (d.remoteId !== 'localhost' || !isLocal(d.provider) || d.access !== 'ready' || d.status !== 'online')
-      throw Error('请选择在线的本机 Agent');
+    if (d.id !== deviceId || !allowed(d.provider) || d.browseOnly || d.reconnecting || d.offlineCache ||
+      isLocal(d.provider) !== (d.remoteId === 'localhost') || d.access !== 'ready' || d.status !== 'online')
+      throw Error('请选择在线且直接接入的 Agent');
     return d;
   }
-  pair(ids: unknown, write: boolean, writers?: unknown) {
-    if (!Array.isArray(ids) || !ids.length) throw Error('请选择要共享的本机 Agent');
-    this.relay.pair(desktopGrant(ids.map((id) => this.local(id).id), write, writers));
+  pair(ids: unknown, write: boolean, writers?: unknown, automation=false) {
+    if (!Array.isArray(ids)) throw Error('请选择要共享的 Agent');
+    const grant = desktopGrant(ids.map((id) => this.target(id).id), write, writers, automation===true);
+    this.relay.pair(grant);
   }
-  async update(device: string, ids: unknown, writers: unknown) {
+  async update(device: string, ids: unknown, writers: unknown, automation=false) {
     const scope = this.relay.desktopGrant(device);
     if (!scope || !Array.isArray(ids) || !Array.isArray(writers)) throw Error('请重新选择共享的 Agent');
-    // Keep existing offline selections. Only a known local adapter may be added.
+    // Keep existing offline selections. Only a directly connected adapter may be added.
     const prior = new Set(activeDevices(scope));
-    const next = desktopGrant(ids.map(id => prior.has(id) ? id : this.local(id).id), false, writers);
+    const next = desktopGrant(ids.map(id => prior.has(id) ? id : this.target(id).id), false, writers, automation===true);
     next.primaryId = primary(scope);
     this.targets(next);
     await this.relay.changeDesktopGrant(device, next, peer => {
@@ -124,9 +136,11 @@ export class DesktopHost {
     // Keep the original grant and the remote identity stable while it is offline.
     return activeDevices(scope).map((id) => {
       const [provider, device] = JSON.parse(id);
-      if (!isLocal(provider) || device !== 'localhost') throw Error('配对信息无效');
+      if (isLocal(provider) !== (device === 'localhost')) throw Error('配对信息无效');
       const d = this.hub.findDevice(id);
-      return { provider, primary: primary(scope) === id, write: canExecute(scope, id), online: d?.access === 'ready' && d.status === 'online' };
+      return { provider, ...(isLocal(provider) ? {} : {targetId:targetId(id),name:d?.name}),
+        primary: isLocal(provider) && primary(scope) === id, write: canExecute(scope, id),
+        online: d?.access === 'ready' && d.status === 'online' && !d.browseOnly && !d.reconnecting && !d.offlineCache };
     });
   }
   grants(device: string) {
@@ -162,14 +176,19 @@ export class DesktopHost {
     if (op === 'info')
       return {
         name: hostname(),
+        ...(scope.automation && {automation:true}),
         agents,
         write: scope.write,
         ...(agents.length === 1 && { provider: agents[0].provider }),
       };
+    if (op==='automation') {
+      if (scope.automation!==true || !this.automation) throw Error('此电脑未获自动化管理权限');
+      return this.automation(p);
+    }
     const target = p.provider ?? (agents.length === 1 ? agents[0].provider : undefined);
-    const index = agents.findIndex((a) => a.provider === target);
+    const index = agents.findIndex((a) => a.provider === target && a.targetId === p.targetId);
     if (index < 0) throw Error('此配对未共享所选 Agent');
-    const d = this.local(ids[index]);
+    const d = this.target(ids[index]);
     const write = agents[index].write === true;
     const api = this.clients[d.provider];
     if (op === 'archives') {
@@ -190,7 +209,7 @@ export class DesktopHost {
       if (p.cursor === 'more') await this.hub.loadMore([d.id]);
       const more = this.hub.listingIncomplete(d.id);
       return {
-        items: this.hub.snapshot().sessions.filter((row) => row.deviceId === d.id).map(session),
+        items: this.hub.snapshot({includeMirrors:true}).sessions.filter((row) => row.deviceId === d.id).map(session),
         has_more: more,
         ...(more && { next_page_token: 'more' }),
       };
@@ -205,8 +224,12 @@ export class DesktopHost {
       };
     }
     if (write) {
-      if (op === 'workspaces' && api.namedWorkspaces) return api.namedWorkspaces('localhost');
+      if (op === 'workspaces' && api.namedWorkspaces) return api.namedWorkspaces(d.remoteId);
       if (op === 'folders') {
+        if (!isLocal(d.provider)) {
+          if(!api.projectFolders) throw Error('远程设备未提供项目目录');
+          return api.projectFolders(d.remoteId,p.path);
+        }
         const path = projectPath(p.path ?? homedir());
         return projectFolders(
           path,
@@ -215,7 +238,7 @@ export class DesktopHost {
       }
       if (op === 'permissions')
         return (
-          api.workspacePermissions?.('localhost', projectPath(p.cwd)) ??
+          api.workspacePermissions?.(d.remoteId, projectPath(p.cwd)) ??
           (await this.command('deviceOptions', { id: d.id })).permissions ??
           []
         );
@@ -224,7 +247,7 @@ export class DesktopHost {
           await this.command('create', {
             forwarded:true,
             deviceId: d.id,
-            cwd: projectPath(p.cwd),
+            cwd: !p.cwd && agentProfile(d).projectOptional ? '' : projectPath(p.cwd),
             permission: p.permission,
             workspaceName: p.workspaceName,
             workspaceId: p.workspaceId,
@@ -254,7 +277,7 @@ export class DesktopHost {
     const row = this.hub.session(JSON.stringify([d.provider, d.remoteId, p.id]));
     if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
-    if (op === 'terminals' && d.provider === 'codex-local') {
+    if (op === 'terminals' && agentProfile(d).protocol === 'codex') {
       if (p.cursor != null && (typeof p.cursor !== 'string' || p.cursor.length > 4096)) throw Error('终端分页无效');
       return (api as CodexClient).terminals(d.remoteId,id,p.cursor);
     }
@@ -271,7 +294,7 @@ export class DesktopHost {
       this.prepare?.(row.id);
       const reader = p.reader;
       const readers = this.readers.get(peer) ?? new Map<string, Reader>();
-      const media = new DesktopMedia(id);
+      const media = new DesktopMedia(id,d.provider==='deepseek');
       if (typeof reader !== 'string' || reader.length > 64 || readers.size >= 64 || readers.has(reader))
         throw Error('会话订阅无效');
       this.readers.set(peer, readers);
@@ -279,11 +302,11 @@ export class DesktopHost {
       const suggestions =
         write && (api.setSuggestions || api.predictPrompt)
           ? new DesktopSuggestions(api, id, agentProfile(d).settleMs ?? 0, (frame) =>
-              push({ frame }),
+              push({ frame }), d.remoteId,
             )
           : undefined;
       const unsubscribe = api.watch(
-        'localhost',
+        d.remoteId,
         id,
         (f) => {
           if (f.session_id !== id) return;
@@ -294,7 +317,7 @@ export class DesktopHost {
             return push({ frame: { type: 'capabilities', session_id: id, capabilities } });
           }
           if (!write && f.type === 'read_only') return;
-          if (write && agentProfile(d).protocol === 'kimi') media.frame(f);
+          if (write && ['kimi','dsh'].includes(agentProfile(d).protocol)) media.frame(f);
           suggestions?.frame(f);
           if (f.type !== 'prompt_suggestion') push({ frame: f });
         },
@@ -313,8 +336,8 @@ export class DesktopHost {
       return;
     }
     if (op === 'older') {
-      const page = await api.older('localhost', id, p.agent, p.ordinal);
-      if (write && agentProfile(d).protocol === 'kimi')
+      const page = await api.older(d.remoteId, id, p.agent, p.ordinal);
+      if (write && ['kimi','dsh'].includes(agentProfile(d).protocol))
         for (const { media, device } of this.readers.get(peer)?.values() || [])
           if (device === d.id && media.session === id) media.page(page.turns);
       return page;
@@ -323,7 +346,7 @@ export class DesktopHost {
       if (!write) return { ...noCapabilities(), readOnly: '此配对仅可浏览会话' };
       const caps = await ((op === 'controls' && api.controls) || api.capabilities)?.call(
         api,
-        'localhost',
+        d.remoteId,
         id,
         row.cwd,
       );
@@ -331,19 +354,21 @@ export class DesktopHost {
     }
     if (!write) throw Error('此配对仅可浏览会话');
     if (op === 'sessionImage' && agentProfile(d).protocol === 'codex')
-      return (api as CodexClient).readSessionImage('localhost', id, p.path);
-    if (op === 'attachment' && agentProfile(d).protocol === 'kimi') {
+      return (api as CodexClient).readSessionImage(d.remoteId, id, p.path);
+    if (op === 'attachment' && ['kimi','dsh'].includes(agentProfile(d).protocol)) {
       for (const { media, device } of this.readers.get(peer)?.values() || []) {
         if (device !== d.id || media.session !== id) continue;
         const image = media.image(p.turn, p.item, p.fileId);
+        if(image!==undefined && d.provider==='deepseek')
+          return (api as import('@agento/core/dsh-remote').DSHRemoteClient).readAttachment(id,p.fileId);
         if (image !== undefined)
-          return (api as KimiClient).readAttachment('localhost', p.fileId, image ? id : undefined);
+          return (api as KimiClient).readAttachment(d.remoteId, p.fileId, image ? id : undefined);
       }
       throw Error('当前对话没有此附件');
     }
     const action = desktopAction(op);
     if (action) return action({ api, row, command: this.command }, p);
-    if (op === 'git' && api.workspaceDiff) return api.workspaceDiff('localhost', row.cwd, id, !!p.forge);
+    if (op === 'git' && api.workspaceDiff) return api.workspaceDiff(d.remoteId, row.cwd, id, !!p.forge);
     if (op === 'read') return this.command('artifact', { key: row.id, path: p.path });
     if (op === 'send') {
       const { model, effort, permission, attachments, skill, plan, mode, goal, swarm, tower, mediaId } =
@@ -363,7 +388,7 @@ export class DesktopHost {
       return;
     }
     if (op === 'answer') return this.command('answer', { key:row.id, interaction:p.interaction, body:p.body, expected:p.expected, delegated:true });
-    if (op === 'abort') return api.abort('localhost', id);
+    if (op === 'abort') return api.abort(d.remoteId, id);
     if (op === 'action' && ['fork', 'rename', 'archive', 'delete'].includes(p.action)) {
       const result = await this.command('sessionAction', { key: row.id, action: p.action, value: p.value });
       return result ? session(result) : undefined;
@@ -395,7 +420,8 @@ export class DesktopAgent implements ChatAgent {
     return this.links.size > 0;
   }
   list() {
-    return [...this.links].map(([id, { label, online, error, agents, write }]) => ({
+    return [...this.links].map(([id, { label, online, error, agents, write, automation }]) => ({
+      automation,
       id,
       label,
       online,
@@ -482,16 +508,18 @@ export class DesktopAgent implements ChatAgent {
               .then((data) => {
                 if (!valid()) return;
                 const advertised = data?.agents ?? [{ provider: data?.provider, online: true }];
-                const agents: Target[] = Array.isArray(advertised) ? advertised.filter(a => isLocal(a?.provider))
+                const agents: Target[] = Array.isArray(advertised) ? advertised.filter(a => allowed(a?.provider))
                   .map(a => ({ ...a, primary: a.primary ?? advertised.length === 1 })) : [];
                 if (
                   !Array.isArray(agents) ||
-                  !agents.length ||
-                  agents.some((a) => !isLocal(a?.provider) || typeof a.online !== 'boolean' ||
+                  (!agents.length && data.automation!==true) ||
+                  agents.some((a) => !allowed(a?.provider) ||
+                    (isLocal(a.provider) ? a.targetId !== undefined : typeof a.targetId !== 'string' || !/^[a-f0-9]{64}$/.test(a.targetId)) ||
+                    (a.name!==undefined && typeof a.name!=='string') || typeof a.online !== 'boolean' ||
                     (a.write !== undefined && typeof a.write !== 'boolean') ||
                     (a.primary !== undefined && typeof a.primary !== 'boolean')) ||
                   agents.filter(a => a.primary).length > 1 ||
-                  new Set(agents.map((a) => a.provider)).size !== agents.length
+                  new Set(agents.map((a) => a.targetId || a.provider)).size !== agents.length
                 )
                   throw Error('请使用电脑专用配对码');
                 link.refreshedAt = Date.now();
@@ -502,11 +530,12 @@ export class DesktopAgent implements ChatAgent {
                   !previous ||
                   link.error ||
                   link.label !== data.name ||
-                  link.write !== (data.write === true) ||
+                  link.write !== (data.write === true) || link.automation !== (data.automation===true) ||
                   JSON.stringify(agents) !== JSON.stringify(previous);
                 link.agents = agents;
                 link.label = data.name;
                 link.write = data.write === true;
+                link.automation = data.automation===true;
                 link.online = true;
                 link.error = undefined;
                 if (!changed) return;
@@ -523,7 +552,7 @@ export class DesktopAgent implements ChatAgent {
                     (a) => remoteKey(deviceId, a, agents.length > 1) === w.device,
                   );
                   if (!agent) continue;
-                  const old = previous?.find(a=>a.provider===agent.provider);
+                  const old = previous?.find(a=>a.provider===agent.provider && a.targetId===agent.targetId);
                   const wasOnline = old?.online;
                   const changedAccess = (old?.write ?? previousWrite) !== (agent.write ?? link.write);
                   if (agent.online && (!wasOnline || changedAccess)) this.subscribe(reader, w);
@@ -569,12 +598,17 @@ export class DesktopAgent implements ChatAgent {
         devices.push({
           device_id: remoteKey(id, a, targets.length > 1),
           browseOnly: !(a.write ?? link.write),
-          alias: link.label,
+          alias: a.name ? link.label+' · '+a.name : link.label,
           host_name: a.provider,
           status: link.online && a.online ? 'online' : 'offline',
         });
     }
     return { devices };
+  }
+  async automation(peer:string,input:object) {
+    const link=this.links.get(peer);
+    if(!link?.online || !link.automation)throw Error('电脑离线或未授权管理自动化');
+    return link.transport.request('automation',input);
   }
   async call(device: string, method: string, params: object = {}) {
     const id = forwardingPeer(device);
@@ -583,7 +617,7 @@ export class DesktopAgent implements ChatAgent {
     const agents = link.agents || [];
     const agent = agents.find((a) => remoteKey(id, a, agents.length > 1) === device);
     if (!agent?.online && method !== 'unwatch') throw Error('该电脑上的 Agent 未连接');
-    return link.transport.request(method, { ...params, provider: agent?.provider });
+    return link.transport.request(method, { ...params, provider: agent?.provider, targetId:agent?.targetId });
   }
   terminals(device: string, id: string, cursor?: string) {
     return this.call(device, 'terminals', { id, cursor });

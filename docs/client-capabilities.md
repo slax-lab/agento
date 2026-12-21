@@ -1,4 +1,4 @@
-# Agento 0.4.113 · Client capabilities / 客户端功能对照
+# Agento 0.4.114 · Client capabilities / 客户端功能对照
 
 Generated from the registered adapters with `npm run --silent capabilities`. These are implemented paths. A connected host can restrict them. A dash means no dedicated path in this column.
 
@@ -18,8 +18,8 @@ Generated from the registered adapters with `npm run --silent capabilities`. The
 | Hermes · Web | hermes | WebApp directory / WebApp 单目录 | — | — | — | Remote / 远端 |
 | DSH · remote | dsh | Single / 单目录 | — | — | — | Remote / 远端 |
 
-- A paired PC inherits its selected agents. Files stay on the source PC. A read-only grant blocks dispatch. Native local DSH sessions stay in DSH.
-- 配对电脑按共享的 Agent 显示能力，文件由来源电脑读取。只读授权不能派单。本机 DSH 会话由 DSH 管理。
+- A paired computer can use selected local and directly connected remote agents. Files are read from their original host. Automation management requires a separate grant. A read-only grant blocks dispatch. Native local DSH sessions stay in DSH.
+- 配对电脑可使用选中的本机及直连远程 Agent，文件由原设备读取。管理自动化需单独授权。只读授权不能派单。本机 DSH 会话由 DSH 管理。
 - A shared bot also needs a matching workspace, permissions and a supported isolation method. Tab suggestions are desktop options, independent of title updates.
 - 共享机器人还需工作区、权限和隔离方式满足要求。Tab 建议是桌面端选项，与标题更新相互独立。
 

@@ -215,7 +215,7 @@ export class RelayHost {
   pair(grant?:Grant) {
     if (!this.state.connected) throw new Error('请先连接中转服务器');
     if (this.pairing) throw Error('正在生成配对码');
-    if (grant && !grantedDevices(grant).length) throw Error('请选择要共享的 Agent');
+    if (grant && (!grantedDevices(grant).length && grant.automation!==true)) throw Error('请选择要共享的 Agent');
     this.pairing = {grant};
     this.publish({ qr:'',expiresAt:0 });
     this.transport!.send({type:'pair'});
@@ -223,7 +223,7 @@ export class RelayHost {
   private readonly grantUpdates = new Set<string>();
   async changeDesktopGrant(deviceId: string, grant: Grant, reset: (peer: string) => void) {
     const old = this.desktopGrant(deviceId);
-    if (!old || !this.credentials?.deviceKeys?.[deviceId] || !grantedDevices(grant).length)
+    if (!old || !this.credentials?.deviceKeys?.[deviceId] || (!grantedDevices(grant).length && grant.automation!==true))
       throw Error('此电脑配对已失效');
     if (this.grantUpdates.has(deviceId)) throw Error('正在保存这台电脑的共享设置');
     this.grantUpdates.add(deviceId);

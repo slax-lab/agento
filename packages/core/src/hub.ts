@@ -147,7 +147,7 @@ export class AgentHub {
     persist(this.removedDevices().filter(d => d.id !== id));
     this.removed.delete(id);
   }
-  snapshot(): HubSnapshot {
+  snapshot({ includeMirrors = false } = {}): HubSnapshot {
     const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
     const visible = [...this.sessions.values()].filter(s => {
       const d = this.devices.get(s.deviceId);
@@ -157,7 +157,7 @@ export class AgentHub {
     // host, the same thread arrives from the relay and from the local app-server;
     // keep the local row while the local Codex is online.
     const local = new Set(visible.filter(s => s.provider === 'codex-local' && this.devices.get(s.deviceId)?.status === 'online').map(s => s.remoteId));
-    const sessions = visible.filter(s => s.provider !== 'codex' || !local.has(s.remoteId));
+    const sessions = includeMirrors ? visible : visible.filter(s => s.provider !== 'codex' || !local.has(s.remoteId));
     return { accounts: [...this.accounts.values()], devices, sessions: sessions.sort(byUserMessage), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
   }
   private emit() { this.changed(this.snapshot()); }

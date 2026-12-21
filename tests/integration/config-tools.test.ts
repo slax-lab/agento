@@ -51,12 +51,16 @@ test('native DSH settings use a live Agent, per-change approvals, allowlists and
   const args = { key: 'icons', value: 'false' };
   await assert.rejects(tools.agento_config.execute(args, exec), /未获授权/);
   assert.deepEqual(state.features, {});
+  await assert.rejects(tools.toagent_config.execute({action:'setConcurrency',input:'{"value":4}'},exec), /未获授权/);
+  assert.equal(b.setting('automation').concurrency,undefined);
+  await assert.rejects(tools.agento_config.execute({action:'runSchedule',input:'{"id":"demo"}'},exec), /未获授权/);
+  await assert.rejects(tools.agento_config.execute({action:'__proto__'},exec), /未知配置/);
   decision = 'allowed-once';
   assert.equal(JSON.parse(await tools.agento_config.execute(args, exec)).icons.value, false);
   await assert.rejects(tools.toagent_config.execute({ key: 'concurrency', value: '7' }, exec));
   await tools.toagent_config.execute({ key: 'concurrency', value: '3' }, exec);
   assert.equal(b.setting('automation').concurrency, 3);
-  assert.equal(approvals, 3);
+  assert.equal(approvals, 5);
   agent.session.header.origin = 'subagent';
   await assert.rejects(tools.agento_config.execute(args, exec));
 });

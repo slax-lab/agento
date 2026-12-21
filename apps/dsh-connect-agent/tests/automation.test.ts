@@ -280,3 +280,23 @@ test('blocked jobs yield to runnable jobs and dependency cycles are rejected',as
   await tick();
   assert.ok(b.card(child.id).run.live);
 });
+
+test('editing preserves task priority and pause state, invalidates pending work and rejects stale forms', t => {
+  const { b, setup } = fixture(t);
+  setup({ action:'addRule', kind:'local', keyword:'bug' });
+  setup({ action:'addRule', kind:'local', keyword:'other' });
+  const first = b.setting('automation').rules[0];
+  const c = b.add('bug');
+  assert.equal(b.card(c.id).automation.ruleId, first.id);
+  const edit = {...first, action:'editRule', revision:b.revision, keyword:'changed'};
+  setup(edit);
+  assert.equal(b.card(c.id).automation, undefined);
+  assert.throws(() => setup(edit), /刷新/);
+  setup({action:'toggleRule',id:first.id,enabled:false});
+  setup({...edit,revision:b.revision,keyword:'again'});
+  const result = b.setting('automation').rules;
+  assert.equal(result[0].id, first.id);
+  assert.equal(result[0].enabled,false);
+  assert.equal(result[0].keyword,'again');
+  assert.equal(result[1].keyword,'other');
+});

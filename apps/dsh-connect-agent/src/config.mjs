@@ -1,5 +1,5 @@
 import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
-import { limit } from './automation.mjs';
+import { limit, rules } from './automation.mjs';
 import { monitoring, botReplies } from './permissions.mjs';
 
 export function registerBoardConfig(ctx, b, command) {
@@ -47,10 +47,104 @@ export function registerBoardConfig(ctx, b, command) {
       },
     );
   }
-  registerConfig(
+  return registerConfig(
     ctx,
     'toagent_config',
     'Configure toagent / Kanban plugin updates button, automation concurrency and existing Feishu or GitHub sources.',
     settings,
+    boardActions(ctx, b, command),
   );
+}
+
+// This is deliberately smaller than the authenticated Kanban command handler.
+// A computer with automation rights does not get bot profiles or inbox content.
+export function boardAutomation(b, command, action, p) {
+  if (action === 'rules')
+    return {
+      revision: b.revision,
+      concurrency: limit(b),
+      github: { repos: b.setting('github').repos },
+      rules: rules(b).map(({ binding: _, ...r }) => r),
+    };
+  if (
+    !['setConcurrency', 'catalog', 'addRule', 'editRule', 'removeRule', 'toggleRule', 'moveRule'].includes(
+      action,
+    )
+  )
+    throw Error('未开放此看板操作');
+  if (action !== 'catalog' && p.revision !== b.revision) throw Error('看板已变化，请刷新规则后重试');
+  return command({ ...p, action });
+}
+
+function boardActions(ctx, b, command) {
+  const actions = {
+    help: { help: '操作说明' },
+    hosts: {
+      help: '列出已配对电脑',
+      run: () => ctx.get('agentConnect')?.manageAutomation?.({ action: 'hosts' }) ?? [],
+    },
+    shares: {
+      help: '查看本机已配置的共享 Agent',
+      run: () =>
+        b
+          .shares()
+          .filter((x) => x.config.account)
+          .map(({ id, bot, config }) => {
+            const { account, binding, instance, ...fields } = config;
+            return { ...fields, shareId: id, ...botReplies(bot, true) };
+          }),
+    },
+    botProfiles: { help: '列出已登录的飞书应用', run: () => command({ action: 'botProfiles' }) },
+    sharedDevices: {
+      help: '查看共享机器人可用设备与工作区',
+      run: () => command({ action: 'sharedDevices' }),
+    },
+    sharedOptions: {
+      help: '查看设备模型和技能 deviceId,cwd',
+      run: (p) => command({ ...p, action: 'sharedOptions' }),
+    },
+    sharing: {
+      help: '配置共享机器人 shareId (新建填 new),revision,enabled,name,profile,deviceId,cwd,additionalDirs,model,skill,path,prompt,defaults (chat/create/assign/execute/check),members [{id,allow}],sessionOnly,semantic,groupMentions,stream,reaction,feedback,replyDone。提交完整配置',
+      write: true,
+      run: (p) => {
+        if (typeof p.enabled !== 'boolean' || typeof p.shareId !== 'string')
+          throw Error('请选择机器人及启用状态');
+        return command({ ...p, action: 'sharing' });
+      },
+    },
+    removeShare: {
+      help: '移除共享机器人 shareId,revision',
+      write: true,
+      run: ({ shareId, revision }) => command({ action: 'removeShare', shareId, revision }),
+    },
+  };
+  for (const [action, help] of Object.entries({
+    rules: '读取规则和 revision',
+    catalog: '查看 DSH 工作区与模型',
+    targets: '列出 Agent 和项目',
+    options: '读取设备模型 deviceId',
+    projectFolders: '列出设备目录 deviceId,path',
+    setConcurrency: '设置并发数 value (1-6)',
+    addRule:
+      '新建规则 kind (local/task/dm/group/mention/issue/pr),scope (非本地必须),keyword,workspaceId 或 deviceId+cwd,model,supplement,reply,worktree',
+    editRule: '替换规则 id 和完整规则字段',
+    toggleRule: '开关规则 id,enabled',
+    removeRule: '删除规则 id',
+    moveRule: '调整顺序 id,direction (1 或 -1)',
+  })) {
+    const write = !['rules', 'catalog', 'targets', 'options', 'projectFolders'].includes(action);
+    actions[action] = {
+      help: help + (write ? '，需 revision' : '') + '。可传 peer 指定电脑，默认本机',
+      write,
+      run: (p) => {
+        if (p.peer !== undefined || ['targets', 'options', 'projectFolders'].includes(action)) {
+          const api = ctx.get('agentConnect');
+          if (!api?.manageAutomation) throw Error('请更新 Agento');
+          return api.manageAutomation({ ...p, action });
+        }
+        return boardAutomation(b, command, action, p);
+      },
+    };
+  }
+  return actions;
 }

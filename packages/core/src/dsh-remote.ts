@@ -153,6 +153,11 @@ export class DSHRemoteClient implements ChatAgent {
   private async remote(endpoint: string, args: object = {}) {
     return (await this.connect()).rpc('call', { endpoint, args }, 35000);
   }
+  async schedule(device:string, method:string, request:object){
+    if(!this.config || device!==this.deviceID)throw Error('DSH 连接已变化');
+    if(!['list','create','edit','run'].includes(method))throw Error('未知定时操作');
+    return this.remote('schedule/'+method,{request});
+  }
   private async models() {
     const current = await this.remote('models/catalog').catch(() => null);
     const catalog = Array.isArray(current?.groups) ? current : await this.call('modelCatalog');

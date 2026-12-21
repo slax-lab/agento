@@ -1,4 +1,5 @@
-import { registerBoardConfig } from './config.mjs';
+import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
+import { boardAutomation, registerBoardConfig } from './config.mjs';
 import {phoneBoard} from './phone.mjs';
 import { configure, previewRules } from './automation.mjs';
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
@@ -63,9 +64,23 @@ export function apply(ctx) {
     gh.stop();
     b.db.close();
   });
-  registerBoardConfig(ctx, b, v => command(v, life.signal));
+  const config=registerBoardConfig(ctx,b,v=>command(v,life.signal));
+  ctx.inject(['agentConnect'],scope=>{
+    if(scope.agentConnect.registerBoardManager)scope.effect(()=>scope.agentConnect.registerBoardManager({
+      config, automation:(action,p)=>boardAutomation(b,v=>command(v,life.signal),action,p),
+    }));
+  });
   async function command(v, signal) {
     switch (v.action) {
+      case 'manageAutomation': {
+        if(!v.peer && v.operation!=='hosts')return scheduleCommand(ctx,v.operation,v.input||{});
+        const api=ctx.get('agentConnect');
+        if(!api?.manageAutomation){
+          if(v.operation==='hosts')return [];
+          throw Error('请安装或更新 Agento 以管理其他电脑');
+        }
+        return api.manageAutomation({...v.input,peer:v.peer,action:v.operation});
+      }
       case 'batchUpdate':
         if (v.enabled !== undefined) {
           if (typeof v.enabled !== 'boolean') throw Error('无效的显示设置');
@@ -119,6 +134,7 @@ export function apply(ctx) {
         return previewRules(b,b.card(v.id,v.rev));
       case 'moveRule':
       case 'setConcurrency':
+      case 'editRule':
       case 'addRule':
       case 'toggleRule':
       case 'removeRule':

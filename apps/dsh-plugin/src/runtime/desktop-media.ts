@@ -4,7 +4,7 @@ import type { Frame, Turn } from '@agento/core/kimi';
 // live subscription, including the pages the peer explicitly loaded.
 export class DesktopMedia {
   private files = new Map<string, boolean>();
-  constructor(readonly session: string) {}
+  constructor(readonly session: string,private dsh=false) {}
   frame(f: Frame) {
     if (f.session_id !== this.session) return;
     if (f.type === 'turns') this.page(f.turns);
@@ -17,7 +17,7 @@ export class DesktopMedia {
   private record(turn: string, item: Turn['items'][number]) {
     if (item?.type !== 'user_message' || !Array.isArray(item.attachments)) return;
     for (const a of item.attachments.slice(0, 8)) {
-      if (!/^f_[a-zA-Z0-9_-]{1,128}$/.test(a?.file_id)) continue;
+      if (typeof a?.file_id!=='string'||!(this.dsh?/^[a-zA-Z0-9_.:-]{1,256}$/:/^f_[a-zA-Z0-9_-]{1,128}$/).test(a.file_id)) continue;
       this.files.set(JSON.stringify([turn, item.item_id, a.file_id]), a.kind === 'image');
     }
   }

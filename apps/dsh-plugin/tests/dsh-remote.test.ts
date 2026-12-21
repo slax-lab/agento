@@ -228,3 +228,15 @@ test('DSH routes session permissions, skills, goals and reasoning to current nat
   await assert.rejects(client.readFile(d,'s','/elsewhere','/project'),/工作目录/);
   client.suspend();
 });
+
+test('schedule operations use the configured DSH host and native request envelope', async () => {
+  const f = fixture();
+  await f.client.restore();
+  const id = 'http://127.0.0.1:3333/';
+  await f.client.schedule(id, 'list', { limit: 20 });
+  assert.deepEqual(f.writes.at(-1).params, { endpoint:'schedule/list', args:{ request:{limit:20} } });
+  const before = f.writes.length;
+  await assert.rejects(f.client.schedule(id+'other', 'create', {}), /连接已变化/);
+  await assert.rejects(f.client.schedule(id, 'invalid', {}), /未知定时操作/);
+  assert.equal(f.writes.length,before);
+});

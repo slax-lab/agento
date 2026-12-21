@@ -68,3 +68,9 @@ Keep DSH running. The board starts one automatic assignment at a time using the 
 On the Plugins page, choose **批量更新**, review the version changes and confirm the selection. DSH installs compatible stable registry packages one at a time, with toagent last. Git, local archives and built-in plugins stay under individual management. Use **隐藏入口** to hide the button or **Kanban → 数据源 → 插件管理** to restore it.
 
 In a main DSH chat, ask “Use toagent_config to set Kanban concurrency to 3”. Call `toagent_config` with `{}` to list settings, or with `{"key":"concurrency","value":"3"}` to change one. You can set concurrency from 1 to 6 or toggle the update button, configured GitHub monitoring, Feishu group monitoring and the personal inbox. Changes require one-time native approval. Connect accounts and authorize scopes in Data sources first.
+
+## Automation rules
+
+Choose **Kanban → 自动处理 → 新建规则**. Choose a trigger to match incoming tasks by source and conditions, or enter a schedule and the instructions to run in DSH. Both appear in the same list. Priority and concurrency apply to task matching. Editing a match cancels queued work under its old conditions. DSH keeps its native schedule history.
+
+For another computer, enable automation management when pairing in Agento on the host, then select that computer in the rules list. Direct DSH Web connections support time triggers only. Use `{"action":"help"}` in `toagent_config` to manage rules and previously authorized Feishu bot profiles.
