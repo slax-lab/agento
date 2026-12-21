@@ -26,8 +26,6 @@ test('only online create targets are offered and model lists are not truncated',
   const d: HubDevice = { id: 'id', provider: 'codex', name: 'Mac', status: 'online', access: 'ready', remoteId: 'host', loading: false };
   assert.ok(canCreate(d));
   assert.ok(!canCreate({ ...d, reconnecting: true }));
-  assert.ok(!canCreate({ ...d, provider: 'cursor' }));
-  assert.ok(canCreate({ ...d, provider: 'cursor' },true));
   assert.equal(agentName('opencode-web'), 'OpenCode');
   assert.equal(agentName('hermes-local'), 'Hermes');
   assert.ok(projectOptional('hermes-web') && projectOptional('openclaw') && !projectOptional('kimi'));

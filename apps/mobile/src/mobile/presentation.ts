@@ -19,8 +19,8 @@ export function previewImageType(path: string, mime = '') {
   return suffix ? 'image/' + (suffix === 'jpg' ? 'jpeg' : suffix) : '';
 }
 
-export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek', 'opencode', 'hermes', 'openclaw', 'qwen', 'cursor'].find(name => value.includes(name)) || id; }
-export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', hermes: 'Hermes', openclaw: 'OpenClaw', qwen: 'Qwen Code', cursor: 'Cursor' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
+export function agentBrand(id = '') { const value = id.toLowerCase(); return ['codex', 'kimi', 'claude', 'deepseek', 'opencode', 'hermes', 'openclaw'].find(name => value.includes(name)) || id; }
+export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', hermes: 'Hermes', openclaw: 'OpenClaw' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
 export type ForwardingPeer = {
   id: string;
   label: string;

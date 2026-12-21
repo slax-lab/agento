@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
-const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local']);
+const localProviders = new Set(['claude', 'codex-local', 'kimi-local', 'opencode', 'hermes-local']);
 const owns = (v) => typeof v === 'string' && v.startsWith('agent-connect-');
 const maximum = 2 * 1024 * 1024;
 
@@ -182,7 +182,7 @@ export function workspaceCall(source, original, method, id, ...args) {
       ),
     );
   }
-  if (!['codex', 'kimi','relay','opencode-web','hermes-web'].includes(row.provider)) throw Error('此设备未提供项目文件访问');
+  if (!['codex', 'kimi','relay','opencode-web','hermes-web','deepseek'].includes(row.provider)) throw Error('此设备未提供项目文件访问');
   if (method === 'changes') return changes(source,row,path,signal);
   if (method === 'search') return search(source, id, row, root, args[0], signal);
   if (method === 'list') return directory(source, id, row, root, path, signal);

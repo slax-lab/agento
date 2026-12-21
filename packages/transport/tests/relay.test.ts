@@ -6,7 +6,7 @@ import { RelayWorkspace, shareConversations } from '../src/workspace';
 import { parsePairingLink, pairingLink, relayServer, RelayTransport, type RelaySocket } from '../src/protocol';
 import type { Frame } from '@agento/core/kimi';
 
-function fixture(provider: 'kimi' | 'codex' | 'cursor' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5], bridge?: ConstructorParameters<typeof RelayWorkspace>[3]) {
+function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5], bridge?: ConstructorParameters<typeof RelayWorkspace>[3]) {
   let subscriptions = 0, closed = 0, pages = 0, sent = 0;
   const streams = new Map<string, (frame: Frame) => void>();
   const agent: ChatAgent & HubAdapter = {
@@ -399,28 +399,6 @@ test('a phone-created chat requests its native title once, only after an accepte
  assert.equal(hub.session(key).title,'来自主机的新标题');
  streams.get('created')!({type:'session.title',session_id:'created',title:'旧标题',history_replay:true});
  assert.equal(hub.session(key).title,'来自主机的新标题');
-});
-
-test('Cursor on phone requires explicit first prompt and scopes repository and artifact calls to the selected account',async()=>{
- const calls:any[]=[];
- const {workspace,hub}=fixture('cursor',undefined,async(method,params)=>{
-   calls.push({method,params});
-   if(method==='cloudProjects')return ['/o/a','/o/b'];
- });
- await hub.restore();await hub.refresh();
- workspace.join('phone');
- const deviceId=hub.snapshot().devices[0].id;
- const key=hub.snapshot().sessions[0].id;
- const create={deviceId,cwd:'/o/a',additionalDirs:['/o/b']};
- await assert.rejects(workspace.command('phone','create',create));
- assert.equal(calls.length,0);
- assert.deepEqual(await workspace.command('phone','cloudProjects',{deviceId}),['/o/a','/o/b']);
- await workspace.command('phone','create',{...create,prompt:'check both'});
- assert.equal(calls[1].params.prompt,'check both');
- assert.deepEqual(calls[1].params.additionalDirs,['/o/b']);
- await workspace.command('phone','sessionOutput',{key,id:'file',url:'https://untrusted.invalid'});
- assert.deepEqual(calls[2],{method:'sessionOutput',params:{key,id:'file'}});
- workspace.leave('phone');
 });
 
 test('second reader restores all plans, file changes, model and active write lock; desktop owns mobile sends', async () => {

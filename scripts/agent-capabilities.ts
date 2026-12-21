@@ -12,12 +12,10 @@ const connection = {
   'codex-local': 'Codex · local',
   'kimi-local': 'Kimi Code · local',
   opencode: 'OpenCode · local',
-  'qwen-local': 'Qwen Code · local',
   'hermes-local': 'Hermes · local TUI',
   claude: 'Claude Code · local',
   'opencode-web': 'OpenCode · Web',
   openclaw: 'OpenClaw · Gateway',
-  cursor: 'Cursor · Cloud',
   'hermes-web': 'Hermes · Web',
   deepseek: 'DSH · remote',
   relay: 'Agento · paired PC',
@@ -34,10 +32,8 @@ function row(provider: ProviderID) {
     : start.args.includes('stream-json')
       ? start.program + ' stream-json'
       : [start.program, ...start.args.slice(0, start.program === 'hermes' ? 3 : 1)].join(' ');
-  const workspace = project.named
+  const workspace = provider === 'hermes-web' ? 'WebApp directory / WebApp 单目录' : project.named
     ? 'Named / 命名多目录'
-    : profile.repositoryPicker
-      ? 'Repos / 选仓库'
       : project.multi
         ? 'Multi / 多目录'
         : profile.projectOptional
@@ -62,7 +58,7 @@ export function capabilityMatrix() {
       webapp: true,
       claw: { supports: () => true, allows: () => true },
     });
-    return [connection[id], actions.join(', ') || '—', controls.nativeActions?.join(', ') || '—'];
+    return [connection[id], actions.join(', ') || '—', id==='hermes-web' ? 'models, skills, goals, compact, files, context, usage' : controls.nativeActions?.join(', ') || '—'];
   });
   const rows = (items: string[][]) => items.map((columns) => '| ' + columns.join(' | ') + ' |').join('\n');
   return [
@@ -88,27 +84,26 @@ export function capabilityMatrix() {
     '| Codex | thread/fork | thread/rollback | thread/goal |',
     '| Kimi Code | sessions:fork | sessions:undo | goal_objective |',
     '| Claude Code | Host fork / 本机分叉 | Requires rewind flag / 需声明撤回 | Built-in goal / 内置指令 |',
-    '| Qwen Code | Session branch / 会话分支 | — | Built-in goal / 内置指令 |',
     '| OpenCode | Session fork / 会话分叉 | Requires revert endpoint / 需提供 revert | — |',
-    '| Hermes | TUI or WebApp | TUI only / 仅 TUI | TUI only / 仅 TUI |',
+    '| Hermes | TUI or WebApp | session.mutate rewind or /undo | TUI + WebApp /goal |',
     '| OpenClaw | sessions.fork + sessions.create | sessions.rewind + admin | sessions.goal.update + chat.send |',
-    '| Cursor Cloud | — | — | — |',
-    '| DSH · remote | DSH fork | — | — |',
+    '| DSH · remote | DSH fork | Branch only / 仅分叉 | goals/* |',
     '',
     '- Forking into a different agent transfers conversation text. It does not copy the source project or tool state.',
     '- 跨 Agent 接手传递对话文本。工作区文件和正在运行的工具保留在原设备。',
-    '- Codex can request a title when a thread has no name. Kimi title generation depends on host authentication. Other adapters use titles from the host when available.',
-    '- Codex 可为未命名会话请求标题。Kimi 依赖主机登录状态。其他接入读取主机提供的标题。',
+    '- Codex and Kimi use the titles provided by the host. Agento does not run a separate generation request.',
+    '- Codex 和 Kimi 直接同步主机标题，Agento 不额外请求生成。',
     '',
     '## Cloud sessions / 云端会话',
     '',
     '| Connection / 接入 | Session actions / 会话管理 | Extra tools / 附加工具 |',
     '|---|---|---|',
     rows(cloud),
+    '| DSH · remote | rename, archive, restore, fork | models, reasoning, permissions, skills, goals, plan, compact, files, queue, approvals |',
     '',
-    'OpenClaw shows the upper bound with all gateway methods and grants. Hermes Web here means WebApp. TUI can also provide goals and rewind. The basic Hermes API has neither session management nor these extra tools.',
+    'OpenClaw shows the upper bound with all gateway methods and grants. Hermes Web here means WebApp. Both TUI and WebApp require unambiguous native commands for goals and skills. Rewind uses session.mutate on new WebApp gateways and /undo on older hosts. The basic Hermes API has neither session management nor these extra tools.',
     '',
-    'OpenClaw 一行按网关开放全部相关方法和权限列出。Hermes Web 指 WebApp。TUI 还可能提供目标和撤回。基础 API 没有表中这些会话管理和附加工具。',
+    'OpenClaw 一行按网关开放全部相关方法和权限列出。Hermes Web 指 WebApp。TUI 和 WebApp 按主机命令目录提供目标和技能，同名冲突时停用。新版 WebApp 通过 session.mutate 撤回，老版走 /undo。基础 API 没有表中这些会话管理和附加工具。',
     '',
     '[Codex](codex-capabilities.md) · [Kimi Code](kimi-capabilities.md) · [Profiles / 接入配置](../packages/core/src/agent-profiles.ts)',
     '',

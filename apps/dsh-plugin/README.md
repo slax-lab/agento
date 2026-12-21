@@ -37,7 +37,7 @@ Open Agento Connections settings. Add a remote device or enable a configured loc
 - Open a conversation to see cached history and available attachments. Offline entries can show previously cached content. A file that is missing from both the source and cache may appear as a path.
 - Right-click a conversation and choose **Move to folder** (移到文件夹) to create or select a folder. Right-click the folder to pin it independently, rename it or dissolve it. Folders stay visible across layouts. Dots to the left of the folder menu show unread completions (green), requests for your input (yellow) and unread failures (red), even when collapsed. Dissolving one returns its conversations to their original groups.
 - Use **Copy Session ID** in the sidebar or conversation header to copy the original Codex thread ID or Kimi Code session ID for a remote conversation.
-- Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers and Qwen Code support only whole-conversation forks after a task ends.
+- Fork from a completed reply to retain the history through that turn. Use the sidebar action for the whole conversation. Some Kimi servers support only whole-conversation forks after a task ends.
 - In a DSH conversation, type `@Agent` for automatic matching or name an agent such as `@Kimi Code`. Check the proposed device, project and task before approving. Agent suggestions require a lead conversation that can use the Agento MCP. Receiving tasks requires no MCP setup.
 - For Codex and compatible local clients, mention an agent in the first message to register the tool. Remote Codex needs server support for dynamic tools. Existing threads without a tool binding cannot dispatch.
 - To lead from Kimi Code Web, use **Agent connections → Permissions** to verify and enable the host-wide MCP. The Kimi host must reach this Mac’s MCP on loopback port 47823. If verification fails, use DSH as the lead. Use the same settings to remove the service.
@@ -70,6 +70,6 @@ Open **Agento Connections → Device pairing** and scan the code in the companio
 
 ## Local agents and desktop forwarding
 
-Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code and Qwen Code use streaming JSON, and Hermes uses its TUI gateway.
+Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code uses streaming JSON, and Hermes uses its TUI gateway.
 
 Update both computers. On the host, open **Device pairing → Share with another computer**. Select one or more local agents and enable execution individually as needed. Paste the single-use code on the receiving computer. Choose **Manage** next to the paired computer on the host to change agents or permissions. Removing a pairing leaves original conversations intact.

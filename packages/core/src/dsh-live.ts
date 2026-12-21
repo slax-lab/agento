@@ -50,10 +50,27 @@ function queueRows(items: any[]) {
     });
 }
 
+export function remoteGoal(v: any) {
+  if (!v?.objective) return null;
+  return { ...v, status: v.phase, turns_used: v.roundsStarted, completion_criterion: v.blockedReason?.message };
+}
+
 // Projection snapshots and incremental changes may arrive on independent
 // streams. Keep a separate watermark per key so a delayed history snapshot
 // cannot undo a newer model choice.
 const projectors = new Map<string, (v: any) => Frame | undefined>([
+  [
+    'goal',
+    (v) => ({type: 'goal', goal: v ? remoteGoal({...v.goal, roundsStarted:v.roundsStarted,createdAt:v.createdAt,updatedAt:v.updatedAt}) : null}),
+  ],
+  [
+    'plan',
+    (v) => typeof v?.active === 'boolean' ? {type:'model',plan_mode:v.active} : undefined,
+  ],
+  [
+    'permissions',
+    (v) => typeof v?.currentValue === 'string' ? {type:'model',permission:v.currentValue} : undefined,
+  ],
   [
     'modelSelection',
     (v) => {

@@ -22,13 +22,6 @@ const kimiModes = [
   { id: 'auto', name: '完全自动', detail: '自动执行操作，包括敏感操作，保留明确的拒绝规则' },
   { id: 'plan', name: '只读规划', detail: '只生成计划，不执行工具' },
 ];
-const qwenModes = [
-  { id: 'plan', name: '只读规划', detail: '只分析，不修改文件或执行命令' },
-  { id: 'default', name: '始终询问', detail: '编辑文件或执行命令前请求确认' },
-  { id: 'auto-edit', name: '自动编辑', detail: '自动批准文件编辑' },
-  { id: 'auto', name: '自动判断', detail: '由 Qwen Code 判断工具调用风险' },
-  { id: 'yolo', name: '全部允许', detail: '自动批准所有工具请求' },
-];
 const hermesModes = [
   { id: 'default', name: '编辑前询问', detail: '编辑文件前请求确认' },
   { id: 'accept_edits', name: '允许工作区编辑', detail: '允许编辑工作区和临时目录，敏感路径仍需确认' },
@@ -154,7 +147,6 @@ export class ACPClient implements ChatAgent, HubAdapter {
         // for drafts, then verify against the new session before prompting.
         this.approvalModes = this.name === 'Kimi Code' && init.agentInfo?.name === 'Kimi Code CLI'
           && /^2\.(9|[1-9]\d+)\./.test(init.agentInfo.version) ? kimiModes :
-          init.agentInfo?.name === 'qwen-code' && this.name === 'Qwen Code' && /^0\.30\./.test(init.agentInfo.version) ? qwenModes :
           init.agentInfo?.name === 'hermes-agent' && this.name === 'Hermes' && /^0\.23\./.test(init.agentInfo.version) ? hermesPolicy : undefined;
         // Only reattach open views. A list refresh never loads another conversation.
         for (const s of this.states.values()) {
@@ -263,7 +255,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
     // A session's active model and effort are not defaults for another project.
     if (models.length) this.models = models.map(({id, name, group}) => ({id, name, ...(group && {group})}));
     const modes = choices(mode);
-    const native = this.name === 'Kimi Code' ? kimiModes : this.name === 'Qwen Code' ? qwenModes :
+    const native = this.name === 'Kimi Code' ? kimiModes :
       this.name === 'Hermes' ? (mode?.id === 'edit_approval_policy' ? hermesPolicy : hermesModes) : undefined;
     const permissions = native?.filter(p => modes.some(m => m.id === p.id));
     if (permissions?.length) this.approvalModes = permissions;

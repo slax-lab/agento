@@ -121,8 +121,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
   const [picker, show] = useState(false);
   const [failure, fail] = useState('');
   const saving = useRef(false);
-  const native = device.id === 'dsh',
-    cursor = device.provider === 'cursor';
+  const native = device.id === 'dsh';
   const remoteFolders = !device.local && projectOptions(device).browse;
   const localFolders = device.local && !!workspace.listDirectory;
   const browseLocal = useCallback(
@@ -139,7 +138,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
     [workspace],
   );
   useEffect(() => {
-    if (!['cursor', 'opencode-web'].includes(device.provider)) return;
+    if (device.provider !== 'opencode-web') return;
     const controller = new AbortController();
     rpc('targets', { action: 'cloudProjects', deviceId: device.id }, controller.signal)
       .then((paths) => {
@@ -148,8 +147,8 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
       .catch(() => {}); // Recent paths and manual input are still usable.
     return () => controller.abort();
   }, [device]);
-  const path = cursor ? '/' + cwd.trim().replace(/^\//, '') : cwd;
-  const valid = cursor ? /^\/[\w-]+\/[\w.-]+$/.test(path) : path.startsWith('/') && path !== '/';
+  const path = cwd;
+  const valid = path.startsWith('/') && path !== '/';
   async function create() {
     if (saving.current || !data || !valid) return;
     saving.current = true;
@@ -201,7 +200,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
               aria-label="目标项目"
               list="ac-branch-paths"
               value={cwd}
-              placeholder={cursor ? 'owner/repo' : '项目绝对路径'}
+              placeholder={'项目绝对路径'}
               onChange={(e) => choose(e.target.value)}
             />
             <datalist id="ac-branch-paths">{options}</datalist>

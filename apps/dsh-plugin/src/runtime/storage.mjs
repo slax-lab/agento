@@ -115,7 +115,7 @@ export class Vault {
   }
   account(provider) {
     if (
-      !['kimi', 'codex', 'codex-dsh-index', 'ai-access', 'relay', 'relay-desktops', 'dsh-remote', 'openclaw-identity', 'opencode-web', 'openclaw', 'cursor', 'hermes-web'].includes(
+      !['kimi', 'codex', 'codex-dsh-index', 'ai-access', 'relay', 'relay-desktops', 'dsh-remote', 'openclaw-identity', 'opencode-web', 'openclaw', 'hermes-web', 'hermes-archives'].includes(
         provider,
       ) &&
       !/^codex-dsh-[\da-f-]{36}$/i.test(provider)

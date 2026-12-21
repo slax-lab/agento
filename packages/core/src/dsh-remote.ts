@@ -1,5 +1,6 @@
 import { projectFolders, projectPath } from './project-folders';
-import { DSHLive } from './dsh-live';
+import { artifactPath, checkedArtifact } from './artifacts';
+import { DSHLive, remoteGoal } from './dsh-live';
 import type { NativeRequest } from './session-native';
 import { noCapabilities, textAttachments, type ChatAgent, type CreateOptions, type DeviceOptions, type SendOptions, type SessionAction } from './agent';
 import type { Device, Frame, Session } from './kimi';
@@ -149,9 +150,85 @@ export class DSHRemoteClient implements ChatAgent {
     if (records.length) this.onUsage?.(records);
     return records;
   }
+  private async remote(endpoint: string, args: object = {}) {
+    return (await this.connect()).rpc('call', { endpoint, args }, 35000);
+  }
   private async models() {
-    const catalog = await this.call('modelCatalog');
-    return (catalog.groups || []).flatMap((group: any) => (group.models || []).map((m: any) => ({ id: JSON.stringify([group.id, m.id]), name: m.name || m.id })));
+    const current = await this.remote('models/catalog').catch(() => null);
+    const catalog = Array.isArray(current?.groups) ? current : await this.call('modelCatalog');
+    return (catalog.groups || []).flatMap((group: any) => (group.models || []).map((m: any) => ({
+      id: JSON.stringify([group.id, m.id]), name: m.name || m.id, group: group.name || group.id,
+      ...(catalog.default?.provider === group.id && catalog.default.model === m.id && {isDefault:true}),
+      ...(m.reasoning?.efforts?.length && {efforts:m.reasoning.efforts.map((e:any)=>e.id), defaultEffort:m.reasoning.defaultEffort}),
+    })));
+  }
+  private async commands(agentId:string) {
+    const rows = await this.remote('commands/list',{agentId});
+    const provided = (name:string,id:string) => Array.isArray(rows) &&
+      rows.filter(c=>c.name===name).length===1 && rows.find(c=>c.name===name)?.definitionId===id;
+    return {compact:provided('compact','@deepseek-ai/dsh-command-compact'),plan:provided('plan','@deepseek-ai/dsh-plan-mode')};
+  }
+  private async execute(agentId:string, line:'/compact'|'/plan'|'/plan off') {
+    const options = await this.commands(agentId);
+    if (!(line==='/compact' ? options.compact : options.plan)) throw Error('远程 DSH 未启用该命令');
+    const {result} = await this.remote('commands/execute',{agentId,line,submittedAttachments:[]});
+    if (result?.kind !== 'success') throw Error(result?.text || 'DSH 未确认命令');
+    return result;
+  }
+  compact(_device:string,session:string,instruction?:string) {
+    if (instruction?.trim()) throw Error('DSH 原生压缩不支持附加指令');
+    return this.execute(session,'/compact');
+  }
+  private async permissions() {
+    const result = await this.remote('permissionPresets/catalog');
+    const names:Record<string,string> = {'read-only':'只读','workspace-write':'工作区可写','danger-full-access':'完全访问'};
+    return (result.options || []).filter((p:any)=>p.value && p.name && p.value !== 'custom')
+      .map((p:any)=>({id:p.value, name:p.name===p.value ? names[p.value] || p.name : p.name, detail:p.description}));
+  }
+  private async setPermission(sessionId:string, preset?:string) {
+    if (!preset) return;
+    const result = await this.remote('permissionPresets/set',{request:{sessionId,preset}});
+    if (result?.currentValue !== preset) throw Error('远程 DSH 未确认所选权限，消息未发送');
+  }
+  private async skills(sessionId:string) {
+    const result = await this.remote('skills/list',{request:{sessionId}});
+    return (result.skills || []).filter((s:any)=>typeof s.name==='string' && /^[^\s/]+$/.test(s.name))
+      .map((s:any)=>({name:s.name, description:s.description || '', path:s.path}));
+  }
+  private async controlGoal(agentId:string, op:string, objective?:string) {
+    const current = await this.remote('goals/get',{agentId});
+    if (op === 'getGoal') return remoteGoal(current);
+    const text = objective?.trim();
+    if (op === 'setGoal' && (!text || text.length>12000)) throw Error('请填写有效的持续目标');
+    if (op === 'setGoal' && (!current || current.phase === 'complete')) {
+      const ack = await this.remote('goals/create',{agentId,request:{objective:text}});
+      if (!ack?.ref?.id) throw Error('DSH 未确认创建目标');
+      const created = await this.remote('goals/get',{agentId});
+      if (created?.id !== ack.ref.id || created.objective !== text) throw Error('远程目标已变化，请刷新');
+      return remoteGoal(created);
+    }
+    if (!current?.id || !Number.isInteger(current.revision)) throw Error('请先刷新远程目标');
+    const ref = {id:current.id,revision:current.revision};
+    const action = new Map([['setGoal','edit'],['pauseGoal','pause'],['resumeGoal','resume'],['completeGoal','complete'],['clearGoal','clear']]).get(op);
+    if (!action) throw Error('无效的目标操作');
+    const result = await this.remote('goals/'+action,{agentId,ref,...(action==='edit' && {request:{objective:text}})});
+    if (result?.id !== ref.id || !(result.revision > ref.revision)) throw Error('远端目标未确认变更，请刷新');
+    return action==='clear' ? null : remoteGoal(result);
+  }
+  goal(_device:string,session:string,objective?:string) {
+    return this.controlGoal(session,objective ? 'setGoal' : 'clearGoal',objective);
+  }
+  async directory(device:string,cwd:string,path:string,id?:string) {
+    if (!id || device !== this.deviceID || !cwd || cwd==='/') throw Error('请重新确认会话目录');
+    const target = path===cwd ? '.' : artifactPath(cwd,path).slice(cwd.length+1);
+    const result = await this.remote('workspaceFiles/list',{workspaceFileScopeId:id,path:target});
+    if (!Array.isArray(result?.entries)) throw Error('远端未返回目录');
+    return {entries:result.entries,truncated:!!result.truncated};
+  }
+  async readFile(device:string,id:string,path:string,cwd:string) {
+    if (!id || device !== this.deviceID) throw Error('DSH 连接已变化');
+    const target = artifactPath(cwd,path).slice(cwd.length+1);
+    return checkedArtifact(await this.remote('workspaceFiles/readBytes',{workspaceFileScopeId:id,path:target,options:{}}));
   }
   async projectFolders(device:string,path?:string){
     if(device!==this.deviceID)throw Error('DSH 连接已变化');
@@ -160,21 +237,32 @@ export class DSHRemoteClient implements ChatAgent {
     if(!Array.isArray(page?.entries)||!page.path)throw Error('DSH 未提供目录列表');
     return projectFolders(page.path,page.entries.map((e:any)=>e.name));
   }
-  async deviceOptions(): Promise<DeviceOptions> { return { actions: ['rename', 'fork', 'archive'], models: await this.models().catch(() => []), workspace: false, dispatch: false }; }
-  readonly attachmentCapabilities = {images:true, files:true};
-  async capabilities() {
-    return {...noCapabilities(), ...this.attachmentCapabilities, steer:true,
-      nativeQueue:true,nativeActions:['queue','promote','edit','remove'],models:await this.models().catch(()=>[])};
+  async deviceOptions(): Promise<DeviceOptions> {
+    const [models, permissions] = await Promise.all([this.models().catch(()=>[]), this.permissions().catch(()=>[])]);
+    return { actions: ['rename','fork','archive'], models, permissions, workspace:false,dispatch:false };
   }
-  private async selectModel(session: string, model?: string) {
+  readonly attachmentCapabilities = {images:true, files:true};
+  async capabilities(_device?:string,id?:string) {
+    const [options,skills,goal,workspaceFiles,commands] = await Promise.all([
+      this.deviceOptions(),
+      id ? this.skills(id).catch(()=>[]) : [],
+      id ? this.remote('goals/get',{agentId:id}).then(v=>v==null || !!v.id).catch(()=>false) : false,
+      id ? this.remote('workspaceFiles/list',{workspaceFileScopeId:id,path:'.'}).then(v=>Array.isArray(v?.entries)).catch(()=>false) : false,
+      id ? this.commands(id).catch(()=>({})) : {},
+    ]);
+    return {...noCapabilities(), ...commands, ...this.attachmentCapabilities, steer:true,skills,goal,goalControl:goal,workspaceFiles,
+      nativeQueue:true,nativeActions:['queue','promote','edit','remove'],models:options.models,permissions:options.permissions};
+  }
+  private async selectModel(session: string, model?: string, reasoningEffort?: string) {
     if (!model) return;
     const [provider, id] = JSON.parse(model);
     if (typeof provider !== 'string' || typeof id !== 'string') throw new Error('模型选项无效');
-    await this.call('selectModel', { sessionId: session, provider, model: id });
+    await this.call('selectModel', { sessionId: session, provider, model: id, ...(reasoningEffort && {reasoningEffort}) });
   }
   async createSession(_device: string, cwd: string, options?: CreateOptions) {
     if (options?.mcpServers?.length) throw new Error('此 DSH 服务尚未提供动态 MCP 接入');
     const row = await this.call('create', { cwd });
+    await this.setPermission(row.sessionId,options?.permission);
     await this.selectModel(row.sessionId, options?.model);
     return this.session({ ...row, cwd, updatedAt: Date.now() });
   }
@@ -193,7 +281,12 @@ export class DSHRemoteClient implements ChatAgent {
   }
   private async prompt(mode:'queue'|'steer',session:string,text:string,messageId:string,options?:SendOptions){
     const content:object[]=[];
-    const prompt=text+textAttachments(options);
+    let prompt=text+textAttachments(options);
+    if (options?.skill) {
+      const name = options.skill.name;
+      if (!(await this.skills(session)).some((s:any)=>s.name===name)) throw Error('远程 DSH 技能已变化，请重新选择');
+      if (prompt.trimStart().split(/\s+/)[0] !== '/'+name) prompt = '/'+name+' '+prompt;
+    }
     if(prompt.trim())content.push({type:'text',text:prompt});
     for(const a of options?.attachments||[]){
       if(a.text!=null)continue;
@@ -201,7 +294,10 @@ export class DSHRemoteClient implements ChatAgent {
       content.push({type:'image',mediaType:a.mime,name:a.name,data:a.data});
     }
     if(!content.length)throw Error('请输入内容或添加附件');
-    await this.selectModel(session,options?.model);
+    await this.setPermission(session,options?.permission);
+    await this.selectModel(session,options?.model,options?.effort);
+    if (options?.plan!=null) await this.execute(session,options.plan ? '/plan' : '/plan off');
+    if (options?.goal) await this.controlGoal(session,'setGoal',options.goal);
     return this.call('prompt',{requestId:messageId,sessionId:session,mode,content});
   }
   send(_device:string,session:string,text:string,id:string,options?:SendOptions){return this.prompt('queue',session,text,id,options);}
@@ -213,6 +309,8 @@ export class DSHRemoteClient implements ChatAgent {
   }
   abort(_device: string, session: string) { return this.call('cancel', { sessionId: session }); }
   async native(_device:string,session:string,_cwd:string,req:NativeRequest){
+    if (['getGoal','setGoal','pauseGoal','resumeGoal','completeGoal','clearGoal'].includes(req.op))
+      return this.controlGoal(session,req.op,req.text);
     if(!this.live)throw Error('远程 DSH 未连接');
     return this.live.queue(session,req);
   }

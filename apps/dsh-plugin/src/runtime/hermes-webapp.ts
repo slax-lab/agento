@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { HermesControls, hermesTurns } from './hermes-controls';
 import { submitHermes } from './hermes-attachments';
 import type { Attachment } from '@agento/core/agent';
 import { list } from './cloud-history';
@@ -219,6 +220,7 @@ export class HermesWebapp {
 
   private drop() {
     const ws = this.socket;
+    this.catalog = undefined;
     this.socket = this.opening = undefined;
     ws?.terminate();
     for (const request of this.pending.values()) request.reject(disconnected());
@@ -258,6 +260,38 @@ export class HermesWebapp {
     });
   }
 
+  private catalog?: Promise<HermesControls>;
+  async controls() {
+    await this.connect();
+    const ws = this.socket;
+    return this.catalog ??= HermesControls.discover({
+      ...(this.canonical && {rewind: async (session:string,turn:string,tail:string,busy:()=>boolean)=>{
+        if (!ws || ws !== this.socket) throw disconnected();
+        const ref = [...this.sessions.values()].find(s=>s.live===session);
+        if (!ref) throw disconnected();
+        await this.mutate(ref,'rewind', snapshot=>{
+          const rows=list(snapshot.messages);
+          const users=rows.filter(row=>row.role==='user');
+          const turns=hermesTurns(rows).filter(t=>t.items.some(i=>i.type==='user_message'));
+          const index=turns.findIndex(t=>t.turn_id===turn);
+          const target=users[index]?.row_id;
+          if (busy() || snapshot.running !== false || snapshot.pending?.length || snapshot.prompts?.length ||
+              snapshot.messages_omitted || snapshot.message_count!==rows.length || turns.length!==users.length ||
+              turns.at(-1)?.turn_id!==tail || !Number.isSafeInteger(target) || target<=0)
+            throw Error('Hermes 会话已变化或历史不完整，请刷新后重新选择');
+          return {target_message_id:target};
+        });
+      }}),
+      rpc: (method, params) => {
+        if (!ws || ws !== this.socket) throw disconnected();
+        return this.rpc(method, params);
+      },
+    });
+  }
+  async live(id: string) { return (await this.attach(id)).live; }
+  isAttached(id:string) { return this.sessions.has(id); }
+  matches(id: string, live: string) { return this.sessions.get(id)?.live === live; }
+
   private async attach(id?: string, options:object={}, branch=false) {
     await this.connect();
     if (id && this.sessions.has(id)) return this.sessions.get(id)!;
@@ -280,19 +314,58 @@ export class HermesWebapp {
     return ref;
   }
 
-  async create(model?: string, parent?:string) {
-    const split = model?.indexOf(':') ?? -1;
-    const pick = model && split>0 ? {model:model.slice(split+1),provider:model.slice(0,split)} : {model};
-    return (await this.attach(undefined,parent ? {parent_session_id:parent} : pick,!!parent)).stored;
+  // On an authority gateway, writes are fenced by both revision and execution
+  // generation. Never retry an uncertain write through a legacy command.
+  private async mutate(ref:Remote,operation:'model'|'rewind'|'branch'|'compress',build:(snapshot:any)=>Record<string,unknown>) {
+    const session_id=ref.live;
+    const snapshot=await this.rpc('session.resume',{session_id,omit_messages:operation!=='rewind'});
+    if (this.sessions.get(ref.stored)!==ref || snapshot?.session_id!==session_id ||
+        snapshot.stored_session_id!==ref.stored || !Number.isSafeInteger(snapshot.revision) ||
+        !Number.isSafeInteger(snapshot.execution_generation)) throw disconnected();
+    const payload=build(snapshot);
+    const result=await this.rpc('session.mutate',{
+      session_id,request_id:randomUUID(),operation,payload,
+      expected_revision:snapshot.revision,expected_generation:snapshot.execution_generation,
+    });
+    if (result?.confirm_required) throw Error('请先在 Hermes 中确认该模型的费用');
+    if (this.sessions.get(ref.stored)!==ref || result?.session_id!==session_id || result.operation!==operation ||
+        !Number.isSafeInteger(result.revision) || result.revision<=snapshot.revision ||
+        (operation==='rewind' && result.target_message?.id!==payload.target_message_id))
+      throw Error('未能确认 Hermes 操作结果，请刷新会话核对，勿重复提交');
+    if (Number.isSafeInteger(result.execution_generation)) ref.generation=result.execution_generation;
+    return result;
   }
 
-  async send(id: string, text: string, submission: string, attachments:Attachment[]=[], prepared?:(prompt:string)=>void) {
+  async setModel(id:string,provider:string,model:string) {
+    const ref=await this.attach(id);
+    if (!this.canonical) return this.rpc('config.set',{session_id:ref.live,key:'model',value:model+' --provider '+provider+' --session'});
+    const result=await this.mutate(ref,'model',()=>({model,provider}));
+    if (!result.model || result.deferred) throw Error('Hermes 未确认切换模型，消息未发送');
+    return {key:'model',value:result.model,scope:'session'};
+  }
+
+  async create(model?: string, parent?:string, cwd?:string) {
+    await this.connect();
+    if (parent && this.canonical) {
+      const receipt=await this.mutate(await this.attach(parent),'branch',()=>({}));
+      const child=receipt.branched_session_id;
+      if (!child || typeof child!=='string' || child===parent) throw Error('Hermes 未返回新分叉');
+      return child;
+    }
+    const split = model?.indexOf(':') ?? -1;
+    const pick = model && split>0 ? {model:model.slice(split+1),provider:model.slice(0,split)} : {model};
+    return (await this.attach(undefined,parent ? {parent_session_id:parent} : {...pick, ...(cwd && {cwd,...(!this.canonical && {cwd_explicit:true})})},!!parent)).stored;
+  }
+
+  async send(id: string, text: string, submission: string, attachments:Attachment[]=[], prepared?:(prompt:string)=>void, goal?:string) {
     const ref = await this.attach(id);
     const call=(method:string,params:object)=>{
       if(this.sessions.get(id)!==ref)throw disconnected();
       return this.rpc(method,{...params,session_id:ref.live});
     };
     await submitHermes(call,text,attachments,async prompt=>{
+      if (goal) await (await this.controls()).start(ref.live, goal);
+      if (this.sessions.get(id)!==ref) throw disconnected();
       prepared?.(prompt);
       await this.submit(ref,prompt,submission);
     });
@@ -312,8 +385,10 @@ export class HermesWebapp {
       throw Error('Hermes 未确认接收，请检查会话');
   }
 
-  async sessionCall(id:string,method:'session.compress'|'session.context_breakdown'|'session.usage',params:object){
+  async sessionCall(id:string,method:'config.set'|'session.compress'|'session.context_breakdown'|'session.usage',params:object){
     const ref=await this.attach(id);
+    if (this.canonical && method==='session.compress')
+      return this.mutate(ref,'compress',()=>({focus:(params as {focus_topic?:string}).focus_topic || '',preview:false}));
     return this.rpc(method,{...params,session_id:ref.live});
   }
   async respond(id:string,method:string,params:object){

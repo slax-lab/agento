@@ -242,7 +242,7 @@ test('Hermes edit policy takes precedence over legacy modes and applies the draf
 });
 
 test('ACP restores user and agent images and allows deletion only when advertised', async t => {
-  const f = fixture(t,undefined,false,false,{name:'Qwen Code',images:true,session:{},
+  const f = fixture(t,undefined,false,false,{name:'Test Agent',images:true,session:{},
     capabilities:{loadSession:true,sessionCapabilities:{list:{},delete:{}}}});
   await f.client.sessions('localhost');
   const e = await f.open();

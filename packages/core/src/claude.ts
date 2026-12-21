@@ -1,4 +1,4 @@
-import { streamProfiles, withControls, qwenFork } from './stream-profiles';
+import { streamProfiles, withControls } from './stream-profiles';
 import { rewindClaude, toolAnswer, toolRequest } from './stream-controls';
 import { MessageUsage } from './message-usage';
 import type { Frame, Session, Turn } from './kimi';
@@ -24,7 +24,6 @@ type ClaudeIO = {
   catalogCwd?(): string;
   rename?: boolean;
   fork?(id: string, turn?: string): Promise<Session>;
-  qwen?: boolean;
   available(): Promise<boolean>;
   process(cwd: string, args: string[]): Promise<ProcessTransport>;
   sessions(): Promise<Session[]>;
@@ -71,10 +70,8 @@ export class ClaudeClient implements ChatAgent {
   private readonly profile;
   private readonly forkSession;
   constructor(private io: ClaudeIO) {
-    this.profile = streamProfiles[io.qwen ? 'qwen' : 'claude'];
-    this.forkSession = io.qwen
-      ? (id: string, cwd: string, turn?: string) => qwenFork(io, id, cwd, turn)
-      : io.fork
+    this.profile = streamProfiles.claude;
+    this.forkSession = io.fork
         ? (id: string, _cwd: string, turn?: string) => io.fork!(id, turn)
         : undefined;
   }
@@ -730,23 +727,6 @@ export class ClaudeClient implements ChatAgent {
     const s = this.state(id);
     await this.connect(s);
     if (!s.caps.nativeActions?.includes(req.op)) throw Error('未提供此原生操作');
-    if (this.profile.workflow && ['workflow', 'enableWorkflow', 'disableWorkflow'].includes(req.op)) {
-      if (req.op !== 'workflow' && (s.running || s.requests.size))
-        throw Error('请等待当前任务结束再切换工作流');
-      return this.profile.workflow((request) => this.control(s, request), req.op);
-    }
-    if (req.op === 'dailyUsage') {
-      const { summary, range } = await this.control(s, { subtype: 'get_usage_info', range: 'today' });
-      if (range !== 'today' || !Number.isFinite(summary?.totalTokens)) throw Error('未返回今日用量');
-      return {
-        model: 'Qwen Code 今日全部会话',
-        input: summary.inputTokens,
-        output: summary.outputTokens,
-        reasoning: summary.thoughtsTokens,
-        calls: summary.requests,
-        cached: summary.cachedTokens,
-      };
-    }
     return this.loadContext(s);
   }
   async mcpStatus(_device: string, id: string) {

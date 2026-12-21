@@ -62,6 +62,6 @@ When Codex, Kimi Code or Claude Code returns a suggestion, press Tab in the empt
 
 ## Local agents and desktop forwarding
 
-Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code and Qwen Code use streaming JSON, and Hermes uses its TUI gateway.
+Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code uses streaming JSON, and Hermes uses its TUI gateway.
 
 Update both computers. On the host, open **Device pairing → Share with another computer**. Select one or more local agents and enable execution individually as needed. Paste the single-use code on the receiving computer. Choose **Manage** next to the paired computer on the host to change agents or permissions. Removing a pairing leaves original conversations intact.

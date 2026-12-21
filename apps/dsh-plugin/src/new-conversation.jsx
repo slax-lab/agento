@@ -36,12 +36,6 @@ function projectRows(device, query) {
   const rows = device.projects
     .filter((cwd) => !q || leaf(cwd).toLowerCase().includes(q) || cwd.toLowerCase().includes(q))
     .map((cwd) => ({ key: cwd, choice: { cwd }, title: leaf(cwd), detail: tilde(parent(cwd)) }));
-  if (device.provider === 'cursor') {
-    const repo = query.trim().replace(/^https:\/\/github.com\//i, '').replace(/^\//,'');
-    if (/^[\w-]+\/[\w.-]+$/.test(repo) && !device.projects.includes('/' + repo))
-      rows.unshift({ key: 'repo', choice: { cwd: '/' + repo }, title: repo, detail: 'GitHub' });
-    return rows;
-  }
   if (isPath(query)) rows.unshift({ key: 'path', choice: { cwd: query.trim(), browse: canBrowse(device) },
     title: (canBrowse(device) ? '前往 ' : '使用 ') + query.trim(), detail: device.label });
   else rows.push({ key: 'manual', choice: { cwd: '', manual: true },
@@ -57,14 +51,14 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
   const panel = useRef(null),
     input = useRef(null);
   const [extra, setExtra] = useState([]);
-  const [hint, setHint] = useState(['cursor', 'opencode-web'].includes(device.provider) ? '正在加载项目…' : '');
+  const [hint, setHint] = useState((device.provider === 'opencode-web') ? '正在加载项目…' : '');
   useEffect(() => {
-    if (!['cursor', 'opencode-web'].includes(device.provider)) return;
+    if (!(device.provider === 'opencode-web')) return;
     const controller = new AbortController();
     rpc('targets', { action: 'cloudProjects', deviceId: device.id }, controller.signal).then(paths => {
       if (controller.signal.aborted) return;
       setExtra(paths);
-      setHint(!paths.length && device.provider === 'cursor' ? '输入 owner/repo 选择仓库' : '');
+      setHint('');
     }, e => { if (!controller.signal.aborted) setHint(e.message); });
     return () => controller.abort();
   }, [device.id, device.provider]);
@@ -126,7 +120,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
         <input
           ref={input}
           value={query}
-          placeholder={device.provider === 'cursor' ? '搜索或输入 GitHub owner/repo' : '搜索 ' + device.agent + ' 的项目，或粘贴路径'}
+          placeholder={'搜索 ' + device.agent + ' 的项目，或粘贴路径'}
           aria-label="搜索项目"
           onChange={(e) => { setQuery(e.target.value); setActive(0); }}
           onKeyDown={onKeyDown}
@@ -160,7 +154,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
             </div>
           );
         })}
-        {!hint && !rows.length && <div className="ac-opt-empty">{device.provider === 'cursor' ? '请输入 GitHub owner/repo' : '没有匹配的项目，可以粘贴绝对路径'}</div>}
+        {!hint && !rows.length && <div className="ac-opt-empty">{'没有匹配的项目，可以粘贴绝对路径'}</div>}
       </div>
       {rows.at(-1)?.quiet && <button type="button" className="ac-browse-foot" data-active={active === rows.length-1 ? '' : undefined}
         onClick={()=>select(rows.at(-1).choice)}><IconFolderCloseRegular size={15}/>{rows.at(-1).title}</button>}
@@ -300,16 +294,12 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       return;
     }
     if (['hermes-web', 'openclaw'].includes(device.provider)) return draft.select({deviceId:id,cwd:'/'},device);
-    if (device.provider === 'cursor') {
-      draft.select({deviceId:id,cwd:''},device);
-      return setMenu('project');
-    }
     const cwd = device.projects[0];
     draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true }, device);
     if (!cwd) chooseFolder(device);
   }
   function chooseFolder(device) {
-    if (['opencode-web','cursor'].includes(device.provider)) setMenu('project');
+    if (device.provider === 'opencode-web') setMenu('project');
     else if (canBrowse(device)) setMenu('project');
     else if (device.local && usesNativeCLI(device.provider) && pickLocal) void pickLocal();
   }
@@ -368,7 +358,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       {native && menu==='native' && <WorkspaceDialog key={draft.cwd}
         device={{provider:'dsh',id:'dsh',local:true,label:'DSH · 本机',projects:catalog.nativeRoots}}
         selection={{cwd:draft.cwd,additionalDirs:extras}} apply={apply} cancel={close} browseLocal={browseLocal}/>}
-      {remote && picked && !['hermes-web','openclaw'].includes(picked.provider) && (
+      {remote && picked && picked.provider !== 'openclaw' && (picked.provider !== 'hermes-web' || (draft.catalog?.id === picked.id && draft.catalog.choices?.selectProject)) && (
         <button
           ref={projectSeat}
           className="ac-seat"
@@ -381,7 +371,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
           onClick={() => setMenu(menu === 'project' ? '' : 'project')}
         >
           <IconFolderCloseRegular size={15} aria-hidden="true" />
-          <span>{selection.workspaceName || (picked.provider === 'cursor' ? selection.cwd?.slice(1) || '选择仓库' : selection.manual ? (canBrowse(picked) ? '选择项目' : '其他路径') : leaf(selection.cwd) || '选择项目')}{selection.additionalDirs?.length ? ' +'+selection.additionalDirs.length : ''}</span>
+          <span>{selection.workspaceName || (selection.manual ? (canBrowse(picked) ? '选择项目' : '其他路径') : (selection.cwd === '/' ? '主机默认目录' : leaf(selection.cwd)) || '选择项目')}{selection.additionalDirs?.length ? ' +'+selection.additionalDirs.length : ''}</span>
           <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
         </button>
       )}

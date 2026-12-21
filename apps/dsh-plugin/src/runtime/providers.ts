@@ -7,7 +7,6 @@ import { shareConversations } from '@agento/transport/workspace';
 import { version as pluginVersion } from '../../manifest.json';
 import { CloudAgent } from './cloud';
 import { localKimi } from './kimi-web';
-import { qwenHistory } from './native-local';
 import { platform, platformCall } from './platform';
 import { localAvailable, processRPC, processTransport } from './process';
 
@@ -61,14 +60,6 @@ export function registerProviders({ remote, codexIO, desktops, dsh, base }: Serv
     ),
     opencode: new CloudAgent('opencode-web', base, 'opencode'),
     'hermes-local': new CloudAgent('hermes-web', base, 'hermes-local'),
-    'qwen-local': new ClaudeClient({
-      qwen: true,
-      catalogCwd: () => platform().local.home,
-      available: () => localAvailable('qwen-local'),
-      process: (cwd, args) => processTransport('qwen-local', cwd, args),
-      ...qwenHistory(() => platform().local.home),
-      uuid: base.uuid,
-    }),
     claude: Object.assign(
       new ClaudeClient({
         catalogCwd: () => platform().local.home,

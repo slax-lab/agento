@@ -18,7 +18,6 @@ type Profile = {
   filesVia?: 'host' | 'agent';
   composerGoalOnly?: boolean;
   archives?: boolean;
-  repositoryPicker?: boolean;
   outputs?: boolean;
   prediction?: 'codexPrediction' | 'kimiPrediction' | 'claudePrediction';
   settleMs?: number;
@@ -82,22 +81,14 @@ const profiles: Record<ProviderID, Profile> = {
     archives: true,
     forkPoint: 'turn',
   },
-  'qwen-local': { ...localCLI, protocol: 'qwen', sessionCatalog: true },
-  'hermes-local': { filesVia: 'host', protocol: 'hermes', sessionCatalog: true, checkout: 'single' },
+  'hermes-local': { archives: true, filesVia: 'host', protocol: 'hermes', sessionCatalog: true, checkout: 'single' },
   'hermes-web': {
+    remoteFolders: true,
     filesVia: 'agent',
     projectOptional: true,
     protocol: 'hermes',
     sessionCatalog: true,
     archives: true,
-  },
-  cursor: {
-    protocol: 'cursor',
-    partialActivity: true,
-    projects: 'multiple',
-    repositoryPicker: true,
-    archives: true,
-    outputs: true,
   },
   openclaw: {
     projectOptional: true,
@@ -108,8 +99,10 @@ const profiles: Record<ProviderID, Profile> = {
     outputs: true,
   },
   deepseek: {
+    filesVia: 'agent',
     steerAttachments: true,
     protocol: 'dsh',
+    goal: true,
     archives: true,
     forkPoint: 'turn',
     remoteFolders: true,

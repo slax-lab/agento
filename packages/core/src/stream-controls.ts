@@ -18,31 +18,6 @@ export async function claudeContextDetails(control: Control) {
   return { model, tokens: { used, max }, groups, estimated: !apiUsage };
 }
 
-export async function qwenContextDetails(control: Control) {
-  const {
-    totalTokens: used,
-    contextWindowSize: max,
-    breakdown,
-    modelName: model,
-    isEstimated,
-  } = await control({ subtype: 'get_context_usage', show_details: false });
-  if (!Number.isFinite(used) || used < 0 || !(max > 0)) throw Error('未返回有效的上下文用量');
-  const categories = {
-    systemPrompt: '系统提示词',
-    builtinTools: '内置工具',
-    mcpTools: 'MCP 工具',
-    instructionFiles: '指令文件',
-    memoryFiles: '记忆',
-    skills: '技能',
-    startupContext: '启动上下文',
-    messages: '消息',
-  };
-  const groups = Object.entries(categories).flatMap(([k, role]) =>
-    Number.isFinite(breakdown?.[k]) && breakdown[k] > 0 ? [{ role, tokens: breakdown[k] }] : [],
-  );
-  return { model, tokens: { used, max }, estimated: isEstimated === true, groups };
-}
-
 export function toolRequest(request: Frame) {
   if (
     request.tool_name === 'AskUserQuestion' &&

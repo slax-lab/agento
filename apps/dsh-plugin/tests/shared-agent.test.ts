@@ -372,7 +372,7 @@ test('multi-project read only shares cannot silently downgrade or resume with di
 
 test('Kanban separates projects and dispatch targets from a multi-agent desktop pair', async () => {
   const {source} = setup();
-  const devices = ['kimi-local','codex-local','opencode','claude','qwen-local','hermes-local'].map(hostName => ({
+  const devices = ['kimi-local','codex-local','opencode','claude','hermes-local'].map(hostName => ({
     provider:'relay', hostName, id:'relay/'+hostName, remoteId:'peer:'+hostName,
     name:'Studio', status:'online', access:'ready', browseOnly:false
   }));
@@ -381,17 +381,17 @@ test('Kanban separates projects and dispatch targets from a multi-agent desktop 
   }))});
   const shared = sharedAgent(source);
   const targets = await shared.devices();
-  assert.deepEqual(targets.map((d:{agent:string})=>d.agent),['Kimi Code','Codex','OpenCode','Claude Code','Qwen Code']);
+  assert.deepEqual(targets.map((d:{agent:string})=>d.agent),['Kimi Code','Codex','OpenCode','Claude Code']);
   for (const d of targets) {
     assert.deepEqual(d.projects,['/project/'+d.sourceProvider]);
     assert.equal((await shared.options({deviceId:d.id,cwd:d.projects[0]})).device.id,d.id);
   }
   devices[1].browseOnly=true;
   await assert.rejects(shared.options({deviceId:devices[1].id,cwd:'/project/codex-local'}),/连接/);
-  assert.deepEqual((await shared.devices()).map((d:{agent:string})=>d.agent),['Kimi Code','OpenCode','Claude Code','Qwen Code']);
+  assert.deepEqual((await shared.devices()).map((d:{agent:string})=>d.agent),['Kimi Code','OpenCode','Claude Code']);
 });
 
-for (const provider of ['claude', 'qwen-local']) {
+for (const provider of ['claude']) {
   test(provider + ' shared chat uses plan mode and execution requires a fresh worktree', async () => {
     for (const execute of [false, true]) {
       const { device, ask, source, sent, created } = setup();

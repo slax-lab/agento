@@ -197,22 +197,22 @@ test('DSH persists only explicit access for the same device, project and thread 
   await second.close();
 });
 
-test('local ACP allows the CLI default without opening a session, then refreshes the real model list', async () => {
-  const qwen = { id: 'qwen', provider: 'qwen-local', local: true };
+test('local Hermes allows the CLI default without opening a session, then refreshes the real model list', async () => {
+  const localAgent = { id: 'localAgent', provider: 'hermes-local', local: true };
   let reads = 0;
   const catalog = draftCatalogs(async (method:string, p:any) => {
     assert.equal(method,'tools');
     assert.equal(p.action,'options');
     return {models: ++reads === 1 ? [] : models, permissions:[{id:'default',name:'Ask'}]};
   });
-  const first = catalog.forDevice(qwen);
+  const first = catalog.forDevice(localAgent);
   await first.complete;
   assert.equal(first.error,undefined);
   assert.equal(first.choices.permissions[0].id,'default');
-  const second = catalog.forDevice(qwen);
+  const second = catalog.forDevice(localAgent);
   await second.complete;
   assert.equal(second.choices.models.length,2);
-  assert.equal(catalog.forDevice(qwen),second);
+  assert.equal(catalog.forDevice(localAgent),second);
   catalog.dispose();
 });
 

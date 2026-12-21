@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HermesControls, hermesTurns } from '../src/runtime/hermes-controls';
-import { desktopAction, desktopCapabilities } from '../src/runtime/desktop-actions';
 import { ClaudeClient } from '@agento/core/claude';
-import { qwenRecords } from '@agento/core/qwen-controls';
 import type { ProcessTransport } from '@agento/core/stdio';
 
 function gateway() {
@@ -97,108 +95,6 @@ test('Hermes native multi-turn undo checks the tail, session and live count and 
     /不完整/,
   );
   assert.equal(h.sent.length, 1);
-});
-
-test('Qwen Goal and compression use native commands, state and workflows survive forwarding', async () => {
-  const sent: any[] = [],
-    frames: any[] = [];
-  let serial = 0,
-    enabled = false;
-  const process: ProcessTransport = {
-    close() {},
-    async write(m) {
-      if (m.type === 'user') {
-        sent.push(m.message.content[0].text);
-        return;
-      }
-      const r = m.request;
-      if (r.subtype === 'set_workflow_mode') enabled = r.enabled;
-      const response = {
-        capabilities: { can_get_workflow_mode: true, can_set_workflow_mode: true, can_get_usage_info: true },
-        commands: ['goal', 'compress', 'review'],
-        available: true,
-        effective: enabled,
-      };
-      queueMicrotask(() =>
-        process.onMessage?.({
-          type: 'control_response',
-          response: { request_id: m.request_id, subtype: 'success', response },
-        }),
-      );
-    },
-  };
-  const client = new ClaudeClient({
-    qwen: true,
-    available: async () => true,
-    sessions: async () => [],
-    history: async () => [],
-    uuid: () => String(++serial),
-    process: async () => process,
-  });
-  const row = await client.createSession('localhost', '/tmp');
-  const stop = client.watch(
-    'localhost',
-    row.id,
-    (f) => frames.push(f),
-    () => {},
-  );
-  try {
-    const caps = await client.capabilities('localhost', row.id);
-    assert.equal(caps.goal, true);
-    assert.equal(caps.compact, true);
-    assert.equal((await client.deviceOptions()).goal, true);
-    const hostRow = { remoteId: row.id, provider: 'qwen-local', cwd: '/tmp' } as any;
-    const remote = desktopCapabilities(client, hostRow, caps);
-    assert.ok(remote.nativeActions.includes('dailyUsage'));
-    assert.ok(remote.nativeActions.includes('workflow'));
-    const run = desktopAction('native')!;
-    assert.deepEqual(
-      await run(
-        { row: hostRow, api: client, command: async () => {} },
-        { request: { op: 'enableWorkflow' } },
-      ),
-      { enabled: true, available: true },
-    );
-    await client.send('localhost', row.id, 'clear', 'm', { goal: 'clear' });
-    const snapshot = { v: 2, goal: { goalId: 'G', objective: 'clear', status: 'active', turnCount: 2 } };
-    const event = {
-      type: 'stream_event',
-      session_id: row.id,
-      event: { type: 'goal_state', goal_state: snapshot },
-    };
-    process.onMessage?.({ ...event, session_id: 'different' });
-    assert.equal(frames.filter((f) => f.type === 'goal').length, 0);
-    process.onMessage?.(event);
-    assert.equal(frames.find((f) => f.type === 'goal')?.goal.turns_used, 2);
-    process.onMessage?.({ type: 'result', session_id: row.id, is_error: false });
-    await client.compact('localhost', row.id, 'summary');
-    assert.deepEqual(sent, ['/goal set clear', '/compress summary']);
-  } finally {
-    stop();
-    client.suspend();
-  }
-});
-test('Qwen internal goal prompts never replace the objective in project titles and history', () => {
-  const snapshot = { v: 2, goal: { goalId: 'g', objective: 'Review release' } };
-  const user = {
-    sessionId: 's',
-    type: 'user',
-    subtype: 'goal_runtime',
-    goalContext: { goalId: 'g' },
-    message: { parts: [{ text: 'INTERNAL' }] },
-  };
-  const items = qwenRecords(
-    [
-      { sessionId: 's', type: 'system', subtype: 'goal_state', systemPayload: { snapshot } },
-      user,
-      user,
-      { ...user, sessionId: 'other' },
-    ],
-    's',
-  );
-  assert.equal(items.length, 2);
-  assert.equal(items[1].message.parts[0].text, 'Review release');
-  assert.ok(!JSON.stringify(items).includes('INTERNAL'));
 });
 
 test('Claude built-in goal and compact are negotiated separately from project slash skills', async () => {

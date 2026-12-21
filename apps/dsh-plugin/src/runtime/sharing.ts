@@ -132,7 +132,6 @@ const adapters: Record<string, Adapter> = {
   kimi: kimiAdapter,
   opencode: openCodeAdapter,
   claude: localCLI,
-  qwen: localCLI,
   hermes: { checkout: localCLI.checkout },
 };
 

@@ -331,7 +331,7 @@ export class SessionMirror {
       clearTimeout(this.timer);
       if (thread.live && this.nativeQueue) {
         void this.refresh().catch(() => {});
-        if (!this.goalRequested && agentProfile(thread.history.row).protocol === 'codex') {
+        if (!this.goalRequested && ['codex','hermes','dsh'].includes(agentProfile(thread.history.row).protocol)) {
           this.goalRequested = true;
           const prior = this.lastGoal;
           void nativeCall(this.source, this.id, { op: 'getGoal' })

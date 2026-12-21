@@ -51,7 +51,7 @@ const reads = new Set([
   'search',
   'discover',
   'context',
-  'usage', 'dailyUsage', 'workflow',
+  'usage',
   'branches',
   'artifacts',
   'artifactBytes',
@@ -67,7 +67,6 @@ const reads = new Set([
   'wait',
 ]);
 const writes = new Set([
-  'enableWorkflow', 'disableWorkflow',
   'pauseGoal',
   'resumeGoal',
   'clearGoal',

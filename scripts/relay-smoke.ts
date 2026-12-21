@@ -130,7 +130,7 @@ local.predictPrompt=async (_device,id,turn)=>'Codex '+id+' '+turn.turn_id;
 kimiLocal.predictPrompt=async (_device,id,turn)=>'Kimi '+id+' '+turn.turn_id;
 const agents = {
   'codex-local': local, 'kimi-local': kimiLocal, claude: agent('claude'),
-  'qwen-local': agent('qwen-local'), opencode: agent('opencode'), 'hermes-local': agent('hermes-local'),
+  opencode: agent('opencode'), 'hermes-local': agent('hermes-local'),
 };
 for (const adapter of Object.values(agents)) adapter.devices = local.devices;
 const desktopHub:AgentHub=new AgentHub(agents,()=>desktopHost.syncTitles());
@@ -399,15 +399,15 @@ try {
     assert.equal(savedDesktops.length,1);
     desktop.suspend();
     assert.equal(await desktop.restore(),true);
-    await waitFor(()=>!!desktop.list()[0]?.online,'rediscover all six after restart');
+    await waitFor(()=>!!desktop.list()[0]?.online,'rediscover all five after restart');
     assert.deepEqual((await desktop.devices()).devices,group);
     await desktopHost.update(complete.id,all.slice(1),all.slice(1));
-    await waitFor(()=>desktop.list()[0]?.agents?.length===all.length-1,'remove just one of six');
+    await waitFor(()=>desktop.list()[0]?.agents?.length===all.length-1,'remove just one of five');
     const retained=(await desktop.devices()).devices;
     assert.deepEqual(retained.map(d=>d.device_id),group.slice(1).map(d=>d.device_id));
     await assert.rejects(desktop.send(group[0].device_id,'demo','removed','gone'),/未连接/);
     await Promise.all(retained.map((d,i)=>desktop.send(d.device_id,'demo','restored','restored-'+i)));
-    const goals=retained.filter(d=>['qwen-local','hermes-local'].includes(d.host_name!));
+    const goals=retained.filter(d=>['claude','hermes-local'].includes(d.host_name!));
     assert.equal(goals.length,2);
     const observed=goals.map(()=>[] as string[]);
     const ready=new Set<number>();
@@ -421,12 +421,12 @@ try {
       await waitFor(()=>observed.every(list=>list.length>0),'native goal events');
       assert.deepEqual(observed,[['target-0'],['target-1']]);
     }finally{for(const stop of stopGoals)stop()}
-    console.log('PASS: independent Qwen and Hermes goals over the same pairing and session ID.');
-    console.log('PASS: six agents restored after restart, one removed, five still writable with unchanged IDs.');
+    console.log('PASS: independent Claude and Hermes goals over the same pairing and session ID.');
+    console.log('PASS: five agents restored after restart, one removed, four still writable with unchanged IDs.');
     await host.revoke(complete.id);
     await waitFor(()=>!!desktop.list()[0]?.error,'full revoke');
     await desktop.remove(complete.id);
-    console.log('PASS: all six providers on one pairing, same session ID, alternating read and execute.');
+    console.log('PASS: all five providers on one pairing, same session ID, alternating read and execute.');
     console.log('PASS: mixed grants across a single connection isolate sends, approvals, restores and Kanban.');
     console.log('PASS: one pairing, independent agents with the same session ID, concurrent sends, read-only and revoke.');
     console.log('PASS: scoped desktop pairing, read-only rejection, create, stream and revocation.');

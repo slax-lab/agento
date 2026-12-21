@@ -119,7 +119,7 @@ test('Native adapters ask by default and preserves explicit opt-ins independentl
   const path = join(home,'fixture');
   await writeFile(path,'#!/bin/sh\nexit 0\n',{mode:0o700});
   await writeFile(join(home,'python'),'#!/bin/sh\nexit 0\n',{mode:0o700});
-  const ids = ['codex-local','claude','kimi-local','opencode','qwen-local','hermes-local'];
+  const ids = ['codex-local','claude','kimi-local','opencode','hermes-local'];
   const localAgents: Record<string, {path:string; enabled:boolean; fullAccess?:boolean}> = {};
   for (const id of ids) localAgents[id] = {path,enabled:false};
   const local = new Local(home,{prefs:{localAgents}});
@@ -142,7 +142,7 @@ test('Native adapters ask by default and preserves explicit opt-ins independentl
       assert.ok(on.includes('approval_policy="never"') && on.includes('sandbox_mode="danger-full-access"'));
       assert.deepEqual(off,['app-server']);
     } else {
-      assert.deepEqual(on, id === 'kimi-local' ? ['web','--json','--port','0'] : id === 'hermes-local' ? ['-I','-m','tui_gateway.entry'] : id === 'qwen-local' ? ['--input-format','stream-json','--output-format','stream-json','--include-partial-messages','--approval-mode','default'] : ['serve','--hostname','127.0.0.1','--port','0']);
+      assert.deepEqual(on, id === 'kimi-local' ? ['web','--json','--port','0'] : id === 'hermes-local' ? ['-I','-m','tui_gateway.entry'] : ['serve','--hostname','127.0.0.1','--port','0']);
       assert.deepEqual(off,on);
     }
   }

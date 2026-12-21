@@ -1,9 +1,8 @@
 import { claudeGoal, claudePrompt } from './claude-controls';
-import { qwenGoal, qwenPrompt, workflow } from './qwen-controls';
 import type { AgentCapabilities, ModelOption } from './agent';
-import type { Frame, Session } from './kimi';
+import type { Frame } from './kimi';
 import type { ProcessTransport } from './stdio';
-import { claudeContextDetails, qwenContextDetails } from './stream-controls';
+import { claudeContextDetails } from './stream-controls';
 
 type Control = (request: Frame) => Promise<any>;
 type Capabilities = {
@@ -27,10 +26,9 @@ type Profile = {
   strictSession?: boolean;
   reportContextOnResult?: boolean;
   retainCommands?: boolean;
-  prompt?: typeof qwenPrompt;
+  prompt?: typeof claudePrompt;
   goalEvent?(message: Frame): Frame | undefined;
   compactCommand?: string;
-  workflow?: typeof workflow;
 };
 
 export const claudePermissions = [
@@ -110,61 +108,7 @@ const claude: Profile = {
   },
 };
 
-const qwen: Profile = {
-  name: 'Qwen Code',
-  permissions: [
-    { id: 'default', name: '默认权限' },
-    { id: 'plan', name: '只读规划' },
-    { id: 'auto-edit', name: '允许文件编辑' },
-    { id: 'auto', name: '自动判断' },
-    { id: 'yolo', name: '完全访问' },
-  ],
-  folders: (paths) => paths.flatMap((path) => ['--add-dir', path]),
-  discovery: ['--chat-recording=false', '--safe-mode'],
-  context: qwenContextDetails,
-  retainCommands: true,
-  prompt: qwenPrompt,
-  goalEvent: qwenGoal,
-  compactCommand: '/compress',
-  workflow,
-  async initialize(control) {
-    const flags = (await control({ subtype: 'initialize' })).capabilities || {};
-    const [available, commands] = await Promise.all([
-      flags.can_get_available_models ? control({ subtype: 'get_available_models' }).catch(() => null) : null,
-      control({ subtype: 'supported_commands' }).catch(() => null),
-    ]);
-    let entries = available?.models;
-    if (!entries?.length && flags.can_get_context_usage) {
-      const current = await qwenContextDetails(control).catch(() => null);
-      if (current?.model) entries = [{ id: current.model, isDefault: true }];
-    }
-    return {
-      models: models(entries, flags.can_set_effort ? ['low', 'medium', 'high', 'xhigh', 'max'] : undefined),
-      skills: skills(commands?.commands).filter((c) => !['goal', 'compress'].includes(c.name)),
-      goal: commands?.commands?.includes('goal') === true,
-      compact: commands?.commands?.includes('compress') === true,
-      rollback: false,
-      nativeActions: [
-        ...(flags.can_get_context_usage ? ['context'] : []),
-        ...(flags.can_get_usage_info ? ['dailyUsage'] : []),
-        ...(flags.can_get_workflow_mode ? ['workflow'] : []),
-        ...(flags.can_get_workflow_mode && flags.can_set_workflow_mode
-          ? ['enableWorkflow', 'disableWorkflow']
-          : []),
-      ],
-    };
-  },
-  async setEffort(control, effort) {
-    const ack = await control({ subtype: 'set_effort', effort });
-    if (!ack?.applied || ack.effort !== effort) throw Error('当前模型未应用该推理强度');
-  },
-  async mcp(control) {
-    const { status } = await control({ subtype: 'mcp_server_status' });
-    return Object.entries(status || {}).map(([name, value]) => ({ name, status: String(value), tools: 0 }));
-  },
-};
-
-export const streamProfiles = { claude, qwen };
+export const streamProfiles = { claude };
 
 // An isolated CLI control channel for catalog probes and one-shot forks.
 // Never attach it to a user conversation or send a model prompt.
@@ -205,26 +149,4 @@ export async function withControls<T>(
     process.close();
     fail();
   }
-}
-
-export async function qwenFork(
-  io: {
-    process(cwd: string, args: string[]): Promise<ProcessTransport>;
-    uuid(): string;
-    sessions(): Promise<Session[]>;
-  },
-  id: string,
-  cwd: string,
-  turn?: string,
-) {
-  if (turn) throw Error('Qwen Code 只支持完整会话分叉，请从侧栏分叉');
-  const process = await io.process(cwd, ['--resume', id, '--fork-session']);
-  return withControls(process, io.uuid, async (control) => {
-    const child = (await control({ subtype: 'initialize' })).session_id;
-    if (typeof child !== 'string' || !child || child === id)
-      throw Error('Qwen Code 未确认新会话，请刷新列表检查');
-    const row = (await io.sessions()).find((x) => x.id === child && x.cwd === cwd);
-    if (!row) throw Error('分叉结果未写入原项目，请刷新列表检查');
-    return row;
-  });
 }

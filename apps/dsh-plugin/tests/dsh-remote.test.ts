@@ -91,6 +91,7 @@ test('DSH remote client authenticates HTTP and WebSocket using the official enve
   await rpc.rpc('watch', { id: 'one', endpoint: 'session/follow', args: { request: { address: { kind: 'session', sessionId: 's' }, maxMessages: 30, assistantStream: true } } });
   assert.equal((await stream).frame.value.type, 'snapshot'); assert.equal(calls[0].type, 'client-request'); assert.deepEqual(calls[0].payload, { args: { request: {} } });
   assert.equal(calls[1].type, 'open'); assert.equal(calls[1].endpoint, 'session/follow'); assert.equal(headers[1].cookie, 'dsh-session=fixture'); assert.equal(headers[2].origin, `http://127.0.0.1:${port}`);
+  await assert.rejects(rpc.rpc('call', {endpoint:'commands/execute',args:{line:'/anything',submittedAttachments:[]}}),/不支持/);
   await assert.rejects(rpc.rpc('call', { endpoint: 'shell/execute' }), /不支持/);
   await rpc.rpc('unwatch', { id: 'one' });
 });
@@ -173,4 +174,57 @@ test('remote DSH uses the native turn boundary and sends real image parts on ste
  const r=f.writes.at(-1).params.args.request;
  assert.equal(r.mode,'steer');assert.deepEqual(r.content,[{type:'image',mediaType:'image/png',data:'YWJj',name:'a.png'}]);
  stop();f.client.suspend();
+});
+
+test('DSH routes session permissions, skills, goals and reasoning to current native endpoints', async () => {
+  const calls: any[] = [];
+  let goal:any;
+  let allow=true;
+  const rpc:any = {
+    subscribeClose(){}, close(){},
+    async rpc(method:string,p:any) {
+      if (method!=='call') return;
+      calls.push(p);
+      const {endpoint,args}=p;
+      switch(endpoint) {
+        case 'models/catalog':return {groups:[{id:'ds',name:'DS',models:[{id:'m',reasoning:{efforts:[{id:'high'}]}}]}]};
+        case 'commands/list':return [{name:'plan',definitionId:'@deepseek-ai/dsh-plan-mode'}, {name:'compact',definitionId:'@deepseek-ai/dsh-command-compact'}];
+        case 'commands/execute':return {result:{kind:'success'}};
+        case 'session/create':return {sessionId:'s'};
+        case 'skills/list':return {skills:[{name:'audit',description:'Audit'}]};
+        case 'permissionPresets/catalog':return {options:[{name:'Read',value:'read-only'}]};
+        case 'permissionPresets/set':return {currentValue:allow ? args.request.preset : 'custom'};
+        case 'workspaceFiles/list':return {entries:[]};
+        case 'goals/get':return goal;
+        case 'goals/create':
+          goal={id:'g',revision:1,objective:args.request.objective,phase:'active'};
+          return {ref:{id:'g',revision:1}};
+        case 'goals/pause':
+          assert.deepEqual(args,{agentId:'s',ref:{id:'g',revision:1}});
+          return goal={...goal,revision:2,phase:'paused'};
+        case 'session/prompt':return {accepted:true};
+        case 'session/selectModel':return {};
+        default:throw Error('unexpected '+endpoint);
+      }
+    },
+  };
+  const client=new DSHRemoteClient({load:async()=>({url:'https://example.org/',name:'test'}),save:async()=>{},connect:async()=>rpc,uuid:()=> 'id'});
+  await client.restore();
+  const d='https://example.org/';
+  await client.createSession(d,'/project',{permission:'read-only'});
+  const caps=await client.capabilities(d,'s');
+  assert.ok(caps.goal && caps.workspaceFiles && caps.plan && caps.compact);
+  assert.equal(caps.permissions?.[0].id,'read-only');
+  assert.deepEqual(caps.models[0].efforts,['high']);
+  await client.send(d,'s','/audit code','p',{skill:caps.skills[0],model:caps.models[0].id,effort:'high',goal:'audit changes', plan:true});
+  assert.equal(calls.find(p=>p.endpoint==='session/selectModel').args.request.reasoningEffort,'high');
+  assert.equal(calls.at(-1).args.request.content[0].text,'/audit code');
+  await client.compact(d,'s');
+  assert.deepEqual(calls.filter(c=>c.endpoint==='commands/execute').map(c=>c.args.line),['/plan','/compact']);
+  assert.equal((await client.native(d,'s','',{op:'pauseGoal'})).status,'paused');
+  allow=false;
+  await assert.rejects(client.send(d,'s','no','p2',{permission:'read-only'}),/未确认/);
+  assert.equal(calls.filter(c=>c.endpoint==='session/prompt').length,1);
+  await assert.rejects(client.readFile(d,'s','/elsewhere','/project'),/工作目录/);
+  client.suspend();
 });

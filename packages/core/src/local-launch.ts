@@ -1,7 +1,7 @@
 /** Launch customisation for the local stream-protocol Agents. */
-export const nativeCLIIDs = ['opencode', 'hermes-local', 'qwen-local'] as const;
+export const nativeCLIIDs = ['opencode', 'hermes-local'] as const;
 export type LocalAgentID = 'codex-local' | 'kimi-local' | 'claude' | typeof nativeCLIIDs[number];
-export const localAgentIDs: LocalAgentID[] = ['codex-local', 'kimi-local', 'claude', 'opencode', 'qwen-local', 'hermes-local'];
+export const localAgentIDs: LocalAgentID[] = ['codex-local', 'kimi-local', 'claude', 'opencode', 'hermes-local'];
 export const usesNativeCLI = (id: string) => nativeCLIIDs.some(agent => agent === id);
 
 type LaunchProfile = {
@@ -20,10 +20,6 @@ export const localLaunch: Record<LocalAgentID, LaunchProfile> = {
   'kimi-local': { program: 'kimi', args: ['web', '--json', '--port', '0'] },
   opencode: { program: 'opencode', args: ['serve', '--hostname', '127.0.0.1', '--port', '0'] },
   'hermes-local': { program: 'hermes', args: ['-I', '-m', 'tui_gateway.entry'] },
-  'qwen-local': {
-    program: 'qwen',
-    args: ['--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--approval-mode', 'default'],
-  },
   claude: {
     program: 'claude',
     args: ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages','--permission-prompt-tool','stdio'],
@@ -34,7 +30,6 @@ export const localLaunch: Record<LocalAgentID, LaunchProfile> = {
 // The app drives these flags itself; replacing them would break the connection.
 const reserved: Record<LocalAgentID, string[]> = {
   'kimi-local': ['web', '--host', '--port', '--rc', '--remote-control', '--allow-remote-shutdown', '--dangerous-bypass-auth', '--allowed-host', '--json', 'acp', '--login', '--auto', '--yolo', '-y', '--prompt', '-p', '--session', '-S'],
-  'qwen-local': ['--input-format','--output-format','--include-partial-messages','--session-id','--fork-session','--mcp-config','--acp', '--experimental-acp', '--yolo', '-y', '--approval-mode', '--prompt', '-p', '--resume', '--continue'],
   'hermes-local': ['--yolo', '--resume', '--continue'],
   opencode: ['serve','--cors','acp', '--port', '--hostname', '--mdns', '--cwd'],
   'codex-local': ['app-server', '--listen'],

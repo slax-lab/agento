@@ -3,19 +3,17 @@ import { agentProfile, forwardingPeer } from './agent-profiles';
 import { interrupted, type Device, type Frame, type Item, type Session } from './kimi';
 import { classifyFailure } from './request-governor';
 
-export const cloudProviders = ['opencode-web', 'openclaw', 'cursor', 'hermes-web'] as const;
+export const cloudProviders = ['opencode-web', 'openclaw', 'hermes-web'] as const;
 export const providers = [
   { id: 'codex', name: 'Codex', available: true },
   { id: 'kimi', name: 'Kimi', available: true },
   { id: 'codex-local', name: 'Codex', available: true },
   { id: 'kimi-local', name: 'Kimi Code', available: true },
   { id: 'opencode', name: 'OpenCode', available: true },
-  { id: 'qwen-local', name: 'Qwen Code', available: true },
   { id: 'hermes-local', name: 'Hermes', available: true },
   { id: 'claude', name: 'Claude Code', available: true },
   { id: 'opencode-web', name: 'OpenCode', available: true },
   { id: 'openclaw', name: 'OpenClaw', available: true },
-  { id: 'cursor', name: 'Cursor', available: true },
   { id: 'hermes-web', name: 'Hermes', available: true },
   { id: 'relay', name: 'Agento', available: true },
   { id: 'deepseek', name: 'DeepSeek Harness', available: true },

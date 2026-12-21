@@ -61,6 +61,11 @@ function primary(scope: DesktopGrant) {
   return scope.primaryId !== undefined ? scope.primaryId : ids.length === 1 ? ids[0] : null;
 }
 const isLocal = (value: string): value is LocalAgentID => localAgentIDs.includes(value as LocalAgentID);
+// Old grants can mix retired providers and active ones. Keep the original
+// primary identity and index only the supported subset for dispatch.
+function activeDevices(scope: DesktopGrant) {
+  return grantedDevices(scope).filter(id => isLocal(JSON.parse(id)[0]));
+}
 type Link = {
   pair: MobileCredentials;
   transport: RelayTransport;
@@ -100,7 +105,7 @@ export class DesktopHost {
     const scope = this.relay.desktopGrant(device);
     if (!scope || !Array.isArray(ids) || !Array.isArray(writers)) throw Error('请重新选择共享的 Agent');
     // Keep existing offline selections. Only a known local adapter may be added.
-    const prior = new Set(grantedDevices(scope));
+    const prior = new Set(activeDevices(scope));
     const next = desktopGrant(ids.map(id => prior.has(id) ? id : this.local(id).id), false, writers);
     next.primaryId = primary(scope);
     this.targets(next);
@@ -117,7 +122,7 @@ export class DesktopHost {
   private targets(scope: DesktopGrant): Target[] {
     // The hub can temporarily drop a device while restarting its local adapter.
     // Keep the original grant and the remote identity stable while it is offline.
-    return grantedDevices(scope).map((id) => {
+    return activeDevices(scope).map((id) => {
       const [provider, device] = JSON.parse(id);
       if (!isLocal(provider) || device !== 'localhost') throw Error('配对信息无效');
       const d = this.hub.findDevice(id);
@@ -152,7 +157,7 @@ export class DesktopHost {
       readers?.delete(p.reader);
       return;
     }
-    const ids = grantedDevices(scope);
+    const ids = activeDevices(scope);
     const agents = this.targets(scope);
     if (op === 'info')
       return {
@@ -476,7 +481,9 @@ export class DesktopAgent implements ChatAgent {
               .request('info')
               .then((data) => {
                 if (!valid()) return;
-                const agents: Target[] = data?.agents ?? [{ provider: data?.provider, online: true }];
+                const advertised = data?.agents ?? [{ provider: data?.provider, online: true }];
+                const agents: Target[] = Array.isArray(advertised) ? advertised.filter(a => isLocal(a?.provider))
+                  .map(a => ({ ...a, primary: a.primary ?? advertised.length === 1 })) : [];
                 if (
                   !Array.isArray(agents) ||
                   !agents.length ||

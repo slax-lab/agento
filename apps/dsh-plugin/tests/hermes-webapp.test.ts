@@ -46,6 +46,7 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
       assert.equal(req.method, 'POST');
       return result({ ticket: 't' + ++tickets });
     }
+    if (path === '/gw/api/files?path=%2F') return result({path:'/',entries:[{name:'repo',is_directory:true},{name:'file'}]});
     if(path==='/gw/api/model/options')return result({providers:[{slug:'test',models:['dev:model','hidden'],unavailable_models:['hidden']}]});
     if(path==='/gw/api/sessions/old' && req.method==='PATCH'){
       let raw='';for await(const chunk of req)raw+=chunk;
@@ -86,10 +87,22 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
       const { method, id, params } = JSON.parse(data.toString());
       calls.push({ method, params });
       if (method === 'prompt.submit' && params.text === 'lost') return s.terminate();
-      const result =
-        method === 'prompt.submit'
+      const pairs = [['/goal']];
+      const result = method === 'commands.catalog' ? {
+        canon:{'/goal':'/goal','/undo':'/undo'},categories:[{name:'Session',pairs}],
+        pairs:[...pairs,['/audit','Audit']],skills:{'/audit':{}},
+      } : method === 'session.mutate' ? {
+          ...params,revision:8,execution_generation:5,model:params.payload.model,
+          target_message:{id:params.payload.target_message_id},branched_session_id:'fork',
+        } : method==='session.resume' ? {
+          session_id:params.session_id,stored_session_id:params.session_id,revision:7,execution_generation:4,
+          running:false,message_count:2,messages:[{role:'user',content:'hello',row_id:21},{role:'assistant',content:'world',row_id:22}],
+        }
+        : method === 'command.dispatch' ? params.name === 'audit' ? {type:'skill',message:'resolved '+params.arg}
+          : params.arg === 'status' ? {type:'exec',output:'No active goal.'} : {type:'send',message:params.arg}
+        : method === 'prompt.submit'
           ? { ref: { session_id: params.session_id }, admission_id: 'a' }
-          : { session_id: 'live', stored_session_id: params.session_id || 'new', execution_generation: 4 };
+          : { session_id: 'new', stored_session_id: params.session_id || 'new', execution_generation: 4 };
       s.send(JSON.stringify({ id, result }));
     });
   });
@@ -141,17 +154,38 @@ test('Webapp uses password login, refreshed cookies and one-use tickets, with di
   );
   assert.equal(tickets, 1);
   const options=await agent.deviceOptions(id);
+  assert.equal(options.selectProject,true);
+  assert.deepEqual((await agent.projectFolders(id)).folders,['repo']);
+  const controls = await agent.capabilities(id,'stored');
+  assert.equal(controls.goal,true);
+  assert.equal(controls.rollback,true);
+  assert.deepEqual(controls.skills,[{name:'audit',description:'Audit'}]);
   assert.deepEqual(options.models.map(m=>m.id),['test:dev:model']);
   assert.deepEqual((await agent.archivePage(id)).items.map(row=>row.id),['old']);
   assert.equal((await agent.unarchive(id,'old'))?.title,'Past');
   await agent.sessionAction(id,'stored','rename','Renamed');
-  assert.equal((await agent.createSession(id, '/', {model:options.models[0].id})).id, 'new');
+  assert.equal((await agent.createSession(id, '/repo', {model:options.models[0].id})).id, 'new');
   assert.equal(calls.at(-1).params.provider,'test');
   assert.equal(calls.at(-1).params.model,'dev:model');
-  await agent.send(id, 'new', 'go', 'first');
-  assert.deepEqual(calls.at(-1).params, { session_id: 'live', text: 'go', submission_id: 'first' });
+  assert.equal(calls.at(-1).params.cwd,'/repo');
+  await agent.send(id, 'new', 'go', 'first',{model:options.models[0].id,goal:'go'});
+  assert.ok(!calls.some(c=>c.method==='config.set'));
+  const pick=calls.find(c=>c.method==='session.mutate').params;
+  assert.ok(pick.request_id);
+  assert.deepEqual(pick,{request_id:pick.request_id,operation:'model',session_id:'new',
+    payload:{model:'dev:model',provider:'test'},expected_revision:7,expected_generation:4});
+  assert.deepEqual(calls.at(-2).params,{session_id:'new',name:'goal',arg:'go'});
+  assert.deepEqual(calls.at(-1).params, { session_id: 'new', text: 'go', submission_id: 'first' });
   await agent.abort(id, 'new');
-  assert.equal(calls.at(-1).params.execution_generation, 4);
+  assert.equal(calls.at(-1).params.execution_generation, 5);
+  const turn=frames[0].turns[0].turn_id;
+  await assert.rejects(agent.revert(id,'stored',turn,'stale'),/已变化/);
+  assert.equal(calls.filter(c=>c.method==='session.mutate').length,1);
+  await agent.revert(id,'stored',turn,turn);
+  const rewind=calls.find(c=>c.params.operation==='rewind').params;
+  assert.deepEqual(rewind.payload,{target_message_id:21});
+  assert.equal(rewind.session_id,'stored');
+  assert.equal((await agent.sessionAction(id,'stored','fork'))?.id,'fork');
   socket!.terminate();
   await waitFor(() => ws.clients.size === 0);
   await new Promise((resolve) => setTimeout(resolve, 25));

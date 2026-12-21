@@ -12,7 +12,7 @@ function glyph(id, trigger = false) {
     'workspace-write': [UI.PermissionIconWorkspaceWriteRegular, UI.PermissionIconWorkspaceWriteMedium],
     'full-access': [UI.PermissionIconFullAccessRegular, UI.PermissionIconFullAccessMedium],
   };
-  const Icon = icons[id]?.[trigger ? 1 : 0];
+  const Icon = icons[id === 'danger-full-access' ? 'full-access' : id]?.[trigger ? 1 : 0];
   return Icon && <Icon />;
 }
 
@@ -67,8 +67,7 @@ function AccessMenu({ provider, deviceId, cwd, permissions = [], permission, dis
     show(false);
     const option = options.find(p => p.id === id);
     if (!option || disabled || busy) return;
-    if (id === 'full-access' || id === 'bypassPermissions' ||
-        (provider === 'qwen-local' && id === 'yolo') ||
+    if (id === 'danger-full-access' || id === 'full-access' || id === 'bypassPermissions' ||
         (provider === 'hermes-local' && ['dont_ask', 'session'].includes(id)) ||
         ((provider === 'kimi' || provider === 'kimi-local') && id === 'auto')) ask(option);
     else void apply(id);

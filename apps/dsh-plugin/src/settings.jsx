@@ -348,7 +348,6 @@ function CodexConnections({ connections: c, hosts, disabled }) {
 const cloudForms = {
   'opencode-web': ['https://… · OpenCode Server', '服务密码'],
   openclaw: ['wss://… · OpenClaw Gateway', 'Gateway Token'],
-  cursor: ['', 'Cursor Cloud Agents API Key'],
   'hermes-web': ['https://… · Hermes API Server', 'API Server Key'],
 };
 
@@ -477,7 +476,7 @@ function RemoteAgents({ connections: c }) {
 
 const localCommands = {
   'codex-local': 'codex', 'kimi-local': 'kimi web', claude: 'claude',
-  opencode: 'opencode serve', 'qwen-local': 'qwen · Stream JSON', 'hermes-local': 'hermes · TUI Gateway',
+  opencode: 'opencode serve', 'hermes-local': 'hermes · TUI Gateway',
 };
 
 function LocalAgents({ connections: c }) {

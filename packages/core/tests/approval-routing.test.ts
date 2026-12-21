@@ -33,7 +33,7 @@ test('Shared questions only accept offered options and explicitly allowed free t
 });
 
 test('Artifacts on forwarded local agents must use the source computer', () => {
-  for (const provider of ['kimi-local', 'codex-local', 'claude', 'qwen-local', 'opencode', 'hermes-local']) {
+  for (const provider of ['kimi-local', 'codex-local', 'claude', 'opencode', 'hermes-local']) {
     assert.equal(artifactRoute({ provider }), 'host');
     assert.equal(artifactRoute({ provider: 'relay', sourceProvider: provider }), 'agent');
   }

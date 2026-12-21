@@ -632,14 +632,6 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           const cloud = clients[d.provider];
           if (cloud instanceof CloudAgent && ((firstSend?.workspaceRoots && !projectOptions(d).multi) || dispatch || (firstSend?.attachments?.length&&!cloud.attachmentCapabilities.files)||(cloud.kind!=='opencode-web'&&firstSend?.permission)))
             throw Error('云端连接目前仅支持文本消息');
-          if (d.provider === 'cursor' && cloud instanceof CloudAgent) {
-            const session = await cloud.launch(d.remoteId, cwd, prompt, model, firstSend);
-            const row = hub.upsert(d, session);
-            hub.userSent(row.id, Date.now());
-            dispatchJournal.update(record.id, {taskId:row.id,status:'accepted'});
-            await persistDispatch();
-            return {taskId:row.id,conversationId:row.id,deviceId,accepted:true};
-          }
           const row = await createConversation({deviceId,cwd,model,dispatch,workspaceName:firstSend?.workspaceName,workspaceId:firstSend?.workspaceId,permission:firstSend?.permission,additionalDirs:firstSend?.workspaceRoots?.slice(1)});
           created = true;
           if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
@@ -694,7 +686,7 @@ export const phoneBridge = {
 };
 function mobileWorkspace() {
   return { descriptions: preferences.descriptions || {}, workspaces: preferences.workspaces || [], dispatchTasks: dispatchJournal.rows,
-    features: ['workspaceDiff', 'compact', 'review', 'repositoryLaunch', 'projectFolders', 'projectSets', 'createPermission', 'push', ...(phoneBridge.action ? ['sidebar', 'mobileRewind','kanban','forwarding','sessionOutput'] : []), 'deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
+    features: ['workspaceDiff', 'compact', 'review', 'projectFolders', 'projectSets', 'createPermission', 'push', ...(phoneBridge.action ? ['sidebar', 'mobileRewind','kanban','forwarding','sessionOutput'] : []), 'deviceOptions', 'readState', 'sessionAction', 'createWorkspace', 'create', 'mcpStatus', 'artifact', 'quotas', 'describeDevice'] };
 }
 async function relayCommand(method: import('@agento/transport/workspace').WorkspaceMethod, p: any) {
   if(method==='forwarding'){
@@ -744,13 +736,9 @@ async function createConversation(p: any) {
         else throw Error('远程设备无法使用本机 MCP');
       }
       const client = clients[d.provider];
-      const launch = d.provider === 'cursor' && client instanceof CloudAgent;
-      const s = launch
-        ? await client.launch(d.remoteId, p.cwd, required(p.prompt, 'prompt'), options.model, options)
-        : await client.createSession(d.remoteId, p.cwd, options);
+      const s = await client.createSession(d.remoteId, p.cwd, options);
       const item = hub.upsert(d, s);
-      if (launch) hub.userSent(item.id, Date.now());
-      if (!launch && options.workspaceRoots && !d.provider.startsWith('kimi')) {
+      if (options.workspaceRoots && !d.provider.startsWith('kimi')) {
         preferences.projectRoots = {...preferences.projectRoots, [item.id]: options.workspaceRoots};
         await platformCall('preferencesSave', preferences);
       }
@@ -1011,11 +999,6 @@ async function command(method: string, p: any) {
       const cwd = required(p.cwd,'cwd',4096), text = required(p.prompt,'prompt');
       if (!cwd.startsWith('/') || d.access !== 'ready' || d.reconnecting || d.status !== 'online')
         throw Error('目标设备或目录已不可用');
-      const client = clients[d.provider];
-      if (d.provider === 'cursor' && client instanceof CloudAgent) {
-        const session = await client.launch(d.remoteId,cwd,text);
-        return hub.upsert(d,session);
-      }
       const child = await createConversation({deviceId:d.id,cwd});
       try {
         const sent = await command('send',{ key:child.id, text, messageId:base.uuid(), delegated:true }) as {key?:string} | null;

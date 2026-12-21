@@ -6,8 +6,8 @@ import { textPatch } from '@agento/core/diff';
 import type { Conversation, Turn } from '@agento/core/kimi';
 import type { ModelOption } from '@agento/core/agent';
 
-export const canCreate = (d: HubDevice, repositoryLaunch = false) =>
-  !writeBlock(d) && (!agentProfile(d).repositoryPicker || repositoryLaunch);
+export const canCreate = (d: HubDevice) =>
+  !writeBlock(d);
 export const projectOptional = (provider: string) => !!agentProfile({provider}).projectOptional;
 export const validPath = (path: string) => path.trim().startsWith('/') && !path.includes('\0');
 

@@ -253,7 +253,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           {error && <small role="alert">{error}</small>}
           {!error && loading && <small>正在读取设备…</small>}
           {!deviceError && !error && !loading && !devices.length && (
-            <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode、Claude Code 或 Qwen Code。</small>
+            <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode 或 Claude Code。</small>
           )}
           <small>
             每位成员的私聊和各群对话分别保存上下文。发送「新对话」可重新开始。

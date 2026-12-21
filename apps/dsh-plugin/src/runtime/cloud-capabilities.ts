@@ -17,17 +17,6 @@ type Features = {
 };
 const manage: SessionAction[] = ['rename', 'archive', 'fork', 'delete'];
 const providers: Record<Cloud, (host: Host) => Features> = {
-  cursor: () => ({
-    actions: ['archive', 'delete'],
-    sessionModels: true,
-    controls: {
-      plan: true,
-      steer: true,
-      images: true,
-      files: true,
-      nativeActions: ['branches', 'artifacts', 'usage'],
-    },
-  }),
   'opencode-web': () => ({
     actions: [...manage],
     workspace: true,
@@ -44,8 +33,9 @@ const providers: Record<Cloud, (host: Host) => Features> = {
   'hermes-web': ({ tui, webapp, hermes }) => {
     if (!tui && !webapp) return { actions: [], controls: {}, sessionModels: true };
     return {
-      actions: tui ? ['rename', 'delete', 'fork'] : [...manage],
+      actions: [...manage],
       workspace: tui,
+      sessionModels: true,
       controls: {
         steer: true,
         compact: true,
@@ -53,7 +43,7 @@ const providers: Record<Cloud, (host: Host) => Features> = {
         files: true,
         binaryFiles: true,
         workspaceFiles: webapp,
-        ...(tui && hermes && { ...hermes, goalControl: hermes.goal }),
+        ...(hermes && { ...hermes, goalControl: hermes.goal }),
         nativeActions: ['context', 'usage'],
       },
     };

@@ -231,7 +231,7 @@ test('stream JSON keeps the board active through tools, waits for result and nev
   assert.equal(progress()?.result?.answer, 'final result');
   assert.equal(progress()?.ownTurn, false);
   const turn = delegatedTurn(
-    { provider: 'qwen-local' },
+    { provider: 'claude' },
     entry.conversation.turns,
     (v: any) => v.turn_id === 'second',
   );

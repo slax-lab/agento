@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import type { AppStream } from '@agento/core/stdio';
 import { list, transcript } from './cloud-history';
 
-type Gateway = Pick<AppStream, 'rpc'>;
+type Gateway = Pick<AppStream, 'rpc'> & {
+  rewind?: (session:string, turn:string, tail:string, busy:()=>boolean)=>Promise<void>;
+};
 type Command = 'goal' | 'undo';
 const goalVerbs = new Map([
   ['pauseGoal', 'pause'],
@@ -17,7 +19,8 @@ async function catalog(api: Gateway) {
   const menu = await api.rpc('commands.catalog', {}, 5000);
   const names = list(menu.pairs).map((p) => String(p[0]).toLowerCase());
   const allowed = (name: Command) =>
-    !menu.warning &&
+    !menu.warning && !menu.plugin_discovery_error && !menu.plugin_commands?.[name] &&
+    !Object.hasOwn(menu.skills ?? {}, '/'+name) &&
     menu.canon?.['/' + name] === '/' + name &&
     names.filter((n) => n === '/' + name).length === 1 &&
     list(menu.categories).some(
@@ -34,7 +37,7 @@ export function hermesTurns(rows: unknown) {
     list(rows).map((row) => {
       if (row.role !== 'user') return row;
       hash = createHash('sha256')
-        .update(JSON.stringify([hash, row.text]))
+        .update(JSON.stringify([hash, row.text ?? row.content]))
         .digest('hex');
       return { ...row, id: 'hermes-' + hash };
     }),
@@ -61,7 +64,8 @@ export class HermesControls {
     readonly flags: { goal: boolean; rollback: boolean },
   ) {}
   static async discover(api: Gateway) {
-    return new HermesControls(api, await catalog(api).catch(() => ({ goal: false, rollback: false })));
+    const flags = await catalog(api).catch(() => ({ goal: false, rollback: false }));
+    return new HermesControls(api, {...flags,rollback:!!api.rewind || flags.rollback});
   }
   assertIdle(id: string) {
     if (this.locks.has(id)) throw Error('Hermes 正在更新会话，请稍后重试');
@@ -73,6 +77,26 @@ export class HermesControls {
   }
   private dispatch(session_id: string, name: Command, arg: string) {
     return this.api.rpc('command.dispatch', { session_id, name, arg });
+  }
+  async skills(session_id?: string) {
+    const menu = await this.api.rpc('commands.catalog', session_id ? {session_id} : {}, 5000);
+    if (menu.warning || menu.plugin_discovery_error) return [];
+    const pairs = list(menu.pairs);
+    return pairs.flatMap(([key, description]) => {
+      if (typeof key !== 'string' || !/^\/[\w.:-]+$/.test(key) ||
+          !Object.hasOwn(menu.skills ?? {}, key) || menu.canon?.[key] ||
+          Object.hasOwn(menu.plugin_commands ?? {},key.slice(1)) ||
+          pairs.filter(([k]) => k.toLowerCase() === key.toLowerCase()).length !== 1) return [];
+      return [{name:key.slice(1), description:String(description || '')}];
+    });
+  }
+  async skill(session_id: string, name: string, prompt: string) {
+    if (!(await this.skills(session_id)).some(s=>s.name===name)) throw Error('Hermes 技能不可用或存在同名命令');
+    const arg = prompt.trimStart().split(/\s+/)[0] === '/'+name ? prompt.trimStart().slice(name.length+1).trimStart() : prompt;
+    const result = await this.api.rpc('command.dispatch',{session_id,name,arg});
+    if (result?.type !== 'skill' || typeof result.message !== 'string' || !result.message.trim())
+      throw Error('Hermes 未返回技能内容，消息未发送');
+    return result.message;
   }
   async start(session: string, objective: string) {
     const value = objective.trim();
@@ -114,6 +138,7 @@ export class HermesControls {
     this.assertIdle(id);
     this.locks.add(id);
     try {
+      if (this.api.rewind) return await this.api.rewind(session_id, turn, tail, busy);
       await this.permit('undo');
       const read = async () => list((await this.api.rpc('session.history', { session_id })).messages);
       const active = list((await this.api.rpc('session.active_list', {})).sessions).find(

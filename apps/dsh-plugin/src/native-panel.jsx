@@ -29,8 +29,7 @@ const labels = {
   wait: '运行状态',
   items: '上下文明细',
   context: '上下文用量',
-  workflow:'工作流',
-  usage:'会话用量', dailyUsage:'今日用量',
+  usage:'会话用量',
   branches:'会话分支',
   artifacts:'会话产物',
   changes: '文件历史',
@@ -155,11 +154,6 @@ export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
               ))}
           </div>
           {!actions.length && <small>这台设备没有提供额外的会话工具</small>}
-          {op==='workflow' && result && <div className="ac-bar">
-            <span>{!result.available?'当前会话未开放工作流':result.enabled?'工作流已开启':'工作流已关闭'}</span>
-            {result.available && can(result.enabled?'disableWorkflow':'enableWorkflow') &&
-              <button onClick={()=>change(result.enabled?'disableWorkflow':'enableWorkflow')}>{result.enabled?'关闭':'开启'}</button>}
-          </div>}
           {cap.proposal && codex && (
             <Confirm
               label="生成计划执行提示"
@@ -233,7 +227,7 @@ export function NativePanel({ sid, cap, run, Confirm, openSession, insert }) {
               )}
             </>
           )}
-          {['usage','dailyUsage'].includes(op) && result && <div>{result.model && result.model + ' · '}输入 {result.input??'—'} · 输出 {result.output??'—'}
+          {op==='usage' && result && <div>{result.model && result.model + ' · '}输入 {result.input??'—'} · 输出 {result.output??'—'}
             {result.cached != null && ' · 缓存命中 ' + result.cached}
             {result.reasoning != null && ' · 推理 ' + result.reasoning}
             {result.calls != null && ' · 共 ' + result.calls + ' 次调用'}

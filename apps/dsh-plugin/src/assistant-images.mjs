@@ -5,7 +5,7 @@ import { posix } from 'node:path';
 import { artifactPath, artifactLimit, codexDeliveryPath } from '@agento/core/artifacts';
 
 const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-const supported = new Set(['codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'qwen-local', 'hermes-local','hermes-web','opencode-web', 'claude']);
+const supported = new Set(['deepseek', 'codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'hermes-local','hermes-web','opencode-web', 'claude']);
 const textBlock = text => ({ type: 'text', text });
 
 // DSH's Markdown /api/file is local to the host. A path in an imported

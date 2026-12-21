@@ -309,12 +309,6 @@ export class RelayWorkspace {
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
       }
-      case 'cloudProjects': {
-        const d = this.hub.device(str('deviceId'));
-        if (!this.bridge || !agentProfile(d).repositoryPicker || d.access !== 'ready' || d.status !== 'online' || d.browseOnly)
-          throw Error('此设备未提供仓库列表');
-        return this.bridge(method, {deviceId:d.id});
-      }
       case 'projectFolders': {
         const d = this.hub.device(str('deviceId'));
         const client = this.client(d.provider);
@@ -422,15 +416,10 @@ export class RelayWorkspace {
           if(p.additionalDirs!=null&&(!project.multi||!this.bridge))throw Error('此设备不支持多项目工作区');
           if(p.workspaceName!=null&&(!project.named||!this.bridge))throw Error('此设备不支持工作区命名');
           const additionalDirs=p.additionalDirs!=null?workspaceRoots(cwd,p.additionalDirs).slice(1):undefined;
-          const launch = agentProfile(d).repositoryPicker;
-          const prompt = launch ? str('prompt',100000) : undefined;
-          if (launch && (!this.bridge || !prompt?.trim() || p.dispatch || p.permission))
-            throw Error('请填写 Cursor 首条任务并确认发送');
           const row = this.bridge ? await this.bridge('create', { deviceId: d.id, cwd,
-            ...(launch && {prompt}),
             ...(additionalDirs?.length&&{additionalDirs}), ...(p.workspaceName!=null&&{workspaceName:workspaceName(p.workspaceName)}), ...(p.permission != null && { permission: str('permission', 100) }), model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true })
             : this.hub.upsert(d,await this.client(d.provider).createSession(d.remoteId,cwd));
-          if(!launch && row?.id && row.deviceId===d.id) this.hub.expectFirstMessage(row);
+          if(row?.id && row.deviceId===d.id) this.hub.expectFirstMessage(row);
           return row;
         } finally { r.busy.delete('create'); }
       }

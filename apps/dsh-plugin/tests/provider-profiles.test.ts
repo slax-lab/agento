@@ -17,7 +17,7 @@ test('opening a native draft before device discovery never uses stale project ca
   assert.deepEqual(projectOptions(undefined, { multiProject: true, namedWorkspaces: true }), none);
 });
 test('source protocol survives forwarding but live workspace restrictions win', () => {
-  for (const provider of ['codex-local', 'kimi-local', 'claude', 'qwen-local', 'opencode', 'hermes-local']) {
+  for (const provider of ['codex-local', 'kimi-local', 'claude', 'opencode', 'hermes-local']) {
     assert.equal(agentProfile({ provider: 'relay', sourceProvider: provider }), agentProfile({ provider }));
   }
   assert.deepEqual(projectOptions({ provider: 'kimi-local' }), { multi: true, named: true, browse: true });
@@ -117,7 +117,7 @@ test('desktop allowlist scopes same-ID image lookups and rejects unauthorized pr
   }));
   const device = (id: string) => devices.find((d) => d.id === id);
   const row = (s: string) => ({ deviceId: JSON.stringify(JSON.parse(s).slice(0, 2)), remoteId: 'demo' });
-  const scope = { deviceIds: ids, write: true };
+  const scope = { deviceIds: [JSON.stringify(['retired','localhost']), ...ids], write: true };
   const host = new DesktopHost(
     { scope: () => scope, event: () => {} } as any,
     { device, findDevice: device, session: row } as any,

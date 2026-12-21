@@ -1,13 +1,11 @@
 import { openCodeControls, openCodeInput, openCodeSkills } from './opencode-controls';
-import { CursorHistory, cursorRunning as running } from './cursor-history';
-import { cursorLaunch, cursorNative, cursorPrompt, runOptions } from './cursor-cloud';
-import { repositoryPath } from '@agento/core/repositories';
 import { cloudCapabilities, openPermissions } from './cloud-capabilities';
 import { OpenCodeHistory, openCodeFrames } from './opencode-history';
 import type {NativeRequest} from '@agento/core/session-native';
 import {serveOpenCode} from './native-local';
 import {processRPC,localAvailable} from './process';
 import {NativeEvents,answers,plan} from './native-events';
+import {projectFolders, projectPath} from '@agento/core/project-folders';
 import {artifactPath,checkedArtifact} from '@agento/core/artifacts';
 import {textAttachments} from '@agento/core/agent';
 import type {AppStream} from '@agento/core/stdio';
@@ -49,7 +47,7 @@ export function cloudConfig(kind: Cloud, input: Input): Config {
   if (!username || /[:\r\n]/.test(username) || username.length > 128) throw Error('用户名无效');
   const ws = kind === 'openclaw';
   let url: URL;
-  try { url = new URL(kind === 'cursor' ? 'https://api.cursor.com' : input.url); }
+  try { url = new URL(input.url); }
   catch { throw Error('请填写完整服务地址'); }
   const local = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
   if (url.username || url.password || url.href.includes('#') || (!ws && url.search))
@@ -144,6 +142,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     this.config={id:'localhost',username:'opencode',url,token};
   }
   private async attach(id?:string,params:object={}):Promise<string>{
+    if (this.webapp && id) return this.webapp.live(id);
     const rpc=this.tui!;
     if(id&&this.refs.has(id))return this.refs.get(id)!;
     if(id&&this.attaching.has(id))return this.attaching.get(id)!;
@@ -249,7 +248,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     this.openHistory=undefined;
     this.openCommands.clear();
     if(this.local)this.config=undefined;
-    this.tui?.close();this.tui=undefined;this.hermes=undefined;this.refs.clear();this.attaching.clear();
+    this.localRows.clear();this.tui?.close();this.tui=undefined;this.hermes=undefined;this.refs.clear();this.attaching.clear();
     this.child?.();this.child=undefined;this.startup=undefined;this.events.clear();this.runs.clear();this.active.clear();this.models=undefined;this.probe=undefined;
     this.projectCache = undefined;
     this.streams.clear();
@@ -266,7 +265,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     const c = this.config!;
     if (c.hermesAuth === 'webapp') throw mismatch();
     const authorization = this.kind === 'hermes-web' ? 'Bearer ' + c.token :
-      'Basic ' + Buffer.from(this.kind === 'cursor' ? c.token + ':' : c.username + ':' + c.token).toString('base64');
+      'Basic ' + Buffer.from(c.username + ':' + c.token).toString('base64');
     const url = new URL(c.url + path);
     if (cwd) url.searchParams.set('directory', cwd);
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(timeout)]);
@@ -298,13 +297,11 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   }
   private row(r: any): Session {
     const id = nativeId(this.kind === 'openclaw' ? r.key : r.id);
-    const repo = r.source?.repository || r.repos?.[0]?.url || r.git?.branches?.[0]?.repoUrl;
-    const cwd = this.kind==='hermes-web' ? (r.cwd||r.metadata?.cwd||this.paths.get(id)) : this.kind === 'opencode-web' ? r.directory : this.kind === 'cursor' && repo ?
-      '/' + repo.replace(/^(https?:\/\/)?github.com\//,'') : '/';
+    const cwd = this.kind==='hermes-web' ? (r.cwd||r.metadata?.cwd||this.paths.get(id)) : this.kind === 'opencode-web' ? r.directory : '/';
     if (cwd && cwd !== '/') this.paths.set(id,cwd);
     return { id, title: r.title || r.name || r.label || r.displayName || r.derivedTitle || r.preview || '',
       updated_at: timestamp(r.time?.updated ?? r.updatedAt ?? r.last_active ?? r.started_at ?? r.createdAt),
-      cwd: this.paths.get(id) || '/', ...(this.kind === 'cursor' && r.status && r.status !== 'ACTIVE' && { activity: running(r.status) ? 'turn' : 'idle' }) };
+      cwd: this.paths.get(id) || '/' };
   }
   private async inventory(cursor?: string, archived = false) {
     let rows: any[], next: string | undefined;
@@ -325,17 +322,12 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         if (result.hasMore && result.nextOffset != null) next = String(result.nextOffset);
         break;
       }
-      case 'cursor': {
-        const result = await this.http('/v1/agents?limit=50&includeArchived=' + archived + (cursor ? '&cursor=' + encode(cursor) : ''));
-        rows = list(result.items).filter(r => (r.status === 'ARCHIVED') === archived);
-        next = result.nextCursor;
-        break;
-      }
       case 'hermes-web': {
         if(this.tui){
           const limit=Number(cursor||0)+100;
           const value=await this.tui.rpc('session.list',{limit:limit+1});
           rows=list(value.sessions).slice(limit-100,limit);
+          for(const item of rows) this.localRows.set(item.id,this.row(item));
           if(value.sessions.length>limit)next=String(limit);
           break;
         }
@@ -362,23 +354,46 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     const page = await this.inventory();
     this.check(c.id);
     this.probe = page;
-    return { devices: [{device_id:c.id,alias:this.local?'本机 · '+(this.tui?'Hermes':'OpenCode'):this.kind === 'cursor' ? 'Cloud Agents' : new URL(c.url).host,status:'online'}] };
+    return { devices: [{device_id:c.id,alias:this.local?'本机 · '+(this.tui?'Hermes':'OpenCode'):new URL(c.url).host,status:'online'}] };
   }
   async sessions(device: string, cursor?: string) {
     this.check(device);
     if (!cursor && this.probe) { const page = this.probe; this.probe = undefined; return page; }
     return this.inventory(cursor);
   }
+  // session.list omits archived rows. Retain only identifiers and display
+  // metadata for archives confirmed through this connector, never messages.
+  private archiveWrites = Promise.resolve();
+  private async localArchives(): Promise<Session[]> {
+    return list(await this.store.load('hermes-archives'));
+  }
+  private async tuiArchive(id:string, archived:boolean) {
+    const rpc = this.tui!;
+    const pending = this.archiveWrites.then(async()=>{
+      if (this.tui !== rpc || this.streams.has(id)) throw Error('会话已变化或正在运行');
+      const rows = await this.localArchives();
+      const ack = await rpc.rpc('session.archive',{session_id:this.refs.get(id) || id, archived});
+      if (ack?.session_key !== id || ack.archived !== archived) throw Error('Hermes 未确认归档变更');
+      this.probe = undefined;
+      const remaining = rows.filter(r=>r.id!==id);
+      if (archived) remaining.push(this.localRows.get(id) || this.row({id,title:id}));
+      await this.store.save('hermes-archives',remaining);
+    });
+    this.archiveWrites = pending.catch(()=>{});
+    return pending;
+  }
+  private localRows = new Map<string, Session>();
   async archivePage(device: string, cursor?: string) {
     this.check(device);
-    if (!this.webapp && this.kind !== 'opencode-web' && this.kind !== 'cursor') return { items: [], has_more: false };
+    if (this.tui) return {items:await this.localArchives(),has_more:false};
+    if (!this.webapp && this.kind !== 'opencode-web') return { items: [], has_more: false };
     return this.inventory(cursor, true);
   }
   async unarchive(device: string, id: string) {
     this.check(device);
+    if (this.tui) return this.tuiArchive(id,false);
     const path = this.path(id);
     this.probe = undefined;
-    if (this.kind === 'cursor') return this.cursorAction(id, 'unarchive');
     if (this.webapp) {
       const response = await this.patchWebapp(id, { archived: false });
       const session = response.session ?? response;
@@ -399,12 +414,20 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     if (Number.isSafeInteger(revision)) this.versions.set(id, { ...version, expected_revision: revision });
     return response;
   }
+  async projectFolders(device:string, path?:string) {
+    this.check(device);
+    if (!this.webapp) throw Error('请先连接 Hermes WebApp');
+    const root = projectPath(path || '/');
+    const page = await this.webapp.http('/api/files?path='+encode(root));
+    if (!Array.isArray(page?.entries)) throw Error('Hermes 未返回目录');
+    return projectFolders(page.path || root, page.entries.filter((e:any)=>e.is_directory || e.type==='directory').map((e:any)=>e.name));
+  }
   private projectCache?: { device:string; expires:number; value:Promise<string[]> };
   async projects(device: string) {
     this.check(device);
     if (this.projectCache?.device === device && Date.now() < this.projectCache.expires) return this.projectCache.value;
     const value = this.fetchProjects(device);
-    this.projectCache = { device, expires:Date.now() + (this.kind === 'cursor' ? 300000 : 60000), value };
+    this.projectCache = { device, expires:Date.now() + (60000), value };
     return value.catch(error => {
       if (this.projectCache?.value === value) this.projectCache.expires = Date.now()+15000;
       throw error;
@@ -412,27 +435,14 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   }
   private async fetchProjects(device: string) {
     this.check(device);
-    if (this.kind === 'cursor') return list((await this.http('/v1/repositories',undefined,undefined,45000)).items)
-      .map(r => repositoryPath(r.url)).filter(Boolean);
     if (this.kind === 'opencode-web') return list(await this.http('/project')).map(r => r.worktree).filter(p => p?.startsWith('/') && p !== '/');
     return [];
-  }
-  private async cursorAction(id: string, action: SessionAction | 'unarchive') {
-    const path = this.path(id);
-    if (action !== 'archive' && action !== 'unarchive' && action !== 'delete')
-      throw Error('Cursor 未提供此会话操作');
-    const result = action === 'delete'
-      ? await this.http(path, undefined, undefined, 18000, 'DELETE')
-      : await this.http(path + '/' + action, {});
-    if (result?.id !== id) throw Error('Cursor 未确认目标会话');
-    this.probe = undefined;
   }
   async sessionAction(device:string,id:string,action:SessionAction,value?:string) {
     this.check(device);
     this.openHistory?.assertIdle(id);
     this.clawHistory?.assertIdle(id);
     this.hermes?.assertIdle(id);
-    if (this.kind === 'cursor') return this.cursorAction(id, action);
     const path = this.path(id);
     if (action === 'rename' && !value?.trim()) throw Error('请输入标题');
     if(this.kind==='opencode-web'){
@@ -449,6 +459,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       return;
     }
     if(this.tui){
+      if(action==='archive') return this.tuiArchive(id,true);
       if(action==='fork'){
         if(this.streams.has(id)||value&&value!==(await this.history(id)).at(-1)?.turn_id)
           throw Error('Hermes 仅支持分叉当前完整对话');
@@ -510,25 +521,33 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       return list((await this.claw.call('models.list',{})).models).filter(m=>m.provider && m.id)
         .map(m=>({id:m.provider+'/'+m.id,name:m.name||m.id,group:m.provider}));
     }
-    if (this.kind === 'cursor') return list((await this.http('/v1/models')).items).map(m => ({id:m.id,name:m.displayName || m.id}));
     if (this.kind !== 'opencode-web') return [];
     const data = await this.http('/provider');
     return list(data.all).filter(p => data.connected?.includes(p.id)).flatMap(p => Object.values(p.models || {}).map((m:any) =>
       ({id:p.id + '/' + m.id, name:m.name || m.id, group:p.name || p.id, ...(m.variants && Object.keys(m.variants).length && {efforts:Object.keys(m.variants)})})));
   }
+  private async discoverHermes() {
+    const web = this.webapp;
+    if (!web) return;
+    const controls = await web.controls().catch(() => undefined);
+    if (this.webapp !== web) throw mismatch();
+    if (controls) this.hermes = controls;
+  }
   async deviceOptions(device: string, refresh = false) {
     this.check(device);
+    await this.discoverHermes();
     if (refresh || !this.models || this.models.expires < Date.now())
       this.models = {expires:Date.now()+60000,request:this.catalog().catch(() => {this.models=undefined;return [];})};
     const {actions,workspace,controls}=this.features;
-    return { models:await this.models.request, actions, ...(controls.goal&&{goal:true}), workspace:!!workspace,dispatch:false, ...(controls.permissions&&{permissions:controls.permissions}) };
+    return { models:await this.models.request, actions, ...(this.webapp&&{selectProject:true}), ...(controls.goal&&{goal:true}), workspace:!!workspace,dispatch:false, ...(controls.permissions&&{permissions:controls.permissions}) };
   }
   async revert(device:string,id:string,turn:string,tail:string){
     this.check(device);
+    await this.discoverHermes();
     if(this.hermes){
       const controls=this.hermes,live=await this.attach(id);
       try{
-        await controls.rewind(id,live,turn,tail,()=>this.hermes!==controls||this.refs.get(id)!==live||
+        await controls.rewind(id,live,turn,tail,()=>this.hermes!==controls||(this.webapp ? !this.webapp.matches(id,live) : this.refs.get(id)!==live)||
           this.streams.has(id)||!!this.events.get(id)?.pending.size);
         this.events.delete(id);
       }finally{this.updates.get(id)?.()}
@@ -548,6 +567,9 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       this.events.delete(id);
     } finally { this.updates.get(id)?.(); }
   }
+  async goal(device:string,id:string,objective?:string) {
+    return this.native(device,id,'',objective ? {op:'setGoal',text:objective} : {op:'clearGoal'});
+  }
   async workspaceSkills(device:string,cwd:string) {
     this.check(device);
     if(this.kind!=='opencode-web')return [];
@@ -555,6 +577,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   }
   async capabilities(device: string, id?:string, project?:string) {
     this.check(device);
+    await this.discoverHermes();
     const {controls,sessionModels}=this.features;
     const cwd=id ? this.paths.get(id) || project : project;
     const [models,rollback,extra]=await Promise.all([
@@ -563,11 +586,12 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       this.kind==='opencode-web' && cwd ? openCodeControls(path=>this.http(path,undefined,cwd,5000)) : undefined,
     ]);
     this.check(device);
-    return {...noCapabilities(),...controls,...extra,...(rollback!=null && {rollback}),models};
+    const skills = await this.hermes?.skills().catch(()=>[]);
+    this.check(device);
+    return {...noCapabilities(),...controls,...extra,...(skills && {skills}),...(rollback!=null && {rollback}),models};
   }
   async createSession(device: string, cwd: string, options: CreateOptions = {}): Promise<Session> {
     this.check(device);
-    if (this.kind === 'cursor') throw Error('请选择 GitHub 仓库并发送第一条消息');
     if (this.kind === 'openclaw') {
       const result = await this.claw!.call('sessions.create',options.model ? {model:options.model} : {});
       return this.row({...result.entry,key:result.key});
@@ -577,22 +601,17 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       const id=await this.attach(undefined,{cwd,...(options.model&&{model:rest.join(':')||provider,...(rest.length&&{provider})})});
       return this.row({id,cwd,createdAt:Date.now()});
     }
-    if (this.webapp) return this.row({id:await this.webapp.create(options.model),createdAt:Date.now()});
+    if (this.webapp) {
+      const path = cwd && cwd !== '/' ? projectPath(cwd) : undefined;
+      return this.row({id:await this.webapp.create(options.model,undefined,path),cwd:path,createdAt:Date.now()});
+    }
     if (this.kind === 'hermes-web') return this.row((await this.http('/api/sessions', {})).session);
     if (!cwd.startsWith('/') || cwd.includes('\0')) throw Error('请填写 OpenCode 远程项目绝对路径');
     return this.row(await this.http('/session', options.permission?{permission:permissionRules(options.permission)}:{}, cwd));
   }
-  // Cursor allocates the real agent ID only after accepting the first prompt.
-  async launch(device: string, cwd: string, text: string, model?: string, options: SendOptions = {}) {
-    this.check(device);
-    if (this.kind !== 'cursor') throw mismatch();
-    const body = cursorLaunch(cwd, text, { ...options, model });
-    const {agent} = await this.http('/v1/agents', body, undefined, 60000);
-    return this.row({...agent, source:{repository:body.repos[0].url},status:'CREATING'});
-  }
   private path(id: string) {
     const key = encode(nativeId(id));
-    return this.kind === 'hermes-web' ? '/api/sessions/' + key : this.kind === 'cursor' ? '/v1/agents/' + key : '/session/' + key;
+    return this.kind === 'hermes-web' ? '/api/sessions/' + key : '/session/' + key;
   }
   private async startHermes(id:string,text:string,messageId:string,attachments:import('@agento/core/agent').Attachment[]=[],goal?:string) {
     if (this.streams.has(id)) throw Error('Hermes 正在回复');
@@ -615,7 +634,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
             if(!['streaming','queued','steered','redirected'].includes(ack?.status))throw Error('Hermes 未确认接收，请检查会话');
           });
         }
-        return await this.webapp!.send(id, text, messageId,attachments,prepared);
+        return await this.webapp!.send(id, text, messageId,attachments,prepared,goal);
       }
       catch (e) {
         if (this.streams.get(id) === run) this.streams.delete(id);
@@ -663,6 +682,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     if(this.events.get(id)?.pending.size)throw Error('请先处理当前会话的待回答或审批请求');
     if(!text.trim()&&!options.attachments?.length)throw Error('请输入消息或添加附件');
     if(options.attachments?.length&&!this.attachmentCapabilities.files)throw Error('该连接目前仅支持文本消息');
+    if (options.goal || options.skill) await this.discoverHermes();
     if(options.goal&&!this.features.controls.goal)throw Error('该连接未声明目标模式');
     const path = this.path(id);
     switch (this.kind) {
@@ -681,10 +701,23 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         if(sent?.runId)this.runs.set(sent.runId,id);
         this.active.add(id);
         break;
-      case 'cursor':
-        await this.http(path + '/runs', runOptions(text,options));
-        break;
       case 'hermes-web':
+        if (options.model && (this.webapp || this.tui)) {
+          const pick = options.model.match(/^([a-zA-Z0-9._-]+):([^\s]+)$/);
+          const catalog = await this.deviceOptions(device);
+          if (!pick || pick[1].startsWith('-') || pick[2].startsWith('-') ||
+              !catalog.models.some(m => m.id === options.model)) throw Error('Hermes 模型不可用，请刷新');
+          const result = this.webapp ? await this.webapp.setModel(id,pick[1],pick[2]) : await this.hermesCall(id, 'config.set', {
+            key: 'model', value: pick[2] + ' --provider ' + pick[1] + ' --session',
+          });
+          if (result?.confirm_required) throw Error('请先在 Hermes 中确认该模型的费用');
+          if (result?.key !== 'model' || result.scope !== 'session' || result.deferred || !result.value)
+            throw Error('Hermes 尚未确认当前会话的模型，消息未发送');
+        }
+        if (options.skill) {
+          if (!this.hermes) throw Error('此连接未提供 Hermes 技能');
+          text = await this.hermes.skill(await this.attach(id),options.skill.name,text);
+        }
         await this.startHermes(id,text,messageId,options.attachments,options.goal);
         break;
       case 'opencode-web': {
@@ -724,10 +757,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     const path = this.path(id);
     if (this.kind === 'openclaw') await this.claw!.call('chat.abort',{sessionKey:id});
     else if (this.kind === 'opencode-web') await this.http(path + '/abort',{},this.paths.get(id));
-    else if (this.kind === 'cursor') {
-      const run = (await this.http(path + '/runs?limit=1')).items[0];
-      if (run && running(run.status)) await this.http(path + '/runs/' + encode(nativeId(run.id)) + '/cancel',{});
-    } else if(this.tui)await this.tui.rpc('session.interrupt',{session_id:await this.attach(id)});
+    else if(this.tui)await this.tui.rpc('session.interrupt',{session_id:await this.attach(id)});
     else if (this.webapp) {
       const run = this.streams.get(id);
       await this.webapp.interrupt(id);
@@ -768,13 +798,14 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     state.pending.delete(key);
     this.updates.get(id)?.();
   }
-  private async hermesCall(id:string,method:'session.compress'|'session.context_breakdown'|'session.usage',params:object={}){
+  private async hermesCall(id:string,method:'config.set'|'session.compress'|'session.context_breakdown'|'session.usage',params:object={}){
     if(this.webapp)return this.webapp.sessionCall(id,method,params);
     if(this.tui)return this.tui.rpc(method,{...params,session_id:await this.attach(id)});
     throw Error('此连接不支持 Hermes 会话控制');
   }
   async native(device:string,id:string,_cwd:string,req:NativeRequest){
     this.check(device);
+    await this.discoverHermes();
     if(this.hermes&&['getGoal','setGoal','clearGoal','pauseGoal','resumeGoal','completeGoal'].includes(req.op)){
       const controls=this.hermes;
       const live=await this.attach(id);
@@ -784,13 +815,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       const result=await controls.update(live,req.op,req.text);
       this.updates.get(id)?.();
       return result;
-    }
-    if (this.kind === 'cursor') {
-      const signal = this.lifetime.signal;
-      return cursorNative((...args) => {
-        signal.throwIfAborted();
-        return this.http(...args);
-      }, id, this.path(id), req, signal);
     }
     if(req.op==='branches'&&this.claw?.supports('sessions.branches.list')){
       const result=await this.claw.call('sessions.branches.list',{sessionKey:id});
@@ -839,13 +863,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     this.updates.get(id)?.();
   }
   async steer(device:string,id:string,text:string,_messageId?:string,options:SendOptions={}){
-    if (this.kind === 'cursor') {
-      this.check(device);
-      const ack = await this.http(this.path(id) + '/runs', {prompt:cursorPrompt(text,options),delivery:'steer'});
-      if (!['queued','steered'].includes(ack?.delivery)) throw Error('Cursor 未确认追加消息');
-      this.updates.get(id)?.();
-      return {accepted:true,delivery:ack.delivery};
-    }
     if(options.attachments?.length)throw Error('Hermes 插话仅支持文字，请在下一轮发送附件');
     this.check(device);
     if(!this.streams.has(id)||!this.tui&&!this.webapp)throw Error('此会话当前不能插话');
@@ -909,7 +926,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
   private async history(id: string, observed?: (frames:Frame[])=>void) {
     const path = this.path(id);
     switch (this.kind) {
-      case 'cursor': throw Error('请使用 Cursor 运行历史');
       case 'openclaw': {
         const page = await this.claw!.call('chat.history',{sessionKey:id,limit:200});
         if(this.updates.has(id))void this.claw!.subscribe(id);
@@ -925,8 +941,15 @@ export class CloudAgent implements HubAdapter, ChatAgent {
           }
           return hermesTurns(rows.messages);
         }
-        return transcript(this.webapp ? await this.webapp.messages(id)
-        : (await this.http(path+'/messages')).data,false);
+        if (this.webapp) {
+          const messages = await this.webapp.messages(id);
+          if (observed && this.hermes?.flags.goal && this.webapp.isAttached(id)) {
+            const goal = await this.hermes.status(await this.attach(id)).catch(() => undefined);
+            if (goal !== undefined) observed([{type:'goal',goal}]);
+          }
+          return hermesTurns(messages);
+        }
+        return transcript((await this.http(path+'/messages')).data,false);
       }
       case 'opencode-web': {
         const cwd = this.paths.get(id);
@@ -954,21 +977,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       clearTimeout(timer);
       scheduled = true; timer = setTimeout(read, 180);
     };
-    const cursor = this.kind === 'cursor' ? new CursorHistory(
-      this.path(id),
-      async path => { signal.throwIfAborted(); return this.http(path); },
-      async (path, stop, lastEvent) => {
-        signal.throwIfAborted();
-        const config = this.check(device);
-        return fetch(config.url + path, {
-          headers: { Authorization: 'Basic ' + Buffer.from(config.token + ':').toString('base64'),
-            Accept: 'text/event-stream', ...(lastEvent && {'Last-Event-ID': lastEvent}) },
-          redirect: 'error', signal: AbortSignal.any([signal, stop]),
-        });
-      },
-      refresh,
-      event => { if (!stopped && !signal.aborted) frame({...event, session_id:id,agent_id:'main'}); }
-    ) : undefined;
     const read = async () => {
       if (stopped || signal.aborted) return;
       scheduled = false; pending = true;
@@ -976,7 +984,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
       try {
         const run = this.streams.get(id);
         let metadata:Frame[]=[];
-        if (!run || !cached) cached = cursor ? await cursor.read() : await this.history(id,frames=>{metadata=frames;});
+        if (!run || !cached) cached = await this.history(id,frames=>{metadata=frames;});
         let turns = cached;
         if (run && this.streams.get(id) === run) {
           const last=cached.at(-1);
@@ -1003,7 +1011,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
           const extras=[...state.items.values()].filter(i=>!last.items.some(x=>x.item_id===i.item_id));
           if(extras.length)turns=[...turns.slice(0,-1),{...last,items:[...last.items,...extras]}];
         }
-        if (turns.at(-1)?.status === 'running') delay = this.kind === 'cursor' ? 5000 : 1800;
+        if (turns.at(-1)?.status === 'running') delay = 1800;
         const next = JSON.stringify(turns);
         if (!connected) status('已连接');
         if (next !== previous || !connected)
@@ -1052,6 +1060,6 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     };
     this.updates.set(id, refresh);
     void read();
-    return () => { stopped = true; cursor?.close(); clearTimeout(timer); if (this.updates.get(id) === refresh){ this.updates.delete(id);this.claw?.unsubscribe(id);if(this.claw)this.events.get(id)?.pending.clear();} };
+    return () => { stopped = true; clearTimeout(timer); if (this.updates.get(id) === refresh){ this.updates.delete(id);this.claw?.unsubscribe(id);if(this.claw)this.events.get(id)?.pending.clear();} };
   }
 }

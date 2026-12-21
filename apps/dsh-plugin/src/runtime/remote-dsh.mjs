@@ -23,6 +23,21 @@ export function remoteTransport() {
     'session/rename',
     'session/fork',
     'session/modelCatalog',
+    'models/catalog',
+    'permissionPresets/catalog',
+    'permissionPresets/set',
+    'skills/list',
+    'commands/list',
+    'commands/execute',
+    'goals/get',
+    'goals/create',
+    'goals/edit',
+    'goals/complete',
+    'goals/pause',
+    'goals/resume',
+    'goals/clear',
+    'workspaceFiles/list',
+    'workspaceFiles/readBytes',
     'session/selectModel',
   ]);
   const output = (value) => {
@@ -181,6 +196,10 @@ export function remoteTransport() {
     }
     if (method === 'call') {
       if (!allowed.has(p.endpoint)) throw new Error('不支持的 DSH 操作');
+      if (p.endpoint === 'commands/execute' &&
+          (!['/compact','/plan','/plan off'].includes(p.args?.line) ||
+           !Array.isArray(p.args?.submittedAttachments) || p.args.submittedAttachments.length))
+        throw Error('不支持的 DSH 命令');
       const rpcId = randomUUID();
       let response;
       try {
@@ -204,6 +223,18 @@ export function remoteTransport() {
         await response.body?.cancel();
         if (response.status === 401) disconnect();
         throw new Error('DSH 请求失败：' + response.status);
+      }
+      if (p.endpoint === 'workspaceFiles/readBytes' && response.headers.get('content-type')?.startsWith('multipart/')) {
+        const parts = await response.formData();
+        const full = JSON.parse(String(parts.get('metadata')));
+        const attachment = full.attachments?.[0];
+        const blob = parts.get(attachment?.part);
+        const value = full.result?.value;
+        if (full.rpcId !== rpcId || !full.result?.ok || full.attachments.length !== 1 ||
+            attachment?.codec !== 'bytes' || JSON.stringify(attachment.path) !== '["data"]' ||
+            !(blob instanceof Blob) || blob.size !== value?.bytes || blob.size > 8 * 1024 * 1024 ||
+            value.offset !== 0 || !value.eof) throw Error('DSH 文件不完整或超过预览上限');
+        return { dataBase64: Buffer.from(await blob.arrayBuffer()).toString('base64') };
       }
       const full = await response.json();
       if (full.rpcId !== rpcId || !full.result?.ok)

@@ -20,7 +20,6 @@ test('cloud credentials stay bound to the configured endpoint',()=>{
   for(const url of ['http://example.org','https://u:pass@example.org','https://example.org?secret=x','file:///tmp/x','https://example.org/#token']){
     assert.throws(()=>cloudConfig('opencode-web',{url,token:'fake'}));
   }
-  assert.equal(cloudConfig('cursor',{url:'https://other.example', token:'fake'}).url,'https://api.cursor.com');
   assert.throws(()=>cloudConfig('openclaw',{url:'ws://remote.local',token:'fake'}));
 });
 
@@ -96,40 +95,6 @@ test('native history groups assistant and tool events under the same prompt',()=
  assert.deepEqual(turns.map(t=>t.status),['ended','running']);
  assert.deepEqual(turns[0].items.map(i=>i.type),['user_message','tool_call','assistant_message']);
  assert.equal(turns[1].items[1].text,'answer');
-});
-
-test('Cursor uses the provider agent id, one launch, cached repos, v1 runs and full conversation history',async t=>{
- const client=new CloudAgent('cursor',store()),calls:string[]=[];
- const bodies:any[]=[];
- t.mock.method(globalThis,'fetch',async (url:URL,opts:any)=>{
-   assert.equal(url.origin,'https://api.cursor.com');
-   calls.push(url.pathname);
-   if(opts.body)bodies.push(JSON.parse(opts.body));
-   const agent={id:'bc01',name:'cloud'};
-   const result:Record<string,any>={
-    '/v1/agents':opts.body?{agent}:{items:[agent]},
-    '/v1/agents/bc01/runs':opts.body?{run:{id:'r'}}:{items:[{status:'FINISHED'}]},
-    '/v1/repositories':{items:[{url:'https://github.com/org/repo'}]},
-    '/v0/agents/bc01/conversation':{messages:[{id:'x',type:'user_message',text:'first'},{id:'y',type:'assistant_message',text:'done'}]},
-   };
-   return Response.json(result[url.pathname]);
- });
- await client.configure({url:'',token:'fake'});
- const device=(await client.devices()).devices[0].device_id;
- await Promise.all([client.projects(device),client.projects(device)]);
- assert.equal(calls.filter(p=>p==='/v1/repositories').length,1);
- await assert.rejects(client.launch(device,'/tmp/project/local','bad'));
- const row=await client.launch(device,'/org/repo','first','model');
- assert.equal(row.id,'bc01');
- assert.deepEqual(bodies[0],{repos:[{url:'https://github.com/org/repo'}],prompt:{text:'first'},model:{id:'model'}});
- await client.send(device,row.id,'again','2');
- assert.deepEqual(bodies[1],{prompt:{text:'again'}});
- await new Promise<void>((resolve,reject)=>{
-   const off=client.watch(device,row.id,f=>{
-     off();try{assert.equal(f.turns[0].items[1].text,'done');resolve()}catch(e){reject(e)}
-   },()=>{});
- });
- client.suspend();
 });
 
 test('Hermes consumes split SSE frames and never acknowledges a missing run',async()=>{

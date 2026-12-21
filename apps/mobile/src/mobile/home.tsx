@@ -65,8 +65,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     id: s.id, label: s.title, detail: (s.folder ? (s.folder.pinned ? '置顶文件夹 · ' : '文件夹 · ') : '') + s.data.length + ' 条对话',
   }))], [allSections]);
   const chooseGroup = (grouping: ListGrouping) => { setGroup(''); prefs.set({ grouping }); };
-  const repositoryLaunch = useRelayState(s => s.workspace.features.includes('repositoryLaunch'));
-  const ready = snapshot.devices.filter(d=>canCreate(d, repositoryLaunch)).length;
+  const ready = snapshot.devices.filter(canCreate).length;
   const create = () => {
     // A named device/Agent scope must never silently create on a different machine.
     const target = group.startsWith('agent/') ? group.slice(6) : group.startsWith('host/') ? group : prefs.scope;
