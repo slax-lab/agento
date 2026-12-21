@@ -18,7 +18,7 @@ type Shared = { capabilities?: Frame; lock?: Frame; provider?: string; device: s
 export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiveConnection(device: string): boolean } {
   const entries = new Map<string, Shared>(), watch = client.watch.bind(client), older = client.older.bind(client), answer = client.answer.bind(client);
   const identity = (device: string, session?: string) => JSON.stringify([device, session]);
-  client.watch = (device, session, onFrame, onStatus) => {
+  client.watch = (device, session, onFrame, onStatus, progressive) => {
     const key = identity(device, session), listener = { frame: onFrame, status: onStatus };
     let entry = entries.get(key);
     if (!entry) {
@@ -33,7 +33,7 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
           if (frame.type === 'turns') { current.pages.clear(); current.provider = frame.provider; }
         }
         for (const l of current.listeners) l.frame(frame);
-      }, status => { current.status = status; for (const l of current.listeners) l.status(status); });
+      }, status => { current.status = status; for (const l of current.listeners) l.status(status); }, progressive);
     } else {
       entry.listeners.add(listener); onStatus(entry.status);
       const c = entry.conversation;
@@ -47,7 +47,15 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
       if (c.queueRevision) onFrame({ type: 'queue.changed', session_id: session });
       if (c.tower != null || c.profileRevision != null || c.model || c.effort || c.permission || c.planMode != null || c.swarm != null)
         onFrame({ type: 'model', session_id: session, agent_id: 'main', model: c.model, effort: c.effort, permission: c.permission, plan_mode: c.planMode, swarm_mode: c.swarm, tower_mode: c.tower, profile_revision: c.profileRevision });
-      if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, provider: entry.provider, turns: c.turns, has_more: c.hasMore });
+      if (c.agentId) {
+        const header = { type: 'turns', session_id: session, agent_id: c.agentId, provider: entry.provider, has_more: c.hasMore };
+        // Joining an already open thread must not send its entire tool history in the first frame.
+        if (progressive && entry.provider === 'codex') {
+          const turns = c.turns.map(t => ({ ...t, items: t.items.filter(item => item.type === 'user_message').slice(0, 1), items_complete: false }));
+          onFrame({ ...header, turns });
+          for (const turn of [...c.turns].reverse()) onFrame({ ...header, history_replay: false, turns: [turn] });
+        } else onFrame({ ...header, turns: c.turns });
+      }
       // task.list replaces a single owner's tasks. Flattening all owners into
       // "main" loses child tasks and can conflate two unrelated task IDs.
       for (const task of [...(c.endedTasks || [])].reverse().concat(c.tasks || []))
@@ -92,7 +100,7 @@ export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiv
   });
 }
 
-export type WorkspaceMethod = 'workspaceDiff' | 'compact' | 'review' | 'send' | 'steer' | 'stop' | 'answer' | 'cloudProjects' | 'sessionOutput' | 'kanban' | 'forwarding' | 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
+export type WorkspaceMethod = 'sessionTools' | 'schedules' | 'workspaceDiff' | 'compact' | 'review' | 'send' | 'steer' | 'stop' | 'answer' | 'cloudProjects' | 'sessionOutput' | 'kanban' | 'forwarding' | 'sidebar' | 'mobileRewind' | 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
@@ -318,6 +326,32 @@ export class RelayWorkspace {
         const current = this.hub.device(d.id);
         if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId) throw Error('设备连接已变化');
         return listing;
+      }
+      case 'schedules': {
+        if(!this.bridge)throw Error('请更新 Mac 插件');
+        const action=str('action',32);
+        if(action==='schedules' && Number.isSafeInteger(p.offset??0) && (p.offset??0)>=0)
+          return this.bridge(method,{action,offset:p.offset??0});
+        const id=str('id',512);
+        if(!id||p.confirm!==id)throw Error('请确认定时任务操作');
+        if(action==='runSchedule')return this.bridge(method,{action,id});
+        const expectedUpdatedAt=p.expectedUpdatedAt;
+        if(expectedUpdatedAt!==null && !Number.isFinite(expectedUpdatedAt) && typeof expectedUpdatedAt!=='string')
+          throw Error('请刷新定时任务');
+        if(action==='editSchedule' && typeof p.active==='boolean')return this.bridge(method,{action,id,expectedUpdatedAt,patch:{active:p.active}});
+        throw Error('无效的定时操作');
+      }
+      case 'sessionTools': {
+        if(!this.bridge)throw Error('请更新 Mac 插件');
+        const key=str('key'), row=this.hub.session(key), d=this.hub.device(row.deviceId);
+        if(d.access!=='ready'||d.status!=='online')throw Error('设备尚未连接');
+        const op=str('op',32);
+        const cursor=p.cursor==null?undefined:Number.isSafeInteger(p.cursor)?p.cursor:str('cursor');
+        if(op==='child')return this.bridge(method,{key,action:op,child:str('child',512),cursor});
+        if(op==='job')return this.bridge(method,{key,action:op,op:'watch',id:str('id',2048)});
+        if(!['timeline','plugins','search','branches','queue','voices','attachments','realtime'].includes(op))
+          throw Error('不支持该会话操作');
+        return this.bridge(method,{key,op,cursor,...(op==='search'&&{text:str('text',500)})});
       }
       case 'kanban': case 'forwarding': {
         if(!this.bridge)throw Error('请更新 Mac 插件');

@@ -149,7 +149,7 @@ export class SessionSource {
   archives = new RemoteArchives(this);
   delegated = new Set();
   hidden(id) {
-    return this.delegated.has(id) && enabled(this.preferences?.state, 'hideDelegated');
+    return !!this.rows.get(id)?.row.layout?.hidden || this.delegated.has(id) && enabled(this.preferences?.state, 'hideDelegated');
   }
   recordDelegated(ids) {
     if (this.disposed) return;
@@ -634,6 +634,10 @@ export class SessionSource {
         if (permission) this.controls.set(id, { permission });
         else this.controls.delete(id);
       }
+      if (old?.row.layout !== row.layout && JSON.stringify(old?.row.layout)!==JSON.stringify(row.layout)) {
+        changed=true;
+        if(!!old?.row.layout?.hidden!==!!row.layout?.hidden)changes.set(id,old?.summary);
+      }
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       const previous = old?.summary;
       if (previous && previous.projections.values.title !== title)
@@ -715,7 +719,7 @@ export class SessionSource {
     this.recovery?.check();
     this.notifyIndex();
     if (this.archives.reconcile(devices, changes)) changed = true;
-    for (const id of changes.keys()) if (this.hidden(id)) changes.delete(id);
+    for (const id of changes.keys()) if (this.hidden(id) && !this.rows.get(id)?.row.layout?.hidden) changes.delete(id);
     this.announceRows(changes);
     for (const id of this.queues.keys()) {
       if (!next.has(id)) this.queues.delete(id);

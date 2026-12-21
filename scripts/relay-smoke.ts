@@ -141,7 +141,15 @@ const remoteCodex=agent('Remote Codex');
 remoteCodex.devices=async()=>({devices:['north','south'].map(device_id=>({device_id,alias:device_id,status:'online',pairing:'paired' as const}))});
 remoteCodex.goal=async(device,id,text)=>[device,id,text];
 remoteCodex.projectFolders=async device=>({path:'/'+device,folders:[],truncated:false});
-const bridgeAgents={...agents,codex:remoteCodex};
+const moreAdapters = Object.fromEntries(['kimi','opencode-web','hermes-web','openclaw','deepseek'].map(provider=>{
+  const api=agent(provider);
+  api.devices=async()=>({devices:[{device_id:'host-'+provider,alias:provider,status:'online',pairing:'paired' as const}]});
+  api.native=async(device,id,_cwd,p)=>[device,id,p.op];
+  api.controls=async()=>({...noCapabilities(),nativeActions:['usage','context','timeline','branches','artifacts']});
+  Object.assign(api,{schedule:async(d:string,m:string)=>[d,m]});
+  return [provider,api];
+}));
+const bridgeAgents={...agents,codex:remoteCodex,...moreAdapters};
 const desktopHub:AgentHub=new AgentHub(bridgeAgents,()=>desktopHost.syncTitles());
 const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as any,async(method,p)=>{
   if (method === 'readState') {
@@ -155,10 +163,12 @@ const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as an
     return true;
   }
   if(method==='deviceOptions') return {models:[],actions:[],goal:true,dispatch:false,workspace:true};
-  const target=agents[(p.key?desktopHub.session(p.key):desktopHub.device(p.deviceId)).provider as keyof typeof agents];
+  const dest=desktopHub.device(p.key?desktopHub.session(p.key).deviceId:p.deviceId);
+  const target=bridgeAgents[dest.provider as keyof typeof bridgeAgents];
+  if(method==='cloudProjects')return [dest.remoteId];
   if (p.messageId === 'large-steer' || p.messageId === 'relay-write')
     assert.equal(p.options.attachments[0].data === largeFile, true);
-  if(method==='send')return target.send('localhost','demo',p.text,p.messageId,p.options);
+  if(method==='send')return target.send(dest.remoteId,'demo',p.text,p.messageId,p.options);
   if(method==='create')return desktopHub.upsert(desktopHub.device(p.deviceId),await target.createSession('localhost',p.cwd));
   if(['review','compact','rollback','steer'].includes(method)){
     assert.equal(p.key, JSON.stringify(['codex-local','localhost','demo']));
@@ -166,6 +176,7 @@ const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as an
   }
   throw Error('Unexpected method');
 });
+desktopHost.recordedUsage=row=>[row.deviceId];
 desktopHost.activity = async request => request;
 for (const [name, adapter] of Object.entries(agents)) {
   adapter.archivePage = async () => ({ items: [{ id:'archived', title:name, updated_at:new Date().toISOString() }], has_more:false });
@@ -341,7 +352,9 @@ try {
         assert.equal((await desktop.sessions(codex)).items.some((s:Session)=>s.id==='archived'),false);
       } else {
         await assert.rejects(desktop.unarchive(kimi,'archived'),/仅可浏览/);
-        await assert.rejects(desktop.call(codex,'activity',{id:'demo',request}),/仅可浏览/);
+        assert.deepEqual(await desktop.call(codex,'activity',{id:'demo',request}),
+          {action:'child',key:JSON.stringify(['codex-local','localhost','demo']),child:'sub'});
+        await assert.rejects(desktop.call(codex,'activity',{id:'demo',request:{action:'job',op:'stop',id:'x',confirm:'x'}}),/仅可浏览/);
       }
       const left:Frame[]=[],right:Frame[]=[];
       const stopLeft=desktop.watch(codex,'demo',f=>left.push(f),()=>{});
@@ -448,7 +461,7 @@ try {
     }finally{for(const stop of stopGoals)stop()}
     console.log('PASS: independent Claude and Hermes goals over the same pairing and session ID.');
     console.log('PASS: five agents restored after restart, one removed, four still writable with unchanged IDs.');
-    const remotes=desktopHost.shareable().filter(d=>d.remote);
+    const remotes=desktopHost.shareable().filter(d=>d.remote && d.provider==='codex');
     assert.equal(remotes.length,2);
     const [north,south]=remotes.map(r=>r.id);
     const board = new Board(':memory:');
@@ -496,6 +509,31 @@ try {
     assert.equal((await control('schedules')).total,0);
     board.db.close();
     console.log('PASS: independent remote Codex targets, directory routing, reordered grants and automation revocation.');
+    const additional=desktopHost.shareable().filter(d=>d.remote && d.provider!=='codex');
+    assert.equal(additional.length,5);
+    const ids=additional.map(x=>x.id);
+    await desktopHost.update(complete.id,ids,ids,true);
+    await waitFor(()=>desktop.list()[0]?.agents?.length===5,'remote adapters');
+    const forwardedDevices=(await desktop.devices()).devices;
+    for(const x of additional){
+      await desktopHub.loadDevice(x.id);
+      const device=forwardedDevices.find(d=>d.host_name===x.provider)!.device_id;
+      const origin='host-'+x.provider;
+      assert.equal((await desktop.sessions(device)).items[0].id,'demo');
+      assert.deepEqual(await desktop.native(device,'demo','/',{op:'usage'}),[origin,'demo','usage']);
+      assert.deepEqual(await desktop.call(device,'recordedUsage',{id:'demo'}),[x.id]);
+      await desktop.send(device,'demo','hello','test-'+x.provider);
+      if(x.provider==='opencode-web')assert.deepEqual(await desktop.call(device,'cloudProjects'),[origin]);
+    }
+    const dsh=forwardedDevices.find(d=>d.host_name==='deepseek')!.device_id;
+    const schedules=()=>desktop.call(dsh,'schedule',{method:'list'});
+    await assert.rejects(schedules(),/权限/);
+    await desktopHost.update(complete.id,ids,ids,true,{remoteSchedules:true});
+    await waitFor(()=>desktop.list()[0]?.remoteSchedules===true,'schedule access');
+    assert.deepEqual(await schedules(),['host-deepseek','list']);
+    await desktopHost.update(complete.id,ids,ids,true);
+    await assert.rejects(schedules(),/权限/);
+    console.log('PASS: Kimi, OpenCode Web, Hermes Web, OpenClaw and DSH Web routing and opt-in scheduling.');
     await host.revoke(complete.id);
     await waitFor(()=>!!desktop.list()[0]?.error,'full revoke');
     await desktop.remove(complete.id);

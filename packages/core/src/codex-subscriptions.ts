@@ -128,19 +128,30 @@ export class CodexSubscriptions {
   }
 }
 
-// A passive view follows changes from the existing device index. Poll only
-// while an external turn runs, and never overlap reads or apply a stale page
+// A passive view follows the device index. While a paired viewer is present
+// also check for missed events. Never overlap reads or apply a stale page
 // after the user starts writing, closes the view or reconnects.
 export class CodexHistoryReader {
   private timer?: ReturnType<typeof setTimeout>;
   private reading = false;
+  private again = 0;
   private stopped = false;
   constructor(
     private updated: number,
     private paused: () => boolean,
     private read: () => Promise<any>,
     private apply: (page: any) => boolean,
+    private passive: () => boolean = () => false,
   ) {}
+  // A different app-server can start writing without an item event on our
+  // socket. Recheck only visible readers, never acquire a writer on idle.
+  private waitingIdle = false;
+  idle() {
+    if(!this.passive()||this.stopped||this.timer||this.reading||this.paused())return;
+    this.waitingIdle=true;
+    this.timer=setTimeout(()=>void this.update(),8000);
+    this.timer.unref?.();
+  }
   close() {
     this.stopped = true;
     clearTimeout(this.timer);
@@ -149,15 +160,18 @@ export class CodexHistoryReader {
     if (this.stopped || this.paused()) return;
     const changed = stamp > this.updated;
     if (!changed && !running) return;
-    if (this.reading) return;
-    if (this.timer && !changed) return;
+    if (this.reading) { if(changed)this.again=Math.max(this.again,stamp); return; }
+    if (this.timer && !changed && !this.waitingIdle) return;
+    this.waitingIdle = false;
     this.updated = Math.max(this.updated, stamp);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.update(), changed ? 100 : 3000);
   }
   private async update() {
     this.timer = undefined;
-    if (this.stopped || this.paused()) return;
+    const idle = this.waitingIdle;
+    this.waitingIdle = false;
+    if (this.stopped || this.paused() || (idle && !this.passive())) return;
     this.reading = true;
     let running = false;
     try {
@@ -169,6 +183,9 @@ export class CodexHistoryReader {
     } finally {
       this.reading = false;
     }
-    if (running) this.refresh(0, true);
+    const next=this.again;
+    this.again=0;
+    if (next || running) this.refresh(next, running);
+    else this.idle();
   }
 }

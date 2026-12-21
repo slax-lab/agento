@@ -4,14 +4,7 @@ import { configure, rules, matches, limit } from './automation.mjs';
 export function phoneBoard(ctx, b, input) {
   const { action, id, rev } = input;
   if (action === 'review') {
-    if (!Number.isSafeInteger(rev) || !['accept', 'return'].includes(input.decision))
-      throw Error('无效的验收操作');
-    b.tx(() => {
-      const c = b.card(id, rev);
-      if (c.stage !== 'review' || c.run?.live || c.automation?.pending) throw Error('当前任务无法验收');
-      b.move(c, input.decision === 'accept' ? 'done' : 'todo');
-      b.note(id, input.decision === 'accept' ? '手机通过验收' : '手机退回待办');
-    });
+    reviewCard(b, input, '手机');
   } else if (action === 'moveRule' || action === 'setConcurrency') {
     if (b.revision !== input.revision) throw Error('规则已变更，请刷新');
     configure(ctx, b, input);
@@ -54,7 +47,7 @@ export function phoneBoard(ctx, b, input) {
       id: c.id,
       rev: c.rev,
       title: c.title,
-      waitingFor:c.dependency&&b.card(c.dependency).stage!=='done'?c.dependency:undefined,
+      waitingFor: c.dependency && b.card(c.dependency).stage !== 'done' ? c.dependency : undefined,
       stage: c.stage,
       status: c.run?.status,
       reviewable: c.stage === 'review' && !c.run?.live && !c.automation?.pending,
@@ -71,4 +64,16 @@ export function phoneBoard(ctx, b, input) {
           : [],
     })),
   };
+}
+
+export function reviewCard(b, input, origin) {
+  const { id, rev } = input;
+  if (!Number.isSafeInteger(rev) || !['accept', 'return'].includes(input.decision))
+    throw Error('无效的验收操作');
+  b.tx(() => {
+    const c = b.card(id, rev);
+    if (c.stage !== 'review' || c.run?.live || c.automation?.pending) throw Error('当前任务无法验收');
+    b.move(c, input.decision === 'accept' ? 'done' : 'todo');
+    b.note(id, input.decision === 'accept' ? origin + '通过验收' : origin + '退回待办');
+  });
 }

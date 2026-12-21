@@ -1,3 +1,6 @@
+import { sharedLayout } from './forwarded-sidebar.mjs';
+import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
+import { sessionOperation } from './native-operations.mjs';
 import { visibleView, requireFeature } from './enhancements.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { nativeCall } from './session-mirror.mjs';
@@ -10,18 +13,39 @@ import { sessionId } from './history.mjs';
 // Translate only imported sessions. Never pass a phone-supplied DSH id to the registry.
 export async function phoneAction(source, method, input) {
   if (source.disposed || source.recovering) throw Error('DSH 正在重连');
-  if(method==='kanban'){
-    if(!source.phoneBoard)return {available:false};
-    const data=source.phoneBoard(input);
-    return {...data,available:true,cards:data.cards.map(({sessionId,...c})=>({...c,key:source.rows.get(sessionId)?.row?.id}))};
+  if (method === 'schedules') return scheduleCommand(source.ctx, input.action, input);
+  if (method === 'kanban') {
+    if (!source.phoneBoard) return { available: false };
+    const data = source.phoneBoard(input);
+    return {
+      ...data,
+      available: true,
+      cards: data.cards.map(({ sessionId, ...c }) => ({ ...c, key: source.rows.get(sessionId)?.row?.id })),
+    };
   }
   const id = source.rowIds.get(input.key);
-  if(method==='sessionOutput'){
-    await requireFeature(source,'download');
-    const entry=source.rows.get(id);
-    if(!entry || entry.row.id!==input.key || !agentProfile(entry.row).outputs)throw Error('会话未提供产物');
-    const request=input.id ? {op:'artifactBytes',id:input.id} : {op:'artifacts',cursor:input.cursor};
-    return nativeCall(source,id,request);
+  if (method === 'sessionOutput') {
+    await requireFeature(source, 'download');
+    const entry = source.rows.get(id);
+    if (!entry || entry.row.id !== input.key || !agentProfile(entry.row).outputs)
+      throw Error('会话未提供产物');
+    const request = input.id
+      ? { op: 'artifactBytes', id: input.id }
+      : { op: 'artifacts', cursor: input.cursor };
+    return nativeCall(source, id, request);
+  }
+  if (method === 'sessionTools') {
+    if (!id || source.rows.get(id)?.row.id !== input.key) throw Error('会话不可用');
+    const { thread, done } = source.acquire(id);
+    try {
+      await thread.watch;
+      const deadline = Date.now() + 8000;
+      while (!thread.closed && !thread.live && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      return await sessionOperation(source, id, { op: input.op, cursor: input.cursor, text: input.text });
+    } finally {
+      done();
+    }
   }
   if (method === 'mobileRewind') {
     await requireFeature(source, 'rewind');
@@ -31,15 +55,27 @@ export async function phoneAction(source, method, input) {
       await thread.watch;
       const deadline = Date.now() + 8000;
       while (!thread.closed && !thread.live && Date.now() < deadline)
-        await new Promise(resolve => setTimeout(resolve, 80));
+        await new Promise((resolve) => setTimeout(resolve, 80));
       await thread.mediaQueue;
-      const turn = thread.history.turns().find(t => t.turn_id === input.turn);
-      if (!turn || thread.history.rewindOpener(turn)?.item_id !== input.item ||
-          thread.history.turns().at(-1)?.turn_id !== input.tail) throw Error('历史已变化，请重新选择已结束的轮次');
+      const turn = thread.history.turns().find((t) => t.turn_id === input.turn);
+      if (
+        !turn ||
+        thread.history.rewindOpener(turn)?.item_id !== input.item ||
+        thread.history.turns().at(-1)?.turn_id !== input.tail
+      )
+        throw Error('历史已变化，请重新选择已结束的轮次');
       const messageId = sessionId(JSON.stringify([input.key, input.turn, input.item]));
-      if (input.revision === undefined) return await source.rewind(id, { action: 'rewindPreview', messageId });
-      return await source.rewind(id, { action: 'rollback', messageId, confirm: id, revision: input.revision });
-    } finally { done(); }
+      if (input.revision === undefined)
+        return await source.rewind(id, { action: 'rewindPreview', messageId });
+      return await source.rewind(id, {
+        action: 'rollback',
+        messageId,
+        confirm: id,
+        revision: input.revision,
+      });
+    } finally {
+      done();
+    }
   }
   if (method !== 'sidebar') throw Error('不支持的手机操作');
   await source.preferences.ready;
@@ -50,19 +86,28 @@ export async function phoneAction(source, method, input) {
       if (input.pinned) await pinImportedSession(source, id);
       else await registry.unpinSession(id);
     } else {
-      if (!['create','move','folderPin'].includes(input.action)) throw Error('无法整理会话');
-      await source.preferences.edit({ ...input, sessionId: id, action: input.action === 'folderPin' ? 'pin' : input.action }, randomUUID);
+      if (!['create', 'move', 'folderPin'].includes(input.action)) throw Error('无法整理会话');
+      await source.preferences.edit(
+        { ...input, sessionId: id, action: input.action === 'folderPin' ? 'pin' : input.action },
+        randomUUID,
+      );
       source.invalidateGroups();
     }
   }
-  const keys = ids => ids.map(k => source.rows.get(k)?.row.id).filter(Boolean);
-  const folders = (visibleView(source.preferences.state).folders || []).map(f => ({
-    workspaceId: folderPrefix + f.id, sessionIds: f.members, folder: f,
+  const keys = (ids) => ids.map((k) => source.rows.get(k)?.row.id).filter(Boolean);
+  const { prefs, pins } = sharedLayout(source);
+  const folders = (visibleView(prefs).folders || []).map((f) => ({
+    workspaceId: folderPrefix + f.id,
+    sessionIds: f.members,
+    folder: f,
   }));
   return {
-    pins: keys(registry?.pinnedSessionIds || []),
-    folders: orderedGroups(folders, source.preferences.state).map(({folder: f, sessionIds}) => ({
-      id: f.id, name: f.name, pinned: f.pinned, members: keys(sessionIds),
+    pins: keys([...new Set([...(registry?.pinnedSessionIds || []), ...pins])]),
+    folders: orderedGroups(folders, source.preferences.state).map(({ folder: f, sessionIds }) => ({
+      id: f.id,
+      name: f.name,
+      pinned: f.pinned,
+      members: keys(sessionIds),
     })),
   };
 }

@@ -37,7 +37,7 @@ function queueRows(items: any[]) {
   return items
     .filter((x) => x?.id && x.placement !== 'context')
     .map((x) => {
-      const parts = x.message?.content || [];
+      const parts = x.message?.content || x.content || [];
       return {
         id: x.id,
         text: parts
@@ -174,7 +174,7 @@ export class DSHLive {
       detached: true,
       phase: j.status,
       status: ['running', 'stopping'].includes(j.status) ? 'running' : 'ended',
-      result_summary: j.detail,
+      result_summary: j.progress || j.detail,
       started_at: j.startedAt,
       ended_at: j.finishedAt,
     }));
@@ -182,8 +182,8 @@ export class DSHLive {
   }
   control(v: any) {
     if (v?.type === 'baseline') {
-      this.queues = v.value?.queues || {};
-      this.jobs = v.value?.jobs || {};
+      this.queues = v.value?.queues ?? this.queues ?? {};
+      this.jobs = v.value?.jobs ?? this.jobs ?? {};
       for (const [id, projection] of Object.entries(v.value?.projections || {}))
         this.snapshot(id, projection);
       for (const session of this.listeners.keys()) this.publish(session);
@@ -191,7 +191,11 @@ export class DSHLive {
     }
     if (!this.queues || !v?.sessionId) return;
     const id = v.sessionId;
-    if (v.type === 'projection') return this.update(id, v.key, v.value, v.seq);
+    if (v.type === 'projection') {
+      if(!Array.isArray(v.changes))return this.update(id,v.key,v.value,v.seq);
+      for(const {key,val} of v.changes)this.update(id,key,val,v.seq);
+      return;
+    }
     if (v.type === 'queue') this.queues = { ...this.queues, [id]: v.items };
     else if (v.type === 'jobs') this.jobs = { ...this.jobs, [id]: v.jobs };
     else return;

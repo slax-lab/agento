@@ -1,3 +1,5 @@
+import { SessionTools, ToolDetail } from './remote-tools';
+import { agentProfile } from '@agento/core/agent-profiles';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
@@ -79,6 +81,8 @@ export default function ConversationInfo() {
     else if (a === 'fork') router.replace({ pathname: '/chat/[key]', params: { key: result.id } });
   });
   const saveTitle = () => { const v = title?.trim(); if (!v || v === session.title) return; void request('sessionAction', { key, action: 'rename', value: v }).then(success, e => Alert.alert('无法重命名', errorMessage(e))); };
+  const remoteTools = online && features.includes('sessionTools');
+  const protocol = agentProfile(session).protocol;
   const workspaceDiff = online && features.includes('workspaceDiff') && caps?.workspaceDiff && session.cwd?.startsWith('/');
   const idle = online && caps && !caps.readOnly && !conversation?.interactions.length && !conversation?.turns.some(t => t.status === 'running');
   const tools = (['review', 'compact'] as const).filter(op => idle && features.includes(op) && caps?.[op]);
@@ -94,11 +98,12 @@ export default function ConversationInfo() {
       {!!files.length&&features.includes('artifact')&&<Group title="产物与修改文件">
         {files.map(path=><Row key={path} title={path.split('/').at(-1)||path} detail={path} chevron onPress={()=>router.push({pathname:'/artifact',params:{key,path}})}/>)}
       </Group>}
+      {remoteTools&&<SessionTools key={key} session={key} actions={[...(caps?.nativeActions||[]),...(caps?.nativeQueue?['queue']:[])]}/>}
       {!!children.length && <Group title={`协作 Agent · ${children.length}`}>
-        {children.map(c => <Row key={c.id} title={c.role || c.path || c.id} value={progress[c.status] || c.status} detail={[c.model, c.message || c.prompt].filter(Boolean).join(' · ')} />)}
+        {children.map(c => <ToolDetail key={key+c.id} session={key} query={remoteTools&&['codex','kimi','dsh'].includes(protocol)?{op:'child',child:c.id}:undefined} title={c.role || c.path || c.id} value={progress[c.status] || c.status} detail={[c.model, c.message || c.prompt].filter(Boolean).join(' · ')} />)}
       </Group>}
       {!!jobs.length && <Group title={`后台任务 · ${jobs.filter(j => j.active).length} 进行中`}>
-        {jobs.map(j => <Row key={j.id} title={j.command || j.kind || j.task} value={progress[j.status] || j.status} detail={[j.owner === 'main' ? '' : j.owner, j.message].filter(Boolean).join(' · ')} />)}
+        {jobs.map(j => <ToolDetail key={key+j.id} session={key} query={remoteTools&&j.active&&(protocol==='kimi'||device?.nativeHost)&&!caps?.readOnly?{op:'job',id:j.id}:undefined} title={j.command || j.kind || j.task} value={progress[j.status] || j.status} detail={[j.owner === 'main' ? '' : j.owner, j.message].filter(Boolean).join(' · ')} />)}
       </Group>}
       {(!!changes.length || !!workspaceDiff) && <Group title="文件改动">
         {workspaceDiff && <Row title="工作区改动" detail={session.cwd} chevron

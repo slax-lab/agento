@@ -51,9 +51,10 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
   const panel = useRef(null),
     input = useRef(null);
   const [extra, setExtra] = useState([]);
-  const [hint, setHint] = useState((device.provider === 'opencode-web') ? '正在加载项目…' : '');
+  const openCodeWeb = sourceAgent(device) === 'opencode-web';
+  const [hint, setHint] = useState(openCodeWeb ? '正在加载项目…' : '');
   useEffect(() => {
-    if (!(device.provider === 'opencode-web')) return;
+    if (!openCodeWeb) return;
     const controller = new AbortController();
     rpc('targets', { action: 'cloudProjects', deviceId: device.id }, controller.signal).then(paths => {
       if (controller.signal.aborted) return;
@@ -61,7 +62,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
       setHint('');
     }, e => { if (!controller.signal.aborted) setHint(e.message); });
     return () => controller.abort();
-  }, [device.id, device.provider]);
+  }, [device.id, openCodeWeb]);
   const rows = projectRows({ ...device, projects: [...new Set([...device.projects, ...extra])] }, query);
   useLayoutEffect(() => {
     const measure = () => {
@@ -293,13 +294,13 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       if (!selection.cwd) chooseFolder(device);
       return;
     }
-    if (['hermes-web', 'openclaw'].includes(device.provider)) return draft.select({deviceId:id,cwd:'/'},device);
+    if (['hermes-web', 'openclaw'].includes(sourceAgent(device))) return draft.select({deviceId:id,cwd:'/'},device);
     const cwd = device.projects[0];
     draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true }, device);
     if (!cwd) chooseFolder(device);
   }
   function chooseFolder(device) {
-    if (device.provider === 'opencode-web') setMenu('project');
+    if (sourceAgent(device) === 'opencode-web') setMenu('project');
     else if (canBrowse(device)) setMenu('project');
     else if (device.local && usesNativeCLI(device.provider) && pickLocal) void pickLocal();
   }
@@ -358,7 +359,7 @@ export function AgentChoice({ draft, load, open, warm, remember, browse, pickLoc
       {native && menu==='native' && <WorkspaceDialog key={draft.cwd}
         device={{provider:'dsh',id:'dsh',local:true,label:'DSH · 本机',projects:catalog.nativeRoots}}
         selection={{cwd:draft.cwd,additionalDirs:extras}} apply={apply} cancel={close} browseLocal={browseLocal}/>}
-      {remote && picked && picked.provider !== 'openclaw' && (picked.provider !== 'hermes-web' || (draft.catalog?.id === picked.id && draft.catalog.choices?.selectProject)) && (
+      {remote && picked && sourceAgent(picked) !== 'openclaw' && (sourceAgent(picked) !== 'hermes-web' || (draft.catalog?.id === picked.id && draft.catalog.choices?.selectProject)) && (
         <button
           ref={projectSeat}
           className="ac-seat"

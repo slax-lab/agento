@@ -1,3 +1,4 @@
+import { RemoteBoard } from './remote-board.jsx';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Workflow, RefreshCw, Plus, Clock3 } from 'lucide-react';
 
@@ -60,6 +61,7 @@ export function Automation({ rpc, Rules, data, run, ctx }) {
         </div>
       )}
       {note && <small>{note}</small>}
+      {peer && connected?.board && !editor && !unavailable && <RemoteBoard key={peer+refresh} rpc={rpc} peer={peer} />}
       {unavailable ? (
         <p>该电脑离线或已撤销授权</p>
       ) : (

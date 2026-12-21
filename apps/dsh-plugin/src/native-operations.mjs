@@ -1,3 +1,4 @@
+import { reads, writes } from '@agento/core/operations';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { enabled } from './enhancements.mjs';
 import { visiblePrompt } from '@agento/core/hub';
@@ -47,39 +48,6 @@ export async function applyControls(source, id, input) {
   return {};
 }
 
-const reads = new Set([
-  'search',
-  'discover',
-  'context',
-  'usage',
-  'branches',
-  'artifacts',
-  'artifactBytes',
-  'items',
-  'changes',
-  'file',
-  'timeline',
-  'realtime',
-  'voices',
-  'attachments',
-  'plugins',
-  'occurrences',
-  'wait',
-]);
-const writes = new Set([
-  'pauseGoal',
-  'resumeGoal',
-  'clearGoal',
-  'continue',
-  'reload',
-  'retryWorktree',
-  'cancelWorktree',
-  'useLocal',
-  'recreateWorktree',
-  'oauth',
-  'authComplete',
-  'authCancel',
-]);
 export async function sessionOperation(source, id, p) {
   const thread = source.threads.get(id);
   const c = thread?.history.conversation;

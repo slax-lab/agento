@@ -53,6 +53,8 @@ export class DesktopSuggestions {
           ? frame.turn
           : undefined;
     if (!turn?.turn_id) return;
+    // A single backfilled Codex turn is not a new tail.
+    if (frame.type === 'turns' && frame.provider === 'codex' && frame.history_replay === false && !frame.latest_page) return;
     if (frame.history_replay || (frame.type === 'turns' && frame.history_replay !== false)) {
       if (this.tail && this.tail.turn_id !== turn.turn_id) this.clear();
       return;

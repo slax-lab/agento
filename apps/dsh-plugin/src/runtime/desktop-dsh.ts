@@ -1,3 +1,4 @@
+import { workspaceRoots } from '@agento/core/project-folders';
 import { randomUUID } from 'node:crypto';
 import { DSHRemoteClient } from '@agento/core/dsh-remote';
 import { StdioRPC, type ProcessTransport } from '@agento/core/stdio';
@@ -25,7 +26,18 @@ function connect(invoke: Invoke) {
       if (method === 'watch') {
         const controller = new AbortController(),
           stream = params.id;
+        watchers.get(stream)?.abort();
         watchers.set(stream, controller);
+        for (const endpoint of ['session/observeState', 'job/list']) {
+          void invoke({
+            endpoint,
+            args: params.args,
+            signal: controller.signal,
+            emit: (params: unknown) => {
+              if (!controller.signal.aborted) transport.onMessage?.({ method: 'session/control', params });
+            },
+          }).catch(() => {});
+        }
         const publish = (frame: object) => {
           if (!controller.signal.aborted)
             transport.onMessage?.({ method: 'stream', params: { id: stream, frame } });
@@ -41,6 +53,7 @@ function connect(invoke: Invoke) {
             () => publish({ type: 'error' }),
           )
           .finally(() => {
+            controller.abort();
             if (watchers.get(stream) === controller) watchers.delete(stream);
           });
       } else if (method === 'unwatch') {
@@ -53,9 +66,20 @@ function connect(invoke: Invoke) {
           signal: AbortSignal.timeout(34000),
         });
       } else if (method === 'configure') {
-        const publish = (params: unknown) => transport.onMessage?.({method:'sessionStatus',params});
-        void invoke({endpoint:'sessionStatus/follow', signal:reading.signal, emit:publish})
-          .catch(() => {}).finally(() => publish({type:'disconnected'}));
+        transport.onMessage?.({ method: 'session/control', params: { type: 'baseline', value: {} } });
+        for (const endpoint of ['session/control', '$events']) {
+          void invoke({
+            endpoint,
+            signal: reading.signal,
+            emit: (params: unknown) => {
+              if (!reading.signal.aborted) transport.onMessage?.({ method: endpoint, params });
+            },
+          }).catch(() => {});
+        }
+        const publish = (params: unknown) => transport.onMessage?.({ method: 'sessionStatus', params });
+        void invoke({ endpoint: 'sessionStatus/follow', signal: reading.signal, emit: publish })
+          .catch(() => {})
+          .finally(() => publish({ type: 'disconnected' }));
       } else throw Error('未知 DSH 请求');
       transport.onMessage?.({ id, result });
     },
@@ -74,7 +98,7 @@ export class NativeDesktop {
   private known = new Map<string, Session>();
   private drafts = new Map<string, number>();
   private ready: Promise<boolean>;
-  constructor(invoke: Invoke) {
+  constructor(private invoke: Invoke) {
     this.api = new DSHRemoteClient({
       load: async () => ({ url: local, name: nativeDevice.name }),
       save: async () => {},
@@ -82,6 +106,42 @@ export class NativeDesktop {
       connect: async () => connect(invoke),
     });
     this.ready = this.api.restore();
+  }
+  job(sessionId: string, p: any) {
+    const [owner, jobId] = JSON.parse(p.id);
+    if (
+      owner !== 'main' ||
+      typeof jobId !== 'string' ||
+      !['watch', 'stop'].includes(p.op) ||
+      (p.op === 'stop' && p.confirm !== p.id)
+    )
+      throw Error('请确认任务操作');
+    return this.invoke({
+      endpoint: 'job',
+      args: { sessionId, jobId, op: p.op },
+      signal: AbortSignal.timeout(12000),
+    });
+  }
+  async multi() {
+    return !!(await this.invoke({ endpoint: 'rootsSupported' }).catch(() => false));
+  }
+  async create(cwd: string, additionalDirs: unknown = [], model?: string, permission?: string) {
+    const roots = workspaceRoots(cwd, additionalDirs);
+    if (roots.length > 1 && !(await this.multi())) throw Error('此 DSH 未开放多目录');
+    const row = await this.api.createSession(local, cwd, { model, permission });
+    if (roots.length > 1)
+      await this.invoke({
+        endpoint: 'roots',
+        args: { sessionId: row.id, cwd, additionalDirs: roots.slice(1) },
+      });
+    return this.remember(row, true);
+  }
+  listen(sessionId: string, write: boolean) {
+    const controller = new AbortController();
+    void this.invoke({ endpoint: 'listen', args: { sessionId, write }, signal: controller.signal }).catch(
+      () => {},
+    );
+    return () => controller.abort();
   }
   async list(archives: boolean) {
     await this.ready;
@@ -103,7 +163,7 @@ export class NativeDesktop {
     return page;
   }
   async mark(id: string, version: number, read: boolean) {
-    if (this.api.reading(id)?.version !== version) return { stale:true };
+    if (this.api.reading(id)?.version !== version) return { stale: true };
     return { synced: await this.api.setRead(local, id, read) };
   }
   remember(row: Session, draft = false) {

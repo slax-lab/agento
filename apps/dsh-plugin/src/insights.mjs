@@ -1,3 +1,4 @@
+import { agentProfile, sourceAgent } from '@agento/core/agent-profiles';
 import { splitMedia } from '@agento/core/media';
 import { contextUsage } from '@agento/core/context';
 import { activity } from '@agento/core/activity';
@@ -248,7 +249,7 @@ export async function readInsights(source, input) {
       const cursor = input.cursor;
       if (
         cursor != null &&
-        !(row.provider?.startsWith('kimi')
+        !(['kimi', 'dsh'].includes(agentProfile(row).protocol)
           ? Number.isSafeInteger(cursor)
           : typeof cursor === 'string' && cursor.length <= 4096)
       )
@@ -261,7 +262,7 @@ export async function readInsights(source, input) {
       });
       if (!allowed()) throw Error('设备已离线');
       return {
-        ...summarizeContext({ turns: page.turns }, row.provider),
+        ...summarizeContext({ turns: page.turns }, sourceAgent(row)),
         more: page.cursor != null && page.cursor !== cursor,
         cursor: page.cursor,
         agent: clip(page.name),
@@ -274,7 +275,7 @@ export async function readInsights(source, input) {
     const origin = summary.projections.values.agentConnectOrigin;
     const online = summary.agentAvailable;
     return {
-      ...summarizeContext({ ...h.conversation, turns: h.turns() }, row.provider, h.contextSamples),
+      ...summarizeContext({ ...h.conversation, turns: h.turns() }, sourceAgent(row), h.contextSamples),
       ready: h.initialized,
       online,
       running: online && (summary.running || h.conversation.turns.at(-1)?.status === 'running'),

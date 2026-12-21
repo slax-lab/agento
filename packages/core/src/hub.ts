@@ -38,13 +38,13 @@ export type HubAdapter = {
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
-export type HubDevice = { browseOnly?: boolean; id: string; hostName?: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
+export type HubDevice = { nativeHost?:boolean; fileAccess?:boolean; browseOnly?: boolean; id: string; hostName?: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
 type RemovedDevice = Pick<HubDevice, 'id' | 'name' | 'provider' | 'remoteId'>;
 function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
     typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
 }
-export type HubSession = { forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { layout?:Session["layout"]; forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -73,7 +73,7 @@ export const byUserMessage = (a: HubSession, b: HubSession) =>
 export function sessionMetadata(device: HubDevice, session: Session): HubSession {
   const id = identity(device.provider, device.remoteId, session.id);
   const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
-  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
+  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName,layout:session.layout}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
     ...(session.pending_interaction === 'question' || session.pending_interaction === 'approval'
       ? { pendingKind: session.pending_interaction } : {}), cached: false };
 }
@@ -186,7 +186,7 @@ export class AgentHub {
   seed(value?: Partial<HubSnapshot>) {
     for (const device of Array.isArray(value?.devices) ? value.devices : []) {
       if (!device || typeof device.id !== 'string' || this.removed.has(device.id) || typeof device.remoteId !== 'string' ||
-          !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek' || device.provider === 'relay' || cloudProviders.some(id => id === device.provider)) continue;
+          !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek' || (device.provider === 'relay' && (!this.adapters.relay?.canReadOffline?.(device.remoteId) || device.id!==identity('relay',device.remoteId))) || cloudProviders.some(id => id === device.provider)) continue;
       const { reconnecting: _, ...cached } = device;
       this.devices.set(device.id, { ...cached, offlineCache:false, status: 'unknown', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
     }
@@ -276,10 +276,10 @@ export class AgentHub {
                 d.status === 'online' && (this.loadingDevices.has(id) || this.scanning.has(prior))) {
               prior.name = d.alias || '我的 Mac';
               prior.hostName = hostName;
-              if (account.id === 'relay') prior.browseOnly = d.browseOnly;
+              if (account.id === 'relay') Object.assign(prior,{browseOnly:d.browseOnly,nativeHost:d.nativeHost,fileAccess:d.fileAccess});
               continue;
             }
-            this.devices.set(id, { ...prior, id, hostName, ...(account.id === 'relay' && {browseOnly:d.browseOnly}), remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
+            this.devices.set(id, { ...prior, id, hostName, ...(account.id === 'relay' && {browseOnly:d.browseOnly,nativeHost:d.nativeHost,fileAccess:d.fileAccess}), remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
               reconnecting: d.status === 'online' ? prior?.reconnecting : undefined,
               status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });
@@ -361,6 +361,8 @@ export class AgentHub {
         const key = identity(device.provider, device.remoteId, session.id);
         const current = this.sessions.get(key);
         const before = versions.get(key);
+        if(device.provider==='relay' && before!==current)continue;
+        if(next && current && agentProfile(device).protocol==='codex' && current.updatedAt>=session.updated_at)continue;
         const newer = current && before?.readVersion !== current.readVersion;
         const renamed = current && before && before.title !== current.title;
         // A slow list response must not turn a newer live start into an idle
@@ -474,6 +476,7 @@ export class AgentHub {
     value.completionId = previous?.completionId;
     value.completionFailed = value.unread ? previous?.completionFailed : undefined;
     if (device.provider === 'relay') {
+      if(!Object.hasOwn(session,'layout') || JSON.stringify(previous?.layout)===JSON.stringify(session.layout))value.layout=previous?.layout;
       value.forwardedRead = previous?.forwardedRead;
       if (session.forwardedRead) Object.assign(value, forwardedState(previous, session.forwardedRead));
     }
@@ -556,6 +559,14 @@ export class AgentHub {
   }
   // Session lifecycle events can arrive on several sockets. The payload
   // identifies the affected session, even on a reader watching another fork.
+  forwardedIndex(remoteId:string,items:Session[],removed:string[]) {
+    const device=this.devices.get(identity('relay',remoteId));
+    if(!device||device.status!=='online'||device.access!=='ready')return;
+    for(const row of items)if(typeof row.id==='string'&&row.id)this.upsert(device,row,false);
+    for(const id of removed)this.sessions.delete(identity('relay',remoteId,id));
+    if(this.loadingDevices.has(device.id))this.catchUp.add(device.id);
+    this.emit();
+  }
   observeSession(deviceId: string, frame: Frame) {
     const device = this.devices.get(deviceId), session = frame.session;
     if (device?.access !== 'ready' || frame.type !== 'session' || typeof session?.id !== 'string' || !session.id) return;

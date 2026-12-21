@@ -622,3 +622,35 @@ test('Codex binds named projects, reuses only the same roots, and rejects a stal
   await assert.rejects(f.client.createSession('localhost','/src',{workspaceRoots,workspaceName,workspaceId:'project-a'}),/已变更/);
   assert.equal(projects.length,1);
 });
+
+test('a desktop joining a local reader follows a silent external start and detaches without taking the writer', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let active=false;
+  const f = local({
+    'thread/read': () => ({thread:{updatedAt:1}}),
+    'thread/turns/list': () => ({data:[{id:'test-turn',status:active?'inProgress':'completed',items:[]}]}),
+  });
+  f.client.useOnDemandThreads();
+  t.after(()=>f.client.suspend());
+  const statuses:string[]=[];
+  const stop=f.client.watch('localhost','test',f=>{
+    if(f.type==='turns')statuses.push(f.turns.at(-1).status);
+  },()=>{});
+  t.after(stop);
+  const advance = async (ms:number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  await advance(0);
+  const first=f.client.followExternal('localhost','test');
+  const second=f.client.followExternal('localhost','test');
+  first(); first();
+  active=true;
+  await advance(8000);
+  second();
+  active=false;
+  await advance(3000);
+  await advance(10000);
+  assert.deepEqual(statuses,['ended','running','ended']);
+  assert.equal(f.calls.some(c=>c.method==='thread/resume'),false);
+});

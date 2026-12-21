@@ -58,7 +58,7 @@ function features(key: string) {
   return {
     provider: row.provider,
     prediction: watches.get(key)?.prediction.value,
-    canLead: !caps?.readOnly && dshSettings(key).bound && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
+    canLead: !caps?.readOnly && (caps?.canLead || dshSettings(key).bound) && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
     reconnecting: !caps?.readOnly && (device.status !== 'online' || !!device.reconnecting || !entry?.loaded || entry.status !== '已连接'),
     readOnly: caps?.readOnly,
@@ -163,7 +163,7 @@ async function studio(p: any): Promise<any> {
       revoke: 'relayRevoke',
     };
     if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
-    const result = await command(methods[p.op], { deviceId: p.deviceId,deviceIds:p.deviceIds,link:p.link,write:p.write,writeIds:p.writeIds,automation:p.automation });
+    const result = await command(methods[p.op], { deviceId: p.deviceId,deviceIds:p.deviceIds,link:p.link,write:p.write,writeIds:p.writeIds,automation:p.automation,rights:p.rights });
     if (p.op === 'enable' || p.op === 'disable')
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
@@ -232,7 +232,7 @@ async function studio(p: any): Promise<any> {
         !row.cwd || row.cwd==='/' || !p.path?.startsWith(row.cwd.replace(/\/$/,'')+'/') || /(^|\/)\.\.(\/|$)/.test(p.path))
       throw Error('该项目无法监听此文件');
     const signal=(closed:boolean)=>emit('dshFile',{id:p.id,closed});
-    const stop=await client.watchFiles(device.remoteId,row.cwd,p.path,p.id,()=>signal(false),()=>signal(true));
+    const stop=await client.watchFiles(device.remoteId,row.cwd,p.path,p.id,()=>signal(false),()=>signal(true),row.remoteId);
     fileWatches.set(p.id,{key,stop});
     return null;
   }
@@ -258,7 +258,7 @@ async function studio(p: any): Promise<any> {
   }
   // Use the subscribed transcript for plan details, including read-only
   // pairs and native DSH. Avoid opening a second reader on the sharing Mac.
-  if (row.provider === 'relay' && !device.browseOnly && desktopActivity(action) &&
+  if (row.provider === 'relay' && (!device.nativeHost || action==='job' || action==='child') && (!device.browseOnly || action!=='job') && desktopActivity(action) &&
       !(action === 'activity' && p.section === 'plan' && pool.get(key)?.loaded))
     return desktops.call(device.remoteId, 'activity', { id: row.remoteId, request: activityRequest(p) });
   if (['activity', 'job', 'child'].includes(action)) {
@@ -349,7 +349,7 @@ async function studio(p: any): Promise<any> {
     const caps = await pool.controls(entry);
     return {
       ...caps,
-      ...(entry.client.workspacePermissions && { permissions: await permissionsFor(device.id, row.cwd) }),
+      ...(!device.browseOnly && entry.client.workspacePermissions && { permissions: await permissionsFor(device.id, row.cwd) }),
       turnNumbers:entry.conversation.turns.map(t=>t.turn_number).filter(Number.isSafeInteger).reverse(),
       latest:entry.conversation.turns.at(-1)?.turn_id,
       proposal:entry.conversation.turns.at(-1)?.items.find(i=>i.type==='plan' && i.status==='ended' && i.text)?.item_id,
@@ -403,6 +403,8 @@ async function dispatch(method: string, params: any) {
   if (method === 'codexFile') {
     const row = hub.session(params.key), device = hub.device(row.deviceId);
     const path = params.path;
+    if (row.provider==='relay' && row.sourceProvider==='codex' && codexDeliveryPath(path))
+      return desktops.call(device.remoteId,'delivery',{id:row.remoteId,path});
     if (row.provider !== 'codex' || device.provider !== 'codex' || device.status !== 'online' ||
         device.access !== 'ready' || !codexDeliveryPath(path) || !clients.codex.readFile)
       throw Error('无法访问该对话的交付文件');
@@ -707,10 +709,15 @@ const commands = new Set([
 export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any, phone?: typeof phoneBridge.action) {
   phoneBridge.action = phone;
   desktopHost.native = phone ? new NativeDesktop(input => phone('desktopDSH',input)) : undefined;
+  if(desktopHost.native)desktopHost.native.api.onReading=()=>desktopHost.index.notify(JSON.stringify(['deepseek','localhost']));
   desktopHost.automation = phone ? input=>phone('desktopAutomation',input) : undefined;
   desktopHost.sharing = dispatch;
   desktopHost.activity = studio;
+  desktopHost.layout = phone ? (keys,native)=>phone('desktopLayout',{keys,native}) : undefined;
+  desktopHost.lead = (key,device)=>canLead(key,device,true);
+  desktopHost.pending = dshPending;
   const env = init(onEvent, system, command);
+  desktopHost.recordedUsage = row => env.usage.session(row);
   let stopping = false;
   return {
     async call(method: string, params: any = {}) {
@@ -719,14 +726,18 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
       try {
         if (method==='studio' && p.action==='recordedUsage') {
           const row=hub.session(p.key);
-          return hub.device(row.deviceId).access==='ready' ? env.usage.session(row) : [];
+          const device=hub.device(row.deviceId);
+          if(device.access!=='ready')return [];
+          if(row.provider==='relay')return desktops.call(device.remoteId,'recordedUsage',{id:row.remoteId});
+          return env.usage.session(row);
         }
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
         if (method === 'phoneGroups') return phoneBridge.refresh();
         if(method==='remoteSchedule'){
           const d=hub.device(p.deviceId);
-          if(d.provider!=='deepseek'||d.status!=='online'||d.access!=='ready')throw Error('远程 DSH 未连接');
+          if(agentProfile(d).protocol!=='dsh'||d.status!=='online'||d.access!=='ready')throw Error('远程 DSH 未连接');
+          if(d.provider==='relay')return desktops.call(d.remoteId,'schedule',{method:p.method,request:p.request});
           return (clients.deepseek as import('@agento/core/dsh-remote').DSHRemoteClient).schedule(d.remoteId,p.method,p.request);
         }
         if(method==='desktopAutomation')return desktops.automation(p.peer,p.input);

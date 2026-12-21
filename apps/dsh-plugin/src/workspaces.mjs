@@ -1,3 +1,4 @@
+import {sharedLayout} from './forwarded-sidebar.mjs';
 import { projectSidebar } from './sidebar-projection.mjs';
 import { basename } from 'node:path';
 
@@ -55,7 +56,13 @@ export function projectFeed(source, nativeItems) {
   const visible = source.delegated?.size ? nativeItems.map(w => ({
     ...w, sessionIds:w.sessionIds.filter(id=>!source.hidden(id)),
   })) : nativeItems;
-  return projectSidebar(visible, rows, source.preferences?.state);
+  const {prefs,ranks}=sharedLayout(source);
+  const groups=projectSidebar(visible, rows, prefs);
+  if(ranks.size)for(const group of groups){
+    if(prefs.orders?.[prefs.mode]?.members?.[group.workspaceId])continue;
+    group.sessionIds=[...group.sessionIds].sort((a,b)=>(ranks.get(a)??Infinity)-(ranks.get(b)??Infinity));
+  }
+  return groups;
 }
 
 // Merge DSH's workspace feed and device-project changes into the stock workspace picker.
@@ -73,7 +80,9 @@ export async function* followProjects(source, original, signal) {
   };
   let nativeItems = [], lastArchived;
   const archived = () => source.archives?.merge(baseline.archivedSessionIds) ?? baseline.archivedSessionIds;
-  const withArchives = meta => ({ ...meta, archivedSessionIds: lastArchived = archived() });
+  let lastPins;
+  const pins=()=>lastPins=[...new Set([...(baseline.pinnedSessionIds||[]),...sharedLayout(source).pins])];
+  const withArchives = meta => ({ ...meta, ...(baseline.pinnedSessionIds && {pinnedSessionIds:pins()}), archivedSessionIds: lastArchived = archived() });
   const changed = (deletedId) => {
     if (!baseline) return;
     source.nativeProjects = nativeItems;
@@ -88,6 +97,9 @@ export async function* followProjects(source, original, signal) {
       previous = next;
       return;
     }
+    const oldPins=lastPins;
+    if (baseline.pinnedSessionIds && JSON.stringify(oldPins)!==JSON.stringify(pins()))
+      push({type:'pinned',pinnedSessionIds:lastPins});
     const ids = archived();
     if (JSON.stringify(lastArchived) !== JSON.stringify(ids))
       push({ type: 'archived', archivedSessionIds: lastArchived = ids });
@@ -131,7 +143,7 @@ export async function* followProjects(source, original, signal) {
           nativeItems = frame.workspaceIds.map((id) => order.get(id)).filter(Boolean);
           changed();
         } else {
-          if (frame.type === 'pinned') { baseline.pinnedSessionIds = frame.pinnedSessionIds; source.syncPhoneGroups?.(); }
+          if (frame.type === 'pinned') { baseline.pinnedSessionIds = frame.pinnedSessionIds; source.syncPhoneGroups?.();push({...frame,pinnedSessionIds:pins()});continue; }
           if (frame.type === 'archived') baseline.archivedSessionIds = frame.archivedSessionIds;
           push(frame.type === 'archived' ? withArchives(frame) : frame);
         }

@@ -1,3 +1,4 @@
+import { sidebarMetadata } from './forwarded-sidebar.mjs';
 import { localDSH } from './native-desktop.mjs';
 import { desktopPeer } from './remote-connections.mjs';
 import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
@@ -42,17 +43,28 @@ async function state(source) {
 export async function manage(source, { peer, ...input }) {
   await source.start();
   if (input.action === 'hosts') {
-    const hosts = (await state(source)).desktops.map(({ id, label, online, automation }) => ({
-      id,
-      label,
-      online,
-      automation,
-    }));
+    const hosts = (await state(source)).desktops.map(
+      ({ id, label, online, automation, board, remoteSchedules }) => ({
+        id,
+        label,
+        online,
+        automation,
+        board,
+        remoteSchedules,
+      }),
+    );
     for (const d of source.index.devices)
-      if (d.provider === 'deepseek') {
+      if (
+        d.provider === 'deepseek' ||
+        (d.provider === 'relay' &&
+          d.hostName === 'deepseek' &&
+          !d.nativeHost &&
+          !d.browseOnly &&
+          hosts.some((h) => h.id === desktopPeer(d.id) && h.automation && h.remoteSchedules))
+      ) {
         hosts.push({
           id: 'dsh:' + d.id,
-          label: d.name + ' · DSH Web',
+          label: d.name + (d.provider === 'relay' ? ' · 转发 DSH Web' : ' · DSH Web'),
           online: d.access === 'ready' && d.status === 'online',
           automation: true,
           schedulesOnly: true,
@@ -75,7 +87,7 @@ export async function manage(source, { peer, ...input }) {
   return onThisHost(source, input);
 }
 export async function disconnectDesktop(source, peer) {
-  if (!peer || !(await source.call('pairedComputers')).incoming.some(d => d.id === peer))
+  if (!peer || !(await source.call('pairedComputers')).incoming.some((d) => d.id === peer))
     throw Error('找不到这台配对电脑，请刷新列表');
   for (const [id, { row }] of source.rows) {
     if (desktopPeer(row.deviceId) !== peer) continue;
@@ -83,7 +95,7 @@ export async function disconnectDesktop(source, peer) {
     if (queue?.items.length || queue?.inFlight || source.delivering.has(id))
       throw Error('这台电脑还有未发送的消息，请先处理后再断开');
   }
-  return source.call('studio', {action:'phone', op:'desktopRemove', deviceId:peer});
+  return source.call('studio', { action: 'phone', op: 'desktopRemove', deviceId: peer });
 }
 
 export function managementActions(source) {
@@ -103,15 +115,17 @@ export function managementActions(source) {
     enable: '开启设备共享',
     disable: '关闭设备共享',
     pair: '生成手机二维码',
-    desktopPair: '生成电脑配对码 deviceIds,writeIds,automation',
-    desktopUpdate: '替换电脑转发授权 deviceId,deviceIds,writeIds,automation',
+    desktopPair:
+      '生成电脑配对码 deviceIds,writeIds,automation，可选 rights {fileIds,manage,dispatch,board,remoteSchedules}',
+    desktopUpdate:
+      '替换电脑转发授权 deviceId,deviceIds,writeIds,automation，可选 rights {fileIds,manage,dispatch,board}',
     revoke: '撤销配对 deviceId',
     desktopRemove: '断开接入的电脑 deviceId',
   })) {
     actions[op] = {
       help,
       write: true,
-      async run({ deviceIds, deviceId, writeIds, automation }) {
+      async run({ deviceIds, deviceId, writeIds, automation, rights }) {
         const d = await state(source);
         if (['desktopPair', 'desktopUpdate'].includes(op)) {
           if (!Array.isArray(deviceIds) || !Array.isArray(writeIds) || typeof automation !== 'boolean')
@@ -123,7 +137,16 @@ export function managementActions(source) {
         )
           throw Error('配对不存在');
         if (op === 'desktopRemove') await disconnectDesktop(source, deviceId);
-        else await source.call('studio', { action: 'phone', op, deviceId, deviceIds, writeIds, automation });
+        else
+          await source.call('studio', {
+            action: 'phone',
+            op,
+            deviceId,
+            deviceIds,
+            writeIds,
+            automation,
+            rights,
+          });
         return op === 'pair' || op === 'desktopPair'
           ? { message: '请在 Agento 连接 → 设备配对查看一次性配对码' }
           : { ok: true };
@@ -134,6 +157,7 @@ export function managementActions(source) {
 }
 export function bridge(source, method, input, fallback) {
   if (method === 'desktopDisconnect') return disconnectDesktop(source, input.id);
+  if (method === 'desktopLayout') return sidebarMetadata(source, input);
   if (method === 'desktopDSH') return localDSH(source, input);
   if (method === 'desktopAutomation') return onThisHost(source, input);
   const configs = [source.config, source.boardManager?.config].filter(Boolean);

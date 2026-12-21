@@ -312,6 +312,12 @@ export class DSHRemoteClient implements ChatAgent {
   }
   send(_device:string,session:string,text:string,id:string,options?:SendOptions){return this.prompt('queue',session,text,id,options);}
   steer(_device:string,session:string,text:string,id:string,options?:SendOptions){return this.prompt('steer',session,text,id,options);}
+  async childHistory(_device:string,session:string,child:string,cursor?:number){
+    const entry=[...this.state(session).records.values()].find(e=>e.type==='subagent/catalog' && e.data?.childId===child);
+    if(!entry || !['one-shot','continuable','unknown'].includes(entry.data.mode))throw Error('无法核对父会话');
+    const page=dshHistory(await this.call('page',{address:{kind:'subagent',parentSessionId:session,childSessionId:child,mode:entry.data.mode},beforeSeq:cursor,maxMessages:30}));
+    return {turns:page.turns,cursor:page.has_more?page.before:undefined};
+  }
   async readAttachment(sessionId:string,attachmentId:string){
     const value=await this.call('attachment',{sessionId,attachmentId});
     if(value?.attachment?.attachmentId!==attachmentId || typeof value.data!=='string')throw Error('图片与当前会话不匹配');

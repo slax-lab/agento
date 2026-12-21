@@ -19,7 +19,11 @@ export function listedCodexThread(t: any): boolean {
 }
 
 export function codexName(t: any) {
-  return (typeof t.name === 'string' && t.name.trim()) || (typeof t.title === 'string' && t.title.trim()) || undefined;
+  return (
+    (typeof t.name === 'string' && t.name.trim()) ||
+    (typeof t.title === 'string' && t.title.trim()) ||
+    undefined
+  );
 }
 
 // Only the legacy index needs this repair. A partial page or timeout is never
@@ -39,4 +43,22 @@ export async function inspectCodexThread(stream: AppStream, id: string) {
     )
       return { absent: true };
   }
+}
+
+// A resumed conversation can have multiple rollout files, including on
+// different list pages. The older files describe the same thread, not an
+// idle transition, a rename, a receipt or an independent conversation.
+export function currentThreads(rows: any[]) {
+  const selected = new Map<string, any>();
+  for (const t of rows) {
+    if (!listedCodexThread(t)) continue;
+    const prior = selected.get(t.id);
+    if (
+      !prior ||
+      t.updatedAt > prior.updatedAt ||
+      (t.updatedAt === prior.updatedAt && t.status?.type === 'active' && prior.status?.type !== 'active')
+    )
+      selected.set(t.id, t);
+  }
+  return [...selected.values()];
 }

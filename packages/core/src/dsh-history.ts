@@ -31,6 +31,9 @@ export function dshHistory(snapshot: any): DSHHistoryPage {
       if (reasoning) add(number, event.seq, { item_id: 'dsh-reasoning:' + event.seq, type: 'reasoning', text: reasoning });
       const text = textContent(content);
       if (text) add(number, event.seq, { item_id: 'dsh-event:' + event.seq, type: 'assistant_message', text });
+    } else if(event.type==='subagent/catalog' && data.childId && ['one-shot','continuable','unknown'].includes(data.mode)){
+      add(number,event.seq,{item_id:'dsh-child:'+data.childId,type:'notification',agent_id:data.childId,
+        agent_refs:[{agent_id:data.childId,role:data.label||data.name||'子 Agent'}]});
     } else if (event.type === 'tool/call') {
       add(number, event.seq, { item_id: 'dsh-tool:' + data.callId, type: 'tool_call', name: data.name, input_text: data.arguments, status: 'running' });
     } else if (event.type === 'tool/result') {

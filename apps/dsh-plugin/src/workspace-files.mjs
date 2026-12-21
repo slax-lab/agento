@@ -83,7 +83,7 @@ async function* changes(source,row,path,signal) {
   const request={key:row.id,path,id};
   try {
     let watching=false;
-    if (row.provider==='codex') {
+    if ((row.sourceProvider || row.provider)==='codex') {
       try {await source.call('studio',{action:'watchFile',...request});watching=true;}
       catch { /* Older devices have only read support. */ }
     }
@@ -105,7 +105,7 @@ async function* changes(source,row,path,signal) {
   } finally {
     source.fileListeners.delete(id);
     signal.removeEventListener('abort',abort);
-    if (row.provider==='codex' && !source.disposed && !source.recovering)
+    if ((row.sourceProvider || row.provider)==='codex' && !source.disposed && !source.recovering)
       await source.call('studio',{action:'unwatchFile',...request}).catch(()=>{});
   }
 }
@@ -149,7 +149,7 @@ export function workspaceCall(source, original, method, id, ...args) {
   const signal = args.at(-1);
   signal.throwIfAborted();
   const external = args[0];
-  if (!local && row.provider === 'codex' && ['read', 'readBytes', 'stat', 'changes'].includes(method) &&
+  if (!local && (row.sourceProvider || row.provider) === 'codex' && ['read', 'readBytes', 'stat', 'changes'].includes(method) &&
       !args[1]?.baseFile && source.images?.allows(id, row, external)) {
     // A delivered file is a single resource, never a new workspace or
     // permission to enumerate, watch or load adjacent HTML assets.

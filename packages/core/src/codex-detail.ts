@@ -28,6 +28,9 @@ export class CodexDetails {
   // Display the native summaries first. Fill in the transcript independently
   // of send readiness. Never restore a superseded turn or resume a writer.
   hydrate(stream: AppStream, turns: any[], paused: () => boolean, publish: (turn: any) => void) {
+    // Interrupted without a completion time may be an unloaded external writer.
+    for (const turn of turns) if(turn.status==='inProgress' || (turn === turns[0] && turn.status==='interrupted' && !turn.completedAt))
+      this.complete.delete(turn.id);
     this.current = new Map(turns.map(turn => [turn.id, turn]));
     if (this.active && !this.current.has(this.active.id)) this.active = undefined;
     for (const id of this.complete) if (!this.current.has(id)) this.complete.delete(id);
@@ -78,7 +81,7 @@ export class CodexDetails {
     }
     const ordered = items.reverse();
     const full = overlap > 0 ? prior.slice(0, overlap).concat(ordered) : ordered;
-    if (latest.status === 'inProgress') this.active = { id: turnId, items: full };
+    if (latest.status === 'inProgress' || (this.current.keys().next().value === turnId && latest.status==='interrupted' && !latest.completedAt)) this.active = { id: turnId, items: full };
     else {
       if (this.active?.id === turnId) this.active = undefined;
       this.complete.add(turnId);

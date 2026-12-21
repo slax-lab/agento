@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { Buffer } from 'node:buffer';
 import { open, realpath, stat } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
@@ -6,6 +7,10 @@ import { basename, join, sep } from 'node:path';
 // even while the owner is writing. Only use native lifecycle records here.
 // Messages, commands and attachments still come exclusively from app-server.
 export class LocalCodexActivity {
+  matches(name: string) {
+    const normalized = (v: string) => v.toLowerCase().replace(/\.local\.?$/, '');
+    return !!name && normalized(name) === normalized(hostname());
+  }
   private cache = new Map<string, { path: string; offset: number; turn?: string }>();
   async read(home: string, thread: { id: string; path?: string }) {
     const { id, path } = thread;

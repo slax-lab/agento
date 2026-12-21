@@ -1,3 +1,4 @@
+import { Schedules } from '../mobile/remote-tools';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
@@ -52,6 +53,7 @@ export default function Operations() {
 }
 function OperationsView({ forwarding }: { forwarding: boolean }) {
   const { request } = useRelay();
+  const schedules=useRelayState(s=>s.workspace.features.includes('schedules'));
   const online = useRelayState((s) => s.connected && s.online);
   const rows = useRelayState((s) => s.snapshot.sessions);
   const [board, setBoard] = useState<Board>(),
@@ -313,6 +315,7 @@ function OperationsView({ forwarding }: { forwarding: boolean }) {
             )}
           </>
         )}
+        {online&&!forwarding&&schedules&&<Schedules/>}
       </Sheet>
     </>
   );

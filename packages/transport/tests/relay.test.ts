@@ -497,3 +497,31 @@ test('a failed workspace restore cannot stop another reader or publish writable 
   await assert.rejects(w.command('a','send',{key:a.id,text:'no',messageId:'no'}),/尚未连接/);
   w.leave('a'); w.leave('b');
 });
+
+test('phone readers can inspect child turns and pause a schedule without supplying raw host commands',async()=>{
+ const f=fixture('kimi',undefined,async(method,p)=>({method,p}));
+ await f.hub.restore();await f.hub.refresh();f.workspace.join('p');
+ const key=f.hub.snapshot().sessions[0].id;
+ const call=(method:string,p:any)=>f.workspace.command('p',method,p);
+ assert.deepEqual((await call('sessionTools',{key,op:'child',child:'a',action:'delete',cursor:3})).p,{key,action:'child',child:'a',cursor:3});
+ assert.deepEqual((await call('schedules',{action:'editSchedule',id:'x',active:false,confirm:'x',expectedUpdatedAt:null,patch:{prompt:'unexpected'}})).p.patch,{active:false});
+ await assert.rejects(call('sessionTools',{key,op:'oauth'}));
+ await assert.rejects(call('schedules',{action:'runSchedule',id:'x'}));
+ f.workspace.leave('p');
+});
+
+test('a forwarded viewer joining an open Codex thread gets status before cached tools without opening another writer', () => {
+  const f = fixture('codex');
+  const stop = f.agent.watch('mac', 'a', () => {}, () => {});
+  f.streams.get('a')!({ type:'turns', session_id:'a', provider:'codex', agent_id:'main', turns:[
+    { turn_id:'turn', ordinal:0, status:'running', items:[{ type:'user_message', item_id:'u', text:'go' }, { type:'tool_call', item_id:'t', output:'x'.repeat(80000) }] },
+  ] });
+  const pages: Frame[] = [];
+  const leave = f.agent.watch('mac', 'a', frame => { if (frame.type === 'turns') pages.push(frame); }, () => {}, true);
+  assert.equal(pages[0].turns[0].status, 'running');
+  assert.ok(JSON.stringify(pages[0]).length < 1024);
+  assert.equal(pages[1].turns[0].items.find((i:any) => i.item_id === 't').output.length, 80000);
+  assert.equal(f.counts().subscriptions, 1);
+  leave();
+  stop();
+});

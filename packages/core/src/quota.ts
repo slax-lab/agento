@@ -93,7 +93,7 @@ export class QuotaStore {
   }
   private emit() { this.changed(this.snapshot()); }
   reconcile(devices: HubDevice[]) {
-    const supported = devices.filter(d => d.access === 'ready' && ['codex', 'codex-local', 'kimi', 'deepseek'].includes(d.provider)), allowed = new Set(supported.map(d => d.id));
+    const supported = devices.filter(d => d.access === 'ready' && ['codex', 'codex-local', 'kimi', 'deepseek'].includes(d.provider==='relay' && !d.browseOnly ? d.hostName || '' : d.provider)), allowed = new Set(supported.map(d => d.id));
     this.online = new Set(supported.filter(d => d.status === 'online').map(d => d.id));
     for (const id of this.rows.keys()) if (!allowed.has(id)) { this.rows.delete(id); this.attempted.delete(id); this.pending.delete(id); }
     for (const d of supported) {

@@ -50,7 +50,8 @@ function sharedPath(source, id, targetId, cwd) {
   const toLocal = targetId === local || localAdapter(to);
   if (fromLocal && toLocal) return cwd;
   if (from?.provider === 'relay' && to?.provider === 'relay' && from.remoteId && to.remoteId &&
-      forwardingPeer(from.remoteId) === forwardingPeer(to.remoteId)) return cwd;
+      forwardingPeer(from.remoteId) === forwardingPeer(to.remoteId) &&
+      [from,to].every(d=>localAgentIDs.includes(d.hostName) || d.nativeHost===true)) return cwd;
   const here = hostKey(hostname());
   const host = fromLocal ? here : remoteHost(from);
   if (!host || host !== (toLocal ? here : remoteHost(to))) return;

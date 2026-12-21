@@ -133,6 +133,6 @@ export function projectOptions(
   return {
     multi,
     named: multi && (live?.namedWorkspaces ?? profile.projects === 'named'),
-    browse: target.provider === 'relay' || !!profile.remoteFolders,
+    browse: !!profile.remoteFolders || (target.provider === 'relay' && profile.filesVia === 'host'),
   };
 }

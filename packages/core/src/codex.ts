@@ -1,4 +1,4 @@
-import { codexName, codexPlaceholder, inspectCodexThread, listedCodexThread } from './codex-index';
+import { currentThreads, codexName, codexPlaceholder, inspectCodexThread, listedCodexThread } from './codex-index';
 import { newCheckout } from './codex-worktree';
 import { codexAccess, codexPermission, codexPermissions } from './codex-permissions';
 import { CodexDetails } from './codex-detail';
@@ -22,6 +22,8 @@ import { dispatchInstructions, textAttachments, type AgentCapabilities, type Sen
 export { codexPermission, codexFullAccess } from './codex-permissions';
 export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; offlineEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
 export type CodexIO = CodexSocketIO & {
+  // Only when the paired environment is this computer, with matching native path and turn.
+  hostActivity?: { matches(name:string):boolean; read(home:string,thread:any):Promise<{turn:string;offset:number}|undefined> };
   readDesktopLogin?(): Promise<CodexCredentials>; request: Runtime['request']; load(): Promise<CodexCredentials | null>; save(value: CodexCredentials | null): Promise<void>;
   createKey(): Promise<KeyIdentity>; getKey(id: string): Promise<KeyIdentity>; deleteKey(id: string): Promise<void>;
   trace?(event: string, data: Record<string, string | number | boolean>): void; authorize(url: string, state: string): Promise<string>; randomSecret(): string;
@@ -215,7 +217,31 @@ export class CodexClient {
   private startedSettings = new Map<string, { model?: string; effort?: string; permission?: string }>();
   private activeTurns = new Map<string, string>();
   private subscriptions?: Map<string, CodexSubscriptions>;
-  private readers = new Map<string, CodexHistoryReader>();
+  private readers = new Map<string, Set<CodexHistoryReader>>();
+  private rollouts = new WeakMap<AppStream,Map<string,any>>();
+  private sameHost = new Set<string>();
+  // A desktop can join after the host UI opened this thread. Its lifetime
+  // is independent of the shared watch and of an occasional local writer.
+  private externalViews = new Map<string, number>();
+  followExternal(device: string, session: string) {
+    const key = this.threadKey(device, session);
+    this.externalViews.set(key, (this.externalViews.get(key) ?? 0) + 1);
+    for (const reader of this.readers.get(key) ?? []) reader.idle();
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      const n = (this.externalViews.get(key) ?? 1) - 1;
+      if (n) this.externalViews.set(key, n);
+      else this.externalViews.delete(key);
+    };
+  }
+  private refreshReaders(key:string,stamp:number,active:boolean) {
+    for (const reader of this.readers.get(key) || []) reader.refresh(stamp,active);
+  }
+  private activityFor(device:string) {
+    return this.local?.activity ?? (this.sameHost.has(device) ? this.io.hostActivity : undefined);
+  }
   private modelLists = new WeakMap<AppStream, { until: number; value: Promise<ModelOption[]> }>();
   useOnDemandThreads() { this.subscriptions ??= new Map(); }
   async releaseIdleThreads() {
@@ -233,6 +259,7 @@ export class CodexClient {
         const key = this.threadKey(device, id);
         this.freshThreads.delete(key);
         this.startedSettings.delete(key);
+        for (const reader of this.readers.get(key) ?? []) reader.idle();
       });
       this.subscriptions.set(device, subscriptions);
     }
@@ -384,6 +411,8 @@ export class CodexClient {
       if (device.pairing === 'paired' && (previous !== 'paired' || this.gates.check(device.device_id).fatal)) this.gates.reset(device.device_id);
       if (device.pairing !== 'paired' && !device.checkFailed) this.closeDevice(device.device_id);
     }
+    this.sameHost = new Set(devices.filter(d=>d.pairing==='paired' && d.host_name &&
+      this.io.hostActivity?.matches(d.host_name)).map(d=>d.device_id));
     const found = new Set(devices.map(d => d.device_id));
     for (const id of this.deviceAccess.keys()) if (!found.has(id)) { this.deviceAccess.delete(id); this.closeDevice(id); }
     if (this.credentials && clientId) {
@@ -604,14 +633,23 @@ export class CodexClient {
     const page = await stream.rpc('thread/list', {
       limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}),
     }, this.local ? undefined : 90000);
-    if (this.local?.activity && stream.codexHome) {
-      await Promise.all(page.data.map(async (thread:any) => {
+    const recent=this.rollouts.get(stream) ?? new Map();
+    this.rollouts.set(stream,recent);
+    const threads=currentThreads(page.data).filter(t=>{
+      const prev=recent.get(t.id);
+      if(prev && (t.updatedAt<prev.updatedAt || (cursor && t.updatedAt===prev.updatedAt)))return false;
+      recent.set(t.id,{id:t.id,path:t.path,updatedAt:t.updatedAt,status:t.status});
+      if(recent.size>4000)recent.delete(recent.keys().next().value!);
+      return true;
+    });
+    const activity = this.activityFor(device);
+    if (activity && stream.codexHome) {
+      await Promise.all(threads.map(async (thread:any) => {
         if (thread.status?.type !== 'notLoaded') return;
-        if (await this.local?.activity?.read(stream.codexHome!, thread)) thread.status = { type:'active' };
+        if (await activity.read(stream.codexHome!, thread)) thread.status = { type:'active' };
       }));
     }
-    if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
-    const threads = page.data.filter(listedCodexThread);
+    if (this.readers.size) for (const t of threads) this.refreshReaders(this.threadKey(device, t.id), t.updatedAt, t.status?.type === 'active');
     const writes: Promise<unknown>[] = [];
     for (const t of threads) {
       const key = device + ':' + t.id;
@@ -646,7 +684,7 @@ export class CodexClient {
   }
   async archivePage(device: string, cursor?: string) {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true, ...(cursor && { cursor }) });
-    return { items: page.data.filter(listedCodexThread).map(codexSession), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+    return { items: currentThreads(page.data).map(codexSession), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
   }
   async unarchive(device: string, session: string) {
     const { thread } = await (await this.stream(device)).rpc('thread/unarchive', { threadId: session });
@@ -1164,7 +1202,7 @@ export class CodexClient {
         const mismatch = /expected active turn id [`'"]?([\w-]+)[`'"]? but found [`'"]?([\w-]+)/i.exec(message);
         // Never retry a timeout or a transport error: it may have been delivered.
         if (!mismatch && !/^(?:no active turn|thread has no active turn)\b/i.test(message)) throw error;
-        this.readers.get(key)?.refresh(0, true);
+        this.refreshReaders(key, 0, true);
         if (!mismatch || attempt || options?.replyTurnId || stream.isClosed || mismatch[1] !== target) throw inactive();
         // The server explicitly rejected the precondition. Confirm the current
         // head on the same thread and connection, never trust IDs in error text.
@@ -1311,12 +1349,12 @@ export class CodexClient {
     }
     return { turns: [], has_more: false };
   }
-  watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
+  watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void, progressive=false) {
     const key = this.threadKey(device, session ?? '');
     let stopped = false, connecting = false, unclose: (() => void) | undefined, unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setTimeout>, attempts = 0, ordinal = 0; const ordinals = new Map<string, number>();
     let unpark: (() => void) | undefined, latestTurn: string | undefined;
     let stopReading: (() => void) | undefined, restoreActive = false;
-    const details = session && this.subscriptions && !this.local ? new CodexDetails(session) : undefined;
+    const details = session && this.subscriptions && (progressive || !this.local) ? new CodexDetails(session) : undefined;
     const reportSettings = (settings: { model?: string; effort?: string; permission?: string }) => { if (!stopped && session) onFrame({ session_id: session, agent_id: 'main', type: 'model', ...settings }); };
     if (session) this.settingsWatchers.set(key, reportSettings);
     // Watchers of one host share a gate: a fatal error parks every watcher until
@@ -1378,7 +1416,7 @@ export class CodexClient {
           if (session && this.subscriptions) {
             if (method === 'turn/started') restoreActive = this.holdsThread(session, device);
             if (method === 'turn/completed') restoreActive = false;
-            if (method === 'thread/status/changed' && p.status?.type === 'active') this.readers.get(key)?.refresh(0, true);
+            if (method === 'thread/status/changed' && p.status?.type === 'active') this.refreshReaders(key, 0, true);
           }
           if (loading) { queued.push(message); return; }
           const base = { session_id: session, agent_id: 'main' };
@@ -1458,11 +1496,15 @@ export class CodexClient {
             reportSettings({ model, ...(settings?.collaborationMode?.mode && {plan_mode:settings.collaborationMode.mode === 'plan'}), effort: settings?.effort || settings?.reasoningEffort ||
               (latest?.model === model ? latest.reasoningEffort : undefined) });
           }
-          const activity = metadata?.status?.type === 'notLoaded' && stream.codexHome && this.local?.activity;
-          const external = async () => activity ? activity.read(stream.codexHome!, metadata) : undefined;
+          const activity = stream.codexHome && this.activityFor(device);
+          const external = async () => {
+            const listed=this.rollouts.get(stream)?.get(session);
+            const host=listed && (!metadata || listed.updatedAt>=metadata.updatedAt) ? listed : metadata;
+            return activity && host?.status?.type==='notLoaded' ? activity.read(stream.codexHome!,host) : undefined;
+          };
           const correctTail = (data:any[], turn?:string) => {
             const head = data[0];
-            if (turn && head?.id === turn && head.status === 'interrupted' && !head.completedAt)
+            if (turn && head?.id === turn && head.status === 'interrupted' && head.completedAt == null)
               head.status = 'inProgress';
           };
           let progress = await external();
@@ -1503,7 +1545,7 @@ export class CodexClient {
             enrich(page.data);
             const reader = new CodexHistoryReader(metadata?.updatedAt ?? 0, paused, async () => {
               const current = await external();
-              if (current && current.offset === progress?.offset && current.turn === progress.turn && current.turn === latestTurn)
+              if (current && current.offset === progress?.offset && current.turn === progress.turn && current.turn === latestTurn && this.activeTurns.get(key) === current.turn)
                 return null;
               const next = await readPage();
               correctTail(next.data,current?.turn);
@@ -1520,13 +1562,17 @@ export class CodexClient {
               onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, latest_page: true, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
               enrich(next.data);
               return !!live;
-            });
-            this.readers.set(key, reader);
+            }, () => this.externalViews.has(key));
+            const readers = this.readers.get(key) ?? new Set<CodexHistoryReader>();
+            readers.add(reader);
+            this.readers.set(key, readers);
             stopReading = () => {
               reader.close();
-              if (this.readers.get(key) === reader) this.readers.delete(key);
+              readers.delete(reader);
+              if (!readers.size && this.readers.get(key) === readers) this.readers.delete(key);
             };
             if (active || progress || metadata?.status?.type === 'active') reader.refresh(0, true);
+            else reader.idle();
           } else void stream.rpc('thread/goal/get', { threadId: session }).then(result => { if (!stopped) onFrame({ type: 'goal', session_id: session, goal: result.goal }); }).catch(() => {});
           loading = false;
           replayCodexEvents(turns, queued, handle);

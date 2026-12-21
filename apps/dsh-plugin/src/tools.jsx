@@ -830,7 +830,7 @@ function Controls({ cap, run, sid, open, ctx }) {
           {servers.servers.map((s) => (
             <div key={s.name}>
               {s.name} · {s.status} · {s.tools} 个工具
-              {['需要登录','登录已过期'].includes(s.status) && (cap.provider?.startsWith('codex') || cap.nativeActions?.includes('oauth')) &&
+              {['需要登录','登录已过期'].includes(s.status) && ((cap.provider?.startsWith('codex') || cap.canAuthorize && cap.sourceProvider?.startsWith('codex')) || cap.nativeActions?.includes('oauth')) &&
                 <Authorize {...{run,sid}} name={s.name} />}
             </div>
           ))}

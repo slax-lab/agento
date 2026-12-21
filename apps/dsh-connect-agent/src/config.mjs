@@ -1,3 +1,4 @@
+import { remoteBoard } from './remote-board.mjs';
 import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
 import { limit, rules } from './automation.mjs';
 import { monitoring, botReplies } from './permissions.mjs';
@@ -16,37 +17,7 @@ export function registerBoardConfig(ctx, b, command) {
       write: (value) => command({ action: 'setConcurrency', value: Number(value) }),
     },
   };
-  // Use the existing source validators, identity checks and listener restarts.
-  // A model cannot change the bound account or acquire new write permissions.
-  for (const [key, label, source, action] of [
-    ['github', 'GitHub 监控', 'github', 'githubSettings'],
-    ['inbox', '飞书个人收件箱', 'inbox', 'inboxSettings'],
-    ['groups', '飞书群监控', 'feishu', 'settings'],
-  ]) {
-    settings[key] = toggle(
-      label + '（使用已配置的来源和权限）',
-      () => (key === 'groups' ? monitoring(b.setting(source)) : !!b.setting(source).enabled),
-      (enabled) => {
-        const prior = b.setting(source);
-        if (settings[key].read() === enabled) return;
-        if (
-          enabled &&
-          !(key === 'github'
-            ? prior.repos
-            : key === 'groups'
-              ? prior.groups?.length
-              : prior.tasks || prior.mentions || prior.privateChats)
-        )
-          throw Error('请先在 Kanban 数据源绑定来源');
-        return command({
-          ...prior,
-          ...(key === 'groups' && { ...botReplies(prior, false), source: 'groups' }),
-          action,
-          enabled,
-        });
-      },
-    );
-  }
+  Object.assign(settings, sourceSettings(b, command));
   return registerConfig(
     ctx,
     'toagent_config',
@@ -59,6 +30,7 @@ export function registerBoardConfig(ctx, b, command) {
 // This is deliberately smaller than the authenticated Kanban command handler.
 // A computer with automation rights does not get bot profiles or inbox content.
 export function boardAutomation(b, command, action, p) {
+  if (action.startsWith('board.')) return remoteBoard(b, command, action, p, sourceSettings(b, command));
   if (action === 'rules')
     return {
       revision: b.revision,
@@ -119,6 +91,11 @@ function boardActions(ctx, b, command) {
     },
   };
   for (const [action, help] of Object.entries({
+    'board.list': '读取看板任务、已绑定来源和共享机器人，支持 offset',
+    'board.source': '开关已绑定来源 id,enabled,revision',
+    'board.bot': '调整已有共享机器人 id,field (enabled/stream/reaction/groupMentions),enabled,revision',
+    'board.review': '验收或退回任务 id,rev,decision (accept/return)',
+    'board.reply': '发送完成回执 id,rev,confirm (等于任务 id)',
     rules: '读取规则和 revision',
     catalog: '查看 DSH 工作区与模型',
     targets: '列出 Agent 和项目',
@@ -132,9 +109,14 @@ function boardActions(ctx, b, command) {
     removeRule: '删除规则 id',
     moveRule: '调整顺序 id,direction (1 或 -1)',
   })) {
-    const write = !['rules', 'catalog', 'targets', 'options', 'projectFolders'].includes(action);
+    const write = !['board.list', 'rules', 'catalog', 'targets', 'options', 'projectFolders'].includes(
+      action,
+    );
     actions[action] = {
-      help: help + (write ? '，需 revision' : '') + '。可传 peer 指定电脑，默认本机',
+      help:
+        help +
+        (write && !action.startsWith('board.') ? '，需 revision' : '') +
+        '。可传 peer 指定电脑，默认本机',
       write,
       run: (p) => {
         if (p.peer !== undefined || ['targets', 'options', 'projectFolders'].includes(action)) {
@@ -147,4 +129,40 @@ function boardActions(ctx, b, command) {
     };
   }
   return actions;
+}
+
+function sourceSettings(b, command) {
+  const settings = {};
+  // Use the existing source validators, identity checks and listener restarts.
+  // A model cannot change the bound account or acquire new write permissions.
+  for (const [key, label, source, action] of [
+    ['github', 'GitHub 监控', 'github', 'githubSettings'],
+    ['inbox', '飞书个人收件箱', 'inbox', 'inboxSettings'],
+    ['groups', '飞书群监控', 'feishu', 'settings'],
+  ]) {
+    settings[key] = toggle(
+      label + '（使用已配置的来源和权限）',
+      () => (key === 'groups' ? monitoring(b.setting(source)) : !!b.setting(source).enabled),
+      (enabled) => {
+        const prior = b.setting(source);
+        if (settings[key].read() === enabled) return;
+        if (
+          enabled &&
+          !(key === 'github'
+            ? prior.repos
+            : key === 'groups'
+              ? prior.groups?.length
+              : prior.tasks || prior.mentions || prior.privateChats)
+        )
+          throw Error('请先在 Kanban 数据源绑定来源');
+        return command({
+          ...prior,
+          ...(key === 'groups' && { ...botReplies(prior, false), source: 'groups' }),
+          action,
+          enabled,
+        });
+      },
+    );
+  }
+  return settings;
 }

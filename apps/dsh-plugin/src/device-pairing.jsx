@@ -62,8 +62,11 @@ export function DeviceRow({ device, remove, disabled, edit, action = '移除', c
     (agents.length || provider) && !mixed && typeof write === 'boolean' ? (write ? '可执行' : '仅浏览') : '';
   return (
     <div className="ac-line ac-computer">
-      {provider && brandIcon(provider) ? <img src={brandIcon(provider)} width="20" height="20" alt="" />
-        : agents.length || device.automation || device.grant ? <IconRemoteConnectionOutlineRegular size={18} /> : null}
+      {provider && brandIcon(provider) ? (
+        <img src={brandIcon(provider)} width="20" height="20" alt="" />
+      ) : agents.length || device.automation || device.grant ? (
+        <IconRemoteConnectionOutlineRegular size={18} />
+      ) : null}
       <div className="ac-main">
         <div className="ac-name">{device.label || device.name}</div>
         <div className="ac-muted">
@@ -85,8 +88,16 @@ export function DeviceRow({ device, remove, disabled, edit, action = '移除', c
           管理
         </Button>
       )}
-      {remove && (confirm ? <ConfirmAction disabled={disabled} onConfirm={remove}>{action}</ConfirmAction>
-        : <Button size="sm" variant="ghost" onClick={remove}>{action}</Button>)}
+      {remove &&
+        (confirm ? (
+          <ConfirmAction disabled={disabled} onConfirm={remove}>
+            {action}
+          </ConfirmAction>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={remove}>
+            {action}
+          </Button>
+        ))}
     </div>
   );
 }
@@ -130,19 +141,32 @@ function CopyCode({ link, expiry }) {
 
 function useSelection(agents, grant) {
   const [automation, setAutomation] = useState(grant?.automation === true);
+  const [extra, setExtra] = useState({
+    manage: !!grant?.manage,
+    dispatch: !!grant?.dispatch,
+    board: !!grant?.board,
+    remoteSchedules: !!grant?.remoteSchedules,
+  });
   const granted = grant ? grantedDevices(grant) : [];
-  const [selection, setSelection] = useState(() => new Map(granted.map((id) => [id, canExecute(grant, id)])));
+  const [selection, setSelection] = useState(
+    () => new Map(granted.map((id) => [id, canExecute(grant, id) ? 3 : grant.fileIds?.includes(id) ? 2 : 1])),
+  );
   const chosen = agents.filter((d) => selection.has(d.id));
   const ids = chosen.map((d) => d.id);
-  const writeIds = ids.filter((id) => selection.get(id));
+  const writeIds = ids.filter((id) => selection.get(id) === 3);
   const all = ids.length === agents.length;
   const matches =
     (ids.length > 0 || automation) &&
     automation === (grant?.automation === true) &&
+    Object.entries(extra).every(([k, v]) => v === !!grant?.[k]) &&
     granted.length === ids.length &&
-    ids.every((id) => granted.includes(id) && canExecute(grant, id) === selection.get(id));
+    ids.every(
+      (id) =>
+        granted.includes(id) &&
+        (canExecute(grant, id) ? 3 : grant.fileIds?.includes(id) ? 2 : 1) === selection.get(id),
+    );
 
-  const select = (next) => setSelection(new Map(next.map((id) => [id, selection.get(id) ?? false])));
+  const select = (next) => setSelection(new Map(next.map((id) => [id, selection.get(id) ?? 1])));
   // Only explicitly enabled rows retain write access. Removing/re-adding a
   // device, including after it goes offline, starts with read-only access.
   if (ids.length !== selection.size) select(ids);
@@ -150,6 +174,9 @@ function useSelection(agents, grant) {
   return {
     automation,
     setAutomation,
+    extra,
+    setExtra,
+    rights: { ...extra, fileIds: ids.filter((id) => selection.get(id) === 2) },
     agents,
     ids,
     chosen,
@@ -203,8 +230,9 @@ function AgentPicker({ value, catalog, pending }) {
               <div key={String(remote)}>
                 <div className="ac-caption">{remote ? '远程 Agent' : '本机 Agent'}</div>
                 {rows.map((d) => {
-                  const name = d.provider === 'deepseek' && !remote ? '本机 DSH' : agentNames[d.provider] || d.provider;
-                  const access = selection.has(d.id) ? (selection.get(d.id) ? 2 : 1) : 0;
+                  const name =
+                    d.provider === 'deepseek' && !remote ? '本机 DSH' : agentNames[d.provider] || d.provider;
+                  const access = selection.get(d.id) || 0;
                   return (
                     <div key={d.id} className="ac-forward-row">
                       {brandIcon(d.provider) && (
@@ -222,7 +250,7 @@ function AgentPicker({ value, catalog, pending }) {
                         )}
                       </div>
                       <div role="group" aria-label={name + ' ' + label(d)} className="ac-forward-mode">
-                        {['关闭', '只读', '可执行'].map((title, i) => (
+                        {['关闭', '对话', '含文件', '可执行'].map((title, i) => (
                           <button
                             key={title}
                             type="button"
@@ -230,7 +258,7 @@ function AgentPicker({ value, catalog, pending }) {
                             disabled={!!pending}
                             onClick={() => {
                               const next = new Map(selection);
-                              if (i) next.set(d.id, i === 2);
+                              if (i) next.set(d.id, i);
                               else next.delete(d.id);
                               setSelection(next);
                             }}
@@ -248,7 +276,8 @@ function AgentPicker({ value, catalog, pending }) {
         })}
         {!!agents.length && (
           <div className="ac-muted">
-            只读可查看会话。可执行允许发消息、操作文件和管理会话。本机 DSH 只共享原生会话，自动化权限需单独开启。
+            只读可查看会话。可执行允许发消息、操作文件和管理会话。本机 DSH
+            只共享原生会话，自动化权限需单独开启。
           </div>
         )}
         <div className="ac-actions">
@@ -260,6 +289,32 @@ function AgentPicker({ value, catalog, pending }) {
           </Button>
         </div>
       </div>
+      <span className="ac-muted">
+        对话仅供查看。含文件还可读取附件、项目文件和 Git 改动。可执行包含上述权限。
+      </span>
+      {[
+        ['manage', '管理 Agent 授权', '允许为可执行 Agent 办理 MCP 登录授权。'],
+        ['dispatch', '允许 @Agent 调度', '可让可执行 Agent 调用主机上的其他设备，派单仍需确认。'],
+        ...(automation
+          ? [
+              ['remoteSchedules', '管理转发的 DSH Web 定时任务', '仅适用于已允许执行的 DSH Web 设备。'],
+              ['board', '管理远程看板', '可查看收件箱和任务详情、验收、回复及管理已绑定的机器人。'],
+            ]
+          : []),
+      ].map(([key, title, detail]) => (
+        <div key={key} className="ac-pair-row ac-auto-grant">
+          <div className="ac-main">
+            <div className="ac-name">{title}</div>
+            <span className="ac-muted">{detail}</span>
+          </div>
+          <Switch
+            label={title}
+            checked={value.extra[key]}
+            disabled={!!pending}
+            onChange={(v) => value.setExtra({ ...value.extra, [key]: v })}
+          />
+        </div>
+      ))}
       <div className="ac-pair-row ac-auto-grant">
         <div className="ac-main">
           <div className="ac-name">管理这台电脑的自动化</div>
@@ -299,7 +354,14 @@ function EditSharing({ device, local, act, close, catalog }) {
   async function save() {
     setBusy(true);
     try {
-      if (await act('desktopUpdate', device.id, { deviceIds: ids, automation: value.automation, writeIds }))
+      if (
+        await act('desktopUpdate', device.id, {
+          deviceIds: ids,
+          automation: value.automation,
+          rights: value.rights,
+          writeIds,
+        })
+      )
         close();
     } finally {
       setBusy(false);
@@ -335,7 +397,7 @@ function PairedDevice({ device, data, act, catalog }) {
   return (
     <>
       <DeviceRow
-        device={data.connected ? device : {...device,online:false}}
+        device={data.connected ? device : { ...device, online: false }}
         action={device.grant ? '撤销共享' : '移除'}
         remove={() => act('revoke', device.id)}
         edit={device.grant && !editing && !device.needsPairing ? () => setEditing(true) : undefined}
@@ -402,6 +464,7 @@ function ShareAgent({ data, act, catalog, valid, pending }) {
                   act('desktopPair', undefined, {
                     deviceIds: ids,
                     automation: value.automation,
+                    rights: value.rights,
                     writeIds,
                     write: writeIds.length === ids.length,
                   })
@@ -488,7 +551,8 @@ export function DevicePairing({ run, openLocal, openRemote, connections }) {
         return false;
       }
       await load({}, true);
-      if (['revoke','desktopUpdate','desktopAdd','desktopRemove'].includes(op)) void connections.load({}, true);
+      if (['revoke', 'desktopUpdate', 'desktopAdd', 'desktopRemove'].includes(op))
+        void connections.load({}, true);
       return true;
     },
     [run, load, expiry, connections],

@@ -1,4 +1,4 @@
-import { projectOptions } from '@agento/core/agent-profiles';
+import { projectOptions, sourceAgent } from '@agento/core/agent-profiles';
 import React, {
   useCallback,
   useEffect,
@@ -53,7 +53,7 @@ function Choice({ point, finish, workspace }) {
   const [id, pick] = useState('');
   const [busy, lock] = useState(false);
   const device = data?.devices.find((d) => d.id === id);
-  const icon = data && brandIcon(device?.provider || data.provider);
+  const icon = data && brandIcon(sourceAgent(device) || data.provider);
   useLayoutEffect(() => {
     const node = dialog.current;
     node.showModal();
@@ -138,7 +138,7 @@ function Transfer({ device, point, busy, lock, finish, cancel, workspace }) {
     [workspace],
   );
   useEffect(() => {
-    if (device.provider !== 'opencode-web') return;
+    if (sourceAgent(device) !== 'opencode-web') return;
     const controller = new AbortController();
     rpc('targets', { action: 'cloudProjects', deviceId: device.id }, controller.signal)
       .then((paths) => {

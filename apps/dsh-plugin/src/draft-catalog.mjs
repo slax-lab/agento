@@ -1,5 +1,6 @@
 // One in-flight read per device, even when a draft is reused or /model opens
 // during a prefetch. The engine shares the underlying Kimi model request.
+import { sourceAgent } from '@agento/core/agent-profiles';
 import { nativeCLIIDs } from '@agento/core/local-launch';
 export function draftCatalogs(rpc) {
   const entries = new Map();
@@ -13,10 +14,10 @@ export function draftCatalogs(rpc) {
     const fetch = (modelsOnly) => rpc('tools', { action: 'options', deviceId, ...(modelsOnly && { modelsOnly }) }, life.signal);
     const full = fetch(false);
     // An OpenAPI or config timeout must not hold the model menu hostage.
-    const requests = device.provider?.startsWith('kimi') ? [fetch(true), full] : [full];
+    const requests = sourceAgent(device)?.startsWith('kimi') ? [fetch(true), full] : [full];
     entry.ready = Promise.any(requests.map(async result => {
       const options = await result;
-      if (!options?.models?.length && !(options && nativeCLIIDs.includes(device.provider))) throw Error(options?.note || '暂时没有可选模型');
+      if (!options?.models?.length && !(options && nativeCLIIDs.includes(sourceAgent(device)))) throw Error(options?.note || '暂时没有可选模型');
       return options;
     })).then(choices => {
       entry.choices = choices;

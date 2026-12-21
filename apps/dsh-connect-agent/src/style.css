@@ -1840,3 +1840,14 @@
 }
 .kb .kb-timing { display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr)); }
 .kb .kb-schedule-form footer { padding:12px 0; }
+
+.kb .kb-peer {
+  border-block: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.kb .kb-peer summary { cursor: pointer; padding: 8px 0; }
+.kb .kb-peer .kb-line { flex-wrap: wrap; gap: 12px; padding: 8px 0; }
+.kb .kb-peer label { display: inline-flex; gap: 6px; align-items: center; }
+.kb .kb-peer p { white-space: pre-wrap; max-height: 30vh; overflow: auto; }
+.kb .kb-peer small { margin-inline-end: 6px; }

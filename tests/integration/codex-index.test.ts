@@ -222,3 +222,19 @@ test('an old metadata check cannot remove a newer live row or act after a discon
     assert.equal(hub.session(row.id).title, disconnect ? 'Codex 会话' : 'New name');
   }
 });
+
+test('four Codex rollout segments across pages cannot undo the live thread or overwrite its path', async () => {
+  const current=thread('ongoing',{name:'latest',path:'/new',updatedAt:50,status:{type:'notLoaded'}});
+  const old=[1,2,3].map(n=>thread('ongoing',{name:'stopped',updatedAt:n,path:'/old'}));
+  const {client,stream}=fixture(async(method,request)=>{
+    assert.equal(method,'thread/list');
+    return request.cursor ? {data:[old[2],thread('other')]} : {data:[old[0],current,old[1]],nextCursor:'more'};
+  });
+  stream.codexHome='/home';
+  const paths:string[]=[];
+  (client as any).local.activity={read:async(_:string,t:any)=>{paths.push(t.path);return {turn:'active',offset:1}}};
+  const page=await client.sessions('localhost');
+  assert.deepEqual(page.items.map(x=>[x.title,x.activity]),[['latest','turn']]);
+  assert.deepEqual((await client.sessions('localhost','more')).items.map(x=>x.id),['other']);
+  assert.deepEqual(paths,['/new']);
+});

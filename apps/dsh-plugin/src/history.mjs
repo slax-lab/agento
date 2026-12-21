@@ -222,7 +222,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
             ...step,
             ...(image && { [toolImage]: {
               ...image,
-              native: row.provider === 'codex' && (
+              native: (row.sourceProvider || row.provider) === 'codex' && (
                 (item.name === '查看图片' && item.input_text === image.path) ||
                 (item.name === '生成图片' && item.output === image.path)
               ),

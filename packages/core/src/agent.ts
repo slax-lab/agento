@@ -5,9 +5,9 @@ export type Attachment = { id: string; name: string; mime: string; size: number;
 export type Skill = { name: string; description: string; path?: string };
 /** A model the host offers. `efforts` are the reasoning levels it advertises; `group` is its provider. */
 export type ModelOption = { isDefault?: boolean; id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
-export type AgentCapabilities = { mode?: string; permissions?: { id: string; name: string; detail?: string }[]; images: boolean; audio?: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; swarm?: boolean; tower?: boolean; goalControl?: boolean; nativeQueue?: boolean; nativeWriter?: boolean; nativeActions?: string[]; review?: boolean; steer?: boolean; steerAttachments?: boolean; rollback?: boolean; workspaceFiles?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
+export type AgentCapabilities = { canLead?: boolean; canAuthorize?: boolean; mode?: string; permissions?: { id: string; name: string; detail?: string }[]; images: boolean; audio?: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; swarm?: boolean; tower?: boolean; goalControl?: boolean; nativeQueue?: boolean; nativeWriter?: boolean; nativeActions?: string[]; review?: boolean; steer?: boolean; steerAttachments?: boolean; rollback?: boolean; workspaceFiles?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
 export const noCapabilities = (): AgentCapabilities => ({ images: false, files: false, skills: [], modes: [], models: [], goal: false, plan: false });
-export type SendOptions = { workspaceName?: string; workspaceId?: string; workspaceRoots?: string[]; replyTurnId?: string; mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean; swarm?: boolean; tower?: boolean };
+export type SendOptions = { lead?: boolean; workspaceName?: string; workspaceId?: string; workspaceRoots?: string[]; replyTurnId?: string; mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean; swarm?: boolean; tower?: boolean };
 export type SessionAction = 'archive' | 'delete' | 'fork' | 'rename';
 export type ReviewTarget = { type: 'uncommittedChanges' } | { type: 'baseBranch'; branch: string } | { type: 'commit'; sha: string; title?: string } | { type: 'custom'; instructions: string };
 export type MCPServer = { name: string; type: 'http'; url: string; headers: { name: string; value: string }[] };
@@ -39,12 +39,13 @@ export interface ChatAgent {
   initialTitle?(device: string, session: string): Promise<string | null>;
   setSuggestions?(device: string, id: string, enabled: boolean, reader?: symbol): void;
   predictPrompt?(device: string, session: string, turn: Turn, signal: AbortSignal): Promise<string | null>;
-  watch(device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void): () => void;
+  followExternal?(device: string, session: string): () => void;
+  watch(device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void, progressive?:boolean): () => void;
   quota?(device: string): Promise<AgentQuota>;
   readFile?(device: string, session: string, path: string, cwd: string): Promise<ArtifactFile>;
   /** Resolve additional controls only when a control or skill catalog opens. */
   canQueue?(device: string, session: string): boolean;
-  watchFiles?(device:string, cwd:string,path:string, id:string, changed:()=>void, disconnected:()=>void): Promise<()=>Promise<void>>;
+  watchFiles?(device:string, cwd:string,path:string, id:string, changed:()=>void, disconnected:()=>void,session?:string): Promise<()=>Promise<void>>;
   native?(device: string, session: string, cwd: string, action: import('./session-native').NativeRequest): Promise<any>;
   controls?(device: string, session: string, cwd: string): Promise<AgentCapabilities>;
   capabilities?(device: string, session: string, cwd: string): Promise<AgentCapabilities>;

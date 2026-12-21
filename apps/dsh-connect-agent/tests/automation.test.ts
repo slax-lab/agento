@@ -300,3 +300,21 @@ test('editing preserves task priority and pause state, invalidates pending work 
   assert.equal(result[0].keyword,'again');
   assert.equal(result[1].keyword,'other');
 });
+
+test('paired Kanban reads only projected fields, validates reviews and never accepts a new bot destination',async t=>{
+ const {boardAutomation}=await import('../src/config.mjs');
+ const {b}=fixture(t);
+ const host=(op:string,p:any={})=>boardAutomation(b,()=>assert.fail(),op,p);
+ const c=b.add('task','details');
+ b.move(c,'review');
+ const first=await host('board.list');
+ assert.equal(first.cards[0].description,'details');
+ assert.equal(first.cards[0].review,true);
+ assert.equal(first.cards[0].binding,undefined);
+ const {id,rev}=first.cards[0];
+ await host('board.review',{id,rev,decision:'return'});
+ assert.equal(b.card(id).stage,'todo');
+ await assert.rejects(host('board.review',{id,rev,decision:'accept'}));
+ await assert.rejects(host('board.bot',{id:'new',field:'enabled',enabled:true}));
+ await assert.rejects(host('board.source',{id:'github',enabled:true,revision:b.revision}));
+});

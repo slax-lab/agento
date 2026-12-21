@@ -25,6 +25,9 @@ test('source protocol survives forwarding but live workspace restrictions win', 
     projectOptions({ provider: 'relay', sourceProvider: 'kimi-local' }, { multiProject: false }),
     { multi: false, named: false, browse: true },
   );
+  for (const provider of ['kimi', 'codex', 'opencode-web', 'openclaw', 'hermes-web', 'deepseek']) {
+    assert.deepEqual(projectOptions({ provider: 'relay', sourceProvider: provider }), projectOptions({ provider }));
+  }
   assert.equal(agentProfile({ provider: 'opencode-web' }).forkPoint, 'turn');
   assert.equal(agentProfile({ provider: '__proto__' }).protocol, 'unknown');
 });

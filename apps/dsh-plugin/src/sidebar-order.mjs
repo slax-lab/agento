@@ -75,6 +75,7 @@ export function sidebarRoutes(source, feed) {
     async (original, input, ...args) => {
       const { workspaceId, title } = input;
       if (!isGroup(workspaceId)) return original(input, ...args);
+      if(workspaceId.startsWith(folderPrefix+'shared-'))throw Error('请在共享电脑管理此文件夹');
       if (!workspaceId.startsWith(folderPrefix))
         throw Error('自动分组由当前分类生成，请在侧栏切换分类或管理设备');
       await source.preferences.edit({ action, id: workspaceId.slice(folderPrefix.length), name: title });

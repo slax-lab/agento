@@ -1,3 +1,4 @@
+import { agentProfile } from '@agento/core/agent-profiles';
 import { randomUUID } from 'node:crypto';
 import { nativeCall } from './session-mirror.mjs';
 
@@ -134,7 +135,7 @@ export class Recovery {
       if (!turn || this.closed || this.previous.get(id) !== origin) throw Error('任务已变化，请打开对话检查');
       this.previous.delete(id);
       this.save();
-      if (this.source.rows.get(id).row.provider?.startsWith('kimi'))
+      if (agentProfile(this.source.rows.get(id).row).protocol === 'kimi')
         await nativeCall(this.source, id, { op: 'continue', id: turn });
       else
         await this.source.write('send', {
