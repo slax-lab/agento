@@ -71,11 +71,14 @@ function Face({ c, now }) {
         {!!(c.link || c.follow || c.parent) && <Workflow size={14} aria-label="联动" />}
         <time title={new Date(c.created).toLocaleString()}>{when.format(c.created)}</time>
       </div>
-      <strong>{c.title}</strong>
+      <div className="kb-copy">
+        <strong>{c.title}</strong>
+        {description && description !== c.title && <p>{description}</p>}
+      </div>
       <ContextBadge card={c} now={now} />
-      {description && description !== c.title && <p>{description}</p>}
       <div className="kb-foot">
         <Origin card={c} />
+        {c.feishuTask && <span className="kb-linked"><ListChecks size={13} />飞书任务</span>}
         {!c.run && !c.assignment && c.target && (
           <span className="kb-agent" title={c.target.label + ' · ' + c.target.cwd}>
             <Bot size={14} />
@@ -133,7 +136,7 @@ function Card({ c, open, move, busy, now }) {
   });
   const done = c.stage === 'done';
   return (
-    <article ref={setNodeRef} className={isDragging ? 'dragging' : ''}>
+    <article data-card-id={c.id} ref={setNodeRef} className={isDragging ? 'dragging' : ''}>
       <button
         className="kb-face"
         onClick={() => open(c)}
@@ -211,7 +214,7 @@ function Column({ stage, index, cards, collapsed, fold, open, add, connected, ..
   );
 }
 const locate = (args) => (args.pointerCoordinates ? pointerWithin(args) : closestCenter(args));
-export function BoardView({ shown, view, move, grid, ...rest }) {
+export function BoardView({ shown, view, move, grid, searching, ...rest }) {
   const [now, tick] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => tick(Date.now()), 60000);
@@ -261,17 +264,21 @@ export function BoardView({ shown, view, move, grid, ...rest }) {
           delete e.currentTarget.dataset.panning;
         }}
       >
-        {stages.map((stage, index) => (
-          <Column
-            now={now}
-            key={stage}
-            stage={stage}
-            index={index}
-            cards={shown.filter((c) => c.stage === stage)}
-            move={move}
-            {...rest}
-          />
-        ))}
+        {stages.map((stage, index) => {
+          const cards = shown.filter(c => c.stage === stage);
+          if (searching && !drag && !cards.length) return null;
+          return (
+            <Column
+              now={now}
+              key={stage}
+              stage={stage}
+              index={index}
+              cards={cards}
+              move={move}
+              {...rest}
+            />
+          );
+        })}
       </div>
       <DragOverlay dropAnimation={null}>
         {drag && (

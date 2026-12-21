@@ -3,6 +3,7 @@ import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
+import { matchesSource, matchesSearch, mergeSaved } from './visibility.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { Suggestions, Continue, Analysis } from './recommend.jsx';
 import { BotSetup } from './bot.jsx';
@@ -14,6 +15,7 @@ import * as Switch from '@radix-ui/react-switch';
 import {
   Inbox,
   ArrowRight,
+  Check,
   ChevronLeft,
   Bot,
   ChevronDown,
@@ -919,7 +921,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data }) {
     </>
   );
 }
-function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
+function Detail({ initial, data, run, ctx, close, saved, settings: openSettings }) {
   const [v, set] = useState(initial),
     [logs, update] = useState([]),
     [assign, show] = useState(false);
@@ -978,9 +980,12 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
     !!(v.follow?.trim() && v.followFeishu && (!canCreate || (v.followFeishu.watch && !canWatch)));
   const save = (start) =>
     run(async () => {
-      const id = await rpc('edit', v);
+      const result = await rpc('edit', { ...v, returnCard: true });
+      // A host still on the previous version returns only the ID.
+      const card = typeof result === 'number' ? { ...v, id: result } : result;
+      saved(card, !v.id, typeof result !== 'number');
       if (start) {
-        set({ ...v, id });
+        set(card);
         show(start);
       } else close();
     });
@@ -1083,8 +1088,12 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
           }
         />
       )}
-      <details className="kb-links" open={!!task || !!s?.message}>
-        <summary>飞书联动</summary>
+      <details className="kb-links" open>
+        <summary>
+          <Send size={15} /> 飞书联动
+          <small>{task ? '已关联任务' : c?.creation ? (data.creating?.includes(c.id) ? '创建中' : '需核对')
+            : v.createFeishu ? '保存时创建' : v.replySource ? '已关联消息' : '未关联'}</small>
+        </summary>
         {s?.message && (
           <div>
             {canReply ? (
@@ -1214,7 +1223,12 @@ function Detail({ initial, data, run, ctx, close, settings: openSettings }) {
             )}
           </>
         ) : (
-          <button onClick={() => settings('inbox')}>连接个人收件箱以创建飞书任务 ↗</button>
+          <div className="kb-link-setup">
+            <small>任务先保存在本地，{data.inbox?.enabled ? '开启读写权限' : '连接个人收件箱'}后可同步到飞书。</small>
+            <button onClick={() => settings(data.inbox?.enabled ? 'enableSync' : 'inbox')}>
+              {data.inbox?.enabled ? '开启读写权限' : '连接收件箱'} <ExternalLink size={13} />
+            </button>
+          </div>
         )}
       </details>
       {s?.shared && (
@@ -1441,8 +1455,10 @@ function Panel({ ctx }) {
     [search, query] = useState(''),
     [filter, source] = useState(''),
     [collapsed, fold] = useState([]),
+    [searchCollapsed, foldSearch] = useState([]),
     [busy, lock] = useState(false),
     [error, warn] = useState(''),
+    [notice, notify] = useState(null),
     [edges, setEdges] = useState([true, true]),
     [view, changeView] = useState('board');
   const draft = useRef(null);
@@ -1466,7 +1482,7 @@ function Panel({ ctx }) {
       resize.disconnect();
       el.removeEventListener('scroll', measure);
     };
-  }, [view, collapsed, data.cards, search, filter]);
+  }, [view, collapsed, searchCollapsed, data.cards, search, filter]);
   const slide = (sign) =>
     grid.current?.scrollBy({
       left: sign * ((grid.current.querySelector('.kb-col:not(.mini)')?.offsetWidth || 310) + 16),
@@ -1523,38 +1539,52 @@ function Panel({ ctx }) {
       lock(false);
     }
   }
+  const recent = notice && data.cards.find(card => card.id === notice.id);
+  const positioned = useRef(null);
   const close = () => {
+    if (recent && positioned.current !== notice) reveal(recent);
     warn('');
     open(draft.current);
     draft.current = null;
   };
+  const openDetail = (value) => {
+    notify(null);
+    open(value);
+  };
   const add = (stage) => open({ stage, title: '', description: '' });
   const move = (c, stage) => run(() => rpc('move', { id: c.id, rev: c.rev, stage }));
-  const needle = search.trim().toLowerCase();
+  function reveal(card) {
+    query(prev => matchesSearch(card, prev) ? prev : '');
+    source(prev => matchesSource(card, prev) ? prev : '');
+    foldSearch([]);
+    fold(prev => prev.includes(card.stage) ? prev.filter(stage => stage !== card.stage) : prev);
+  }
+  function saved(card, created, committed) {
+    if (committed) {
+      ticket.current++;
+      set(prev => ({ ...prev, cards: mergeSaved(prev.cards, card) }));
+    }
+    if (created) {
+      reveal(card);
+      notify({ id: card.id });
+    }
+  }
+  useEffect(() => {
+    if (!recent || detail || positioned.current === notice) return;
+    const node = grid.current?.querySelector('[data-card-id="' + recent.id + '"] .kb-face');
+    if (!node) return;
+    positioned.current = notice;
+    node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    node.focus({ preventScroll: true });
+  }, [recent, detail, notice, collapsed, search, filter]);
+  useEffect(() => {
+    if (!notice || detail) return;
+    const timer = setTimeout(() => notify(null), 9000);
+    return () => clearTimeout(timer);
+  }, [notice, detail]);
+  const searching = !!search.trim();
   const shown = data.cards
-    .filter(
-      (c) =>
-        (!filter || (c.source?.kind || 'local') === filter) &&
-        (!needle ||
-          [
-            c.title,
-            c.description,
-            linkedTask(c)?.description,
-            ...(linkedTask(c)?.comments || []).map((x) => x.content),
-            ...(c.checks || []).map((x) => x.title),
-            c.assignment,
-            c.run?.label,
-            c.run?.cwd,
-            c.target?.title,
-            c.target?.label,
-            c.target?.cwd,
-            c.source?.name,
-            'K-' + c.id,
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(needle)),
-    )
+    .filter(c => matchesSource(c, filter) && matchesSearch(c, search))
     .sort((a, b) => Number(!!b.priority) - Number(!!a.priority));
   const banner = error && (
     <button className="kb-error" onClick={() => warn('')}>
@@ -1618,7 +1648,7 @@ function Panel({ ctx }) {
             aria-label="搜索任务"
             placeholder="搜索任务、Agent 或工作区"
             value={search}
-            onChange={(e) => query(e.target.value)}
+            onChange={(e) => { query(e.target.value); foldSearch([]); }}
           />
           {search && (
             <button aria-label="清空" onClick={() => query('')}>
@@ -1628,7 +1658,7 @@ function Panel({ ctx }) {
         </div>
         <label className="kb-filter">
           <ListFilter size={16} />
-          <select aria-label="筛选来源" value={filter} onChange={(e) => source(e.target.value)}>
+          <select aria-label="筛选来源" value={filter} onChange={(e) => { source(e.target.value); foldSearch([]); }}>
             <option value="">全部来源</option>
             <option value="message">飞书应用</option>
             <option value="personal">个人消息</option>
@@ -1650,6 +1680,16 @@ function Panel({ ctx }) {
         )}
       </nav>
       {!detail && banner}
+      {!detail && recent && (
+        <div className="kb-saved" role="status">
+          <Check size={16} />
+          <span>已创建 K-{recent.id} · {labels[stages.indexOf(recent.stage)]}</span>
+          <button className="kb-receipt" aria-label="查看详情" onClick={() => openDetail(recent)}>
+            <strong>{recent.title}</strong>查看详情
+          </button>
+          <button aria-label="关闭提示" onClick={() => notify(null)}><X size={15} /></button>
+        </div>
+      )}
       {data.inbox?.enabled && data.inbox.tasks && !data.inbox.writeTasks && (
         <div className="kb-line">
           <small>飞书任务仅收取，完成卡片不会勾选原任务。</small>
@@ -1699,7 +1739,10 @@ function Panel({ ctx }) {
         </div>
       ) : (
         <BoardView
-          {...{ shown, view, grid, collapsed, fold, move, open, add, busy }}
+          {...{ shown, view, grid, searching, move, add, busy }}
+          open={openDetail}
+          collapsed={searching ? searchCollapsed : collapsed}
+          fold={searching ? foldSearch : fold}
           connected={data.shares?.some((x) => x.bot.enabled) || data.inbox?.enabled || data.github?.enabled}
         />
       )}
@@ -1739,6 +1782,7 @@ function Panel({ ctx }) {
                   draft.current = card;
                   open(page);
                 }}
+                saved={saved}
                 initial={detail}
                 {...{ data, run, ctx, close }}
               />

@@ -510,11 +510,34 @@
   display: grid;
   align-items: center;
   justify-content: stretch;
-  grid-template-columns: 85px 1fr minmax(110px, 24%) 100px;
+  grid-template-columns: 85px minmax(0, 1fr) minmax(110px, 24%) 100px;
   padding: 13px 14px;
   gap: 12px;
 }
-.kb .list article p,
+.kb .kb-copy {
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+.kb .list .kb-copy {
+  gap: 5px;
+}
+.kb .list .kb-copy p {
+  -webkit-line-clamp: 1;
+  margin: 0;
+}
+.kb .kb-linked {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.kb .kb-foot:has(.kb-linked) {
+  flex-wrap: wrap;
+  justify-content: start;
+}
 .kb .list time {
   display: none;
 }
@@ -1274,8 +1297,50 @@
   flex-wrap: wrap;
 }
 
-.kb .kb-links {
+.kb .kb-saved {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 4px 6px 4px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--blue) 9%, var(--bg));
+  font-size: 13px;
+}
+.kb .kb-receipt {
+  flex: 1;
+  min-width: 0;
+}
+.kb .kb-saved strong {
+  text-align: left;
+  color: var(--fg);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb .kb-saved span {
+  white-space: nowrap;
+}
+.kb .kb-saved button {
+  padding-inline: 5px;
+}
+.kb .kb-saved :is(svg,button),
+.kb .kb-links summary svg {
+  color: var(--accent);
+}
+.kb details.kb-links summary small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.kb details.kb-links label {
+  margin: 4px 0;
+}
+.kb details.kb-links {
   display: grid;
+  border: 1px solid var(--line);
   gap: 6px;
   background: var(--low);
   border-radius: 12px;
@@ -1460,6 +1525,18 @@
 .kb details.kb-links > div {
   display: grid;
   gap: 10px;
+}
+.kb details.kb-links > .kb-link-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.kb .kb-link-setup button:not(.kb-switch) {
+  padding: 3px 8px;
+  min-height: 27px;
+  background: var(--bg);
 }
 .kb details.kb-links:not([open]) > :not(summary) {
   display: none;

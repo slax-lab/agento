@@ -73,8 +73,10 @@ export function apply(ctx) {
           botStatus: Object.fromEntries([...bots].map(([id, bot]) => [id, bot.status])),
           status: { ...fs.status, ...personal.status, ...gh.status },
         };
-      case 'edit':
-        return editWithTarget(ctx, b, v, v.bindShared ? (c) => bindShared(b, c) : undefined);
+      case 'edit': {
+        const id = await editWithTarget(ctx, b, v, v.bindShared ? (c) => bindShared(b, c) : undefined);
+        return v.returnCard ? b.card(id) : id;
+      }
       case 'destinations':
         return destinations(ctx, b, AbortSignal.any([life.signal, AbortSignal.timeout(8000)]));
       case 'analyze':
