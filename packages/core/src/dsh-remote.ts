@@ -114,7 +114,7 @@ export class DSHRemoteClient implements ChatAgent {
   }
   private session(row: any): Session {
     const state = this.readings?.get(row.sessionId);
-    return { ...(state && { unread: isUnread(state), manualUnread: state.manualUnread }), id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
+    return { ...(state && { unread: isUnread(state), manualUnread: state.manualUnread }), id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.replace(/^session-/, '').slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
   }
   async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.filter(r => !this.archiveIds.has(r.sessionId)).map(row => this.session(row)), has_more: false }; }
   async archivePage(_device: string) {

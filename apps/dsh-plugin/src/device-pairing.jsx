@@ -41,7 +41,7 @@ function ConfirmAction({ children, onConfirm, disabled }) {
   );
 }
 
-function DeviceRow({ device, remove, disabled, edit }) {
+export function DeviceRow({ device, remove, disabled, edit, action = '移除', confirm = true }) {
   const { online, needsPairing, provider, write, error } = device;
   const agents = device.agents || [];
   const mixed = agents.some((a) => a.write) && agents.some((a) => a.write === false);
@@ -49,7 +49,7 @@ function DeviceRow({ device, remove, disabled, edit }) {
     agents
       .map((a) =>
         [
-          agentNames[a.provider],
+          a.name === '本机 DSH' ? '' : agentNames[a.provider],
           a.name,
           mixed && (a.write ? '可执行' : '仅浏览'),
           online && !a.online && '离线',
@@ -61,8 +61,9 @@ function DeviceRow({ device, remove, disabled, edit }) {
   const access =
     (agents.length || provider) && !mixed && typeof write === 'boolean' ? (write ? '可执行' : '仅浏览') : '';
   return (
-    <div className="ac-line">
-      {provider && brandIcon(provider) && <img src={brandIcon(provider)} width="20" height="20" alt="" />}
+    <div className="ac-line ac-computer">
+      {provider && brandIcon(provider) ? <img src={brandIcon(provider)} width="20" height="20" alt="" />
+        : agents.length || device.automation || device.grant ? <IconRemoteConnectionOutlineRegular size={18} /> : null}
       <div className="ac-main">
         <div className="ac-name">{device.label || device.name}</div>
         <div className="ac-muted">
@@ -84,9 +85,8 @@ function DeviceRow({ device, remove, disabled, edit }) {
           管理
         </Button>
       )}
-      <ConfirmAction disabled={disabled} onConfirm={remove}>
-        移除
-      </ConfirmAction>
+      {remove && (confirm ? <ConfirmAction disabled={disabled} onConfirm={remove}>{action}</ConfirmAction>
+        : <Button size="sm" variant="ghost" onClick={remove}>{action}</Button>)}
     </div>
   );
 }
@@ -203,7 +203,7 @@ function AgentPicker({ value, catalog, pending }) {
               <div key={String(remote)}>
                 <div className="ac-caption">{remote ? '远程 Agent' : '本机 Agent'}</div>
                 {rows.map((d) => {
-                  const name = agentNames[d.provider] || d.provider;
+                  const name = d.provider === 'deepseek' && !remote ? '本机 DSH' : agentNames[d.provider] || d.provider;
                   const access = selection.has(d.id) ? (selection.get(d.id) ? 2 : 1) : 0;
                   return (
                     <div key={d.id} className="ac-forward-row">
@@ -248,7 +248,7 @@ function AgentPicker({ value, catalog, pending }) {
         })}
         {!!agents.length && (
           <div className="ac-muted">
-            只读可查看会话。可执行还允许发消息、读写文件、管理会话和接收看板任务。
+            只读可查看会话。可执行允许发消息、操作文件和管理会话。本机 DSH 只共享原生会话，自动化权限需单独开启。
           </div>
         )}
         <div className="ac-actions">
@@ -335,8 +335,8 @@ function PairedDevice({ device, data, act, catalog }) {
   return (
     <>
       <DeviceRow
-        device={device}
-        disabled={!data.connected}
+        device={data.connected ? device : {...device,online:false}}
+        action={device.grant ? '撤销共享' : '移除'}
         remove={() => act('revoke', device.id)}
         edit={device.grant && !editing && !device.needsPairing ? () => setEditing(true) : undefined}
       />
@@ -445,7 +445,7 @@ function JoinDesktop({ desktops, act }) {
           </Button>
         </form>
         {desktops.map((d) => (
-          <DeviceRow key={d.id} device={d} remove={() => act('desktopRemove', d.id)} />
+          <DeviceRow key={d.id} device={d} action="断开整台电脑" remove={() => act('desktopRemove', d.id)} />
         ))}
       </div>
     </section>
@@ -488,9 +488,10 @@ export function DevicePairing({ run, openLocal, openRemote, connections }) {
         return false;
       }
       await load({}, true);
+      if (['revoke','desktopUpdate','desktopAdd','desktopRemove'].includes(op)) void connections.load({}, true);
       return true;
     },
-    [run, load, expiry],
+    [run, load, expiry, connections],
   );
   // Both kinds of ticket share a single slot. Never rotate a desktop code
   // while the user is setting up a computer, including between poll responses.

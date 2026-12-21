@@ -5,7 +5,7 @@ import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevic
 // Existing installations stored a single deviceId per paired computer.
 import { grantedDevices, type DesktopGrant as Grant } from './desktop-grant';
 export { grantedDevices };
-type HostCredentials = { grants?:Record<string,Grant>; server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
+type HostCredentials = { pendingRevokes?: string[]; paired?: RelayDevice[]; grants?:Record<string,Grant>; server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
 export type RelayHostState = { desktop?: Grant; server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
@@ -15,6 +15,11 @@ export class RelayHost {
   private pairing?: {grant?:Grant};
   get hostId() { return this.credentials?.hostId; }
   desktopGrant(device: string) { return this.credentials?.grants?.[device]; }
+  async unlinkDesktop(peer:string) {
+    const device=this.sessions.get(peer)?.device;
+    if (!device || !this.scope(peer)) throw Error('未获得电脑配对权限');
+    await this.revoke(device);
+  }
   scope(peer:string) {
     const device=this.sessions.get(peer)?.device;
     return device ? this.credentials?.grants?.[device] : undefined;
@@ -33,12 +38,13 @@ export class RelayHost {
     command(peer: string, method: string, params: any): Promise<any>;
   }) {}
   private publish(values: Partial<RelayHostState>) { this.state = { ...this.state, ...values }; this.io.changed(this.state); }
-  async restore() {
+  async restore(connect = true) {
     const saved = (await this.io.load()) || undefined, server = relayServer();
     // An identity registered on another server cannot authenticate here; registration starts over.
     this.credentials = saved?.server === server ? saved : undefined;
-    this.publish({ server, enabled: !!this.credentials?.enabled, status: saved && !this.credentials ? '请填写接入密钥，重新接入中转服务器' : this.state.status });
-    if (this.credentials?.enabled) this.connect();
+    this.publish({ server, enabled: connect && !!this.credentials?.enabled, status: saved && !this.credentials ? '请填写接入密钥，重新接入中转服务器' : this.state.status });
+    this.publish({devices: this.credentials?.paired ?? []});
+    if (connect && this.credentials?.enabled) this.connect();
   }
   get registered() { return !!this.credentials; }
   private setup?: Promise<void>;
@@ -134,7 +140,7 @@ export class RelayHost {
   }
   private connect() {
     this.disconnect(); const credentials = this.credentials!;
-    this.publish({ server: credentials.server, enabled: true, connected:false, devices:[], qr: '', expiresAt: 0 });
+    this.publish({ server: credentials.server, enabled: true, connected:false, devices:credentials.paired ?? [], qr: '', expiresAt: 0 });
     const transport = this.transport = new RelayTransport({ server: credentials.server, auth: { role: 'host', hostId: credentials.hostId, token: credentials.token }, socket: this.io.socket,
       status: (status, connected) => { if (!connected) this.clearPeers(); this.publish({ status, connected, ...(!connected ? { qr: '', expiresAt: 0 } : {}) }); },
       unauthorized: () => { this.rejected=true; this.publish({ enabled:false, connected: false, status: '中转身份已失效，请重新连接', devices:[], qr: '', expiresAt: 0 }); this.clearPeers(); },
@@ -161,10 +167,21 @@ export class RelayHost {
       }
       this.publish({ qr: '', expiresAt: 0 });
     }
-    if (m.type === 'devices' && Array.isArray(m.devices)) {
-      this.publish({ devices: m.devices.map((d: RelayDevice) => ({
-        ...d, needsPairing: !validSecret(this.credentials?.deviceKeys?.[d.id]),
-      })) });
+    if (m.type === 'devices' && Array.isArray(m.devices) && this.credentials) {
+      const saved = this.credentials;
+      const pendingRevokes = (saved.pendingRevokes || []).filter(id => m.devices.some((d:RelayDevice)=>d.id===id));
+      const devices:RelayDevice[] = m.devices.filter((d:RelayDevice)=>!pendingRevokes.includes(d.id))
+        .map(({id,name,createdAt,online}:RelayDevice) => ({
+          id, name, createdAt, online, needsPairing: !validSecret(saved.deviceKeys?.[id]),
+        }));
+      const paired = devices.map(d => ({...d,online:false}));
+      if (pendingRevokes.length !== (saved.pendingRevokes?.length ?? 0) ||
+          JSON.stringify(paired) !== JSON.stringify(saved.paired)) {
+        this.credentials = {...saved, paired, pendingRevokes};
+        void this.save(this.credentials).catch(()=>this.publish({status:'无法保存配对列表'}));
+      }
+      this.publish({devices});
+      for (const deviceId of pendingRevokes) this.transport?.send({type:'revoke',deviceId});
     }
     if (m.type === 'error') this.pairing = undefined;
     if (m.type === 'error') this.publish({ status: m.error || '中转操作失败' });
@@ -252,13 +269,21 @@ export class RelayHost {
       this.grantUpdates.delete(deviceId);
     }
   }
-  revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId });
+  async revoke(deviceId: string) {
+    if (!this.credentials || !this.state.devices.some(d=>d.id===deviceId)) throw Error('配对不存在');
+    // Remove the local key even if the relay is offline. Keep the revocation
+    // until a fresh device list confirms the server no longer has this id.
     for (const [peer, session] of this.sessions) if (session.device === deviceId) this.drop(peer);
     const deviceKeys = { ...this.credentials!.deviceKeys }; delete deviceKeys[deviceId];
     const push = { ...this.credentials!.push }; delete push[deviceId];
     const grants = {...this.credentials!.grants}; delete grants[deviceId];
-    this.credentials = { ...this.credentials!, deviceKeys, push, grants };
-    return this.save(this.credentials);
+    const devices = this.state.devices.filter(d=>d.id!==deviceId);
+    this.credentials = { ...this.credentials, deviceKeys, push, grants,
+      paired: devices.map(d=>({...d,online:false})),
+      pendingRevokes: [...(this.credentials.pendingRevokes || []),deviceId] };
+    this.publish({devices});
+    await this.save(this.credentials);
+    if (this.state.connected) this.transport?.send({type:'revoke',deviceId});
   }
   async disable() {
     this.shutdown();

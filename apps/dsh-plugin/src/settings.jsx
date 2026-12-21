@@ -1,5 +1,6 @@
 import { sections, enabled, featureScope } from './enhancements.mjs';
 import { agentNames as names } from '@agento/core/mentions';
+import { DeviceRow } from './device-pairing.jsx';
 import { RemoveDevice } from './device-removal.jsx';
 import { agentConnections, remoteName } from './remote-connections.mjs';
 import { localAgentIDs, usesNativeCLI } from '@agento/core/local-launch';
@@ -270,7 +271,7 @@ function DeviceRows({ devices, pair, disabled, connections }) {
           {pending && pair ?
             <Button {...btn} disabled={disabled} onClick={() => pair(d)}>配对</Button> :
             <Indicator tone={online ? 'on' : !ready ? 'wait' : ''}>{text}</Indicator>}
-          {d.status === 'offline' && !d.reconnecting && !d.local &&
+          {!d.local &&
             <Button size="sm" variant="ghost" disabled={disabled || connections.busy} onClick={() => select(d)}>移除</Button>}
         </Line>
         {online && d.provider === 'kimi' && <KimiPredictionStatus deviceId={d.id} />}
@@ -402,13 +403,36 @@ function CloudForm({ id, connected, connections: c, close }) {
   </form>;
 }
 
-function RemoteAgents({ connections: c }) {
+function PairedComputers({ connections: c, manage }) {
+  const [selected, select] = useState(null);
+  const { incoming = [], outgoing = [] } = c.data.computers || {};
+  if (!incoming.length && !outgoing.length) return null;
+  return <>
+    {!!incoming.length && <section className="ac-group">
+      <h3>已接入的电脑</h3>
+      <div className="ac-card ac-list">
+        {incoming.map(d => <DeviceRow key={d.id} device={d} action="断开电脑" confirm={false}
+          remove={() => select({ id:d.id, provider:'relay', name:d.label })} />)}
+      </div>
+    </section>}
+    {!!outgoing.length && <section className="ac-group">
+      <h3>可访问本机的电脑</h3>
+      <div className="ac-card ac-list">
+        {outgoing.map(d => <DeviceRow key={d.id} device={d} edit={manage} />)}
+      </div>
+    </section>}
+    {selected && <RemoveDevice device={selected} close={() => select(null)} refresh={c.load} />}
+  </>;
+}
+
+function RemoteAgents({ connections: c, manage }) {
   const login = c.data.login;
   const pending = login && !login.complete;
   const [expanded, setExpanded] = useState(pending ? login.provider : '');
   const disabled = c.busy || (pending && !login.error);
   return (
     <>
+      <PairedComputers connections={c} manage={manage} />
       {pending && (
         <div className="ac-actions" role="status">
           <span className="ac-muted">
@@ -528,15 +552,19 @@ function Connections() {
   const c = useRequest('connections', {}, (v) =>
     v.login && !v.login.complete && !v.login.error ? 2500 : tab === 'remote' ? 15000 : 0,
   );
+  function changeTab(next) {
+    setTab(next);
+    if (next === 'remote') void c.load({}, true);
+  }
   return (
     <section className="ac-panel">
       <PageHead title="Agento 连接" action={(tab === 'remote' || tab === 'local') &&
         <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />} />
       <div className="ac-controls ac-connection-tabs">
-        <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={setTab} />
+        <SegmentedControl id="ac-connections-tab" label="连接类型" value={tab} options={connectionTabs} onChange={changeTab} />
       </div>
-      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} connections={c} openRemote={() => setTab('remote')} openLocal={() => setTab('local')} /> : <Status {...c} />}
-      {c.data && tab === 'remote' && <RemoteAgents connections={c} />}
+      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} connections={c} openRemote={() => changeTab('remote')} openLocal={() => setTab('local')} /> : <Status {...c} />}
+      {c.data && tab === 'remote' && <RemoteAgents connections={c} manage={() => setTab('phone')} />}
       {c.data && tab === 'local' && <LocalAgents connections={c} />}
     </section>
   );

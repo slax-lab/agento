@@ -1,3 +1,4 @@
+import { nativeDevice, type NativeDesktop } from './desktop-dsh';
 import { activityRequest } from './desktop-activity';
 import { localAgentIDs, type LocalAgentID } from '@agento/core/local-launch';
 import { DesktopSuggestions } from './desktop-suggestions';
@@ -85,6 +86,7 @@ type Link = {
 // through a client-supplied device, hub key, arbitrary method or MCP config.
 export class DesktopHost {
   private readers = new Map<string, Map<string, Reader>>();
+  native?: NativeDesktop;
   automation?: (p:any)=>Promise<unknown>;
   sharing?: Call;
   activity?: (request: object) => Promise<unknown>;
@@ -96,12 +98,14 @@ export class DesktopHost {
     private prepare?: (key: string) => void,
   ) {}
   shareable() {
-    return this.hub.snapshot().devices.flatMap(d => {
+    const devices = this.hub.snapshot().devices;
+    return (this.native ? [nativeDevice, ...devices] : devices).flatMap(d => {
       try { this.target(d.id); } catch { return []; }
-      return [{id:d.id, provider:d.provider, name:d.name, remote:!isLocal(d.provider)}];
+      return [{id:d.id, provider:d.provider, name:d.name, remote:d.id !== nativeDevice.id && !isLocal(d.provider)}];
     });
   }
   target(deviceId: string) {
+    if (deviceId === nativeDevice.id && this.native) return nativeDevice;
     const d = this.hub.device(deviceId);
     if (d.id !== deviceId || !allowed(d.provider) || d.browseOnly || d.reconnecting || d.offlineCache ||
       isLocal(d.provider) !== (d.remoteId === 'localhost') || d.access !== 'ready' || d.status !== 'online')
@@ -136,6 +140,7 @@ export class DesktopHost {
     // Keep the original grant and the remote identity stable while it is offline.
     return activeDevices(scope).map((id) => {
       const [provider, device] = JSON.parse(id);
+      if (id === nativeDevice.id) return {provider, targetId:targetId(id), primary:false, write:canExecute(scope,id), online:!!this.native};
       if (isLocal(provider) !== (device === 'localhost')) throw Error('配对信息无效');
       const d = this.hub.findDevice(id);
       return { provider, ...(isLocal(provider) ? {} : {targetId:targetId(id),name:d?.name}),
@@ -165,6 +170,7 @@ export class DesktopHost {
   async request(peer: string, op: string, p: any) {
     const scope = this.relay.scope(peer);
     if (!scope) throw Error('未获得电脑配对权限');
+    if (op === 'unlink') return this.relay.unlinkDesktop(peer);
     if (op === 'unwatch') {
       const readers = this.readers.get(peer);
       readers?.get(p.reader)?.stop();
@@ -190,7 +196,14 @@ export class DesktopHost {
     if (index < 0) throw Error('此配对未共享所选 Agent');
     const d = this.target(ids[index]);
     const write = agents[index].write === true;
-    const api = this.clients[d.provider];
+    const native = d.id === nativeDevice.id ? this.native : undefined;
+    const api: typeof this.clients[ProviderID] = native?.api ?? this.clients[d.provider];
+    if (native && (op === 'sessions' || op === 'archives')) return native.list(op === 'archives');
+    if (native && write && op === 'restoreArchive') {
+      if (!(await native.list(true)).items.some(r=>r.id===p.id)) throw Error('找不到这条归档');
+      await native.api.unarchive(d.remoteId,p.id);
+      return null;
+    }
     if (op === 'archives') {
       if (!api.archivePage) throw Error('该 Agent 未提供归档列表');
       return api.archivePage(d.remoteId, p.cursor);
@@ -215,7 +228,7 @@ export class DesktopHost {
       };
     }
     if (op === 'options') {
-      const options = await this.command('deviceOptions', { id: d.id, refresh: p.refresh });
+      const options = native ? {...await native.api.deviceOptions(),workspace:true} : await this.command('deviceOptions', { id: d.id, refresh: p.refresh });
       return {
         ...options,
         goal: write && (options.goal ?? agentProfile(d).goal),
@@ -226,7 +239,7 @@ export class DesktopHost {
     if (write) {
       if (op === 'workspaces' && api.namedWorkspaces) return api.namedWorkspaces(d.remoteId);
       if (op === 'folders') {
-        if (!isLocal(d.provider)) {
+        if (!native && !isLocal(d.provider)) {
           if(!api.projectFolders) throw Error('远程设备未提供项目目录');
           return api.projectFolders(d.remoteId,p.path);
         }
@@ -235,6 +248,11 @@ export class DesktopHost {
           path,
           (await readdir(path, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name),
         );
+      }
+      if (native && op === 'permissions') return (await native.api.deviceOptions()).permissions ?? [];
+      if (native && op === 'create') {
+        if(p.additionalDirs?.length) throw Error('本机 DSH 转发暂只支持一个目录');
+        return native.remember(await native.api.createSession(d.remoteId,projectPath(p.cwd),{model:p.model,permission:p.permission}), true);
       }
       if (op === 'permissions')
         return (
@@ -255,7 +273,7 @@ export class DesktopHost {
             model: p.model,
           }),
         );
-      if ((op === 'sharingOptions' || op === 'newWorktree') && this.sharing) {
+      if ((op === 'sharingOptions' || op === 'newWorktree') && this.sharing && !native) {
         const resume = p.resume && this.hub.session(JSON.stringify([d.provider, d.remoteId, p.resume.id]));
         if (p.resume && (!resume || resume.deviceId !== d.id || resume.cwd !== p.resume.cwd))
           throw Error('共享会话或工作区已变化');
@@ -274,14 +292,14 @@ export class DesktopHost {
     }
     if (!write && !['watch', 'older', 'caps', 'controls'].includes(op))
       throw Error('此配对仅可浏览会话');
-    const row = this.hub.session(JSON.stringify([d.provider, d.remoteId, p.id]));
+    const row = native ? await native.row(p.id) : this.hub.session(JSON.stringify([d.provider, d.remoteId, p.id]));
     if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
     if (op === 'terminals' && agentProfile(d).protocol === 'codex') {
       if (p.cursor != null && (typeof p.cursor !== 'string' || p.cursor.length > 4096)) throw Error('终端分页无效');
       return (api as CodexClient).terminals(d.remoteId,id,p.cursor);
     }
-    if (op === 'activity' && this.activity)
+    if (!native && op === 'activity' && this.activity)
       return this.activity({ ...activityRequest(p.request), key: row.id });
     if (op === 'suggestions') {
       const reader = this.readers.get(peer)?.get(p.reader);
@@ -291,7 +309,7 @@ export class DesktopHost {
       return;
     }
     if (op === 'watch') {
-      this.prepare?.(row.id);
+      if (!native) this.prepare?.(row.id);
       const reader = p.reader;
       const readers = this.readers.get(peer) ?? new Map<string, Reader>();
       const media = new DesktopMedia(id,d.provider==='deepseek');
@@ -350,7 +368,8 @@ export class DesktopHost {
         id,
         row.cwd,
       );
-      return desktopCapabilities(api, row, caps || noCapabilities());
+      const available = desktopCapabilities(api, row, caps || noCapabilities());
+      return native ? { ...available, workspaceFiles:!!caps?.workspaceFiles, nativeQueue:false, nativeActions:[] } : available;
     }
     if (!write) throw Error('此配对仅可浏览会话');
     if (op === 'sessionImage' && agentProfile(d).protocol === 'codex')
@@ -365,6 +384,21 @@ export class DesktopHost {
           return (api as KimiClient).readAttachment(d.remoteId, p.fileId, image ? id : undefined);
       }
       throw Error('当前对话没有此附件');
+    }
+    if (native) {
+      if(op==='directory') return native.directory(id,row.cwd,p.path);
+      if(op==='read') return native.read(id,p.path,row.cwd);
+      if(op==='action' && ['fork','rename','archive'].includes(p.action)) {
+        const result = await native.api.sessionAction(d.remoteId,id,p.action,p.value);
+        return result && native.remember(result);
+      }
+      if(op==='send' || op==='steer'){
+        const {model,permission,effort,attachments,skill,goal}=p.options||{};
+        return native.api[op](d.remoteId,id,p.text,p.messageId,{model,permission,effort,skill,goal,
+          attachments:op==='send'?attachments:p.attachments});
+      }
+      if(op==='abort')return native.api.abort(d.remoteId,id);
+      if (!['native','goal'].includes(op)) throw Error('未开放此 DSH 转发操作');
     }
     const action = desktopAction(op);
     if (action) return action({ api, row, command: this.command }, p);
@@ -452,10 +486,19 @@ export class DesktopAgent implements ChatAgent {
     this.connect(pair);
   }
   async remove(id: string) {
-    await this.io.save([...this.links.values()].filter((l) => l.pair.deviceId !== id).map((l) => l.pair));
     const link = this.links.get(id);
+    if (!link) throw Error('配对不存在');
+    await this.io.save([...this.links.values()].filter((l) => l.pair.deviceId !== id).map((l) => l.pair));
     this.links.delete(id);
-    link?.transport.stop();
+    // Best effort for peers that support unlink. Older or offline hosts
+    // cannot acknowledge it. The local credential is already gone.
+    if (link.online) {
+      const timer = setTimeout(() => link.transport.stop(), 1200);
+      void link.transport.request('unlink').catch(() => {}).finally(() => {
+        clearTimeout(timer);
+        link.transport.stop();
+      });
+    } else link.transport.stop();
     for (const [key, w] of this.readers) if (forwardingPeer(w.device) === id) this.readers.delete(key);
   }
   suspend() {
@@ -488,7 +531,13 @@ export class DesktopAgent implements ChatAgent {
       unauthorized: () => {
         offline();
         const l = this.links.get(deviceId);
-        if (l?.transport === transport) l.error = '配对已撤销';
+        if (l?.transport === transport) {
+          l.error = '配对已撤销';
+          const removed = (l.agents || []).map(a=>remoteKey(deviceId,a,l.agents!.length>1));
+          l.agents = [];
+          l.automation = l.write = false;
+          this.io.changed(removed);
+        }
       },
       message: (m) => {
         const link = this.links.get(deviceId);

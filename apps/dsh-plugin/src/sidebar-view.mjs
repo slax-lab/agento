@@ -1,4 +1,5 @@
 import { configure, enabled, savedFeatures } from './enhancements.mjs';
+import { desktopPeer } from './remote-connections.mjs';
 import { updateFolders } from './folders.mjs';
 
 export const views = [
@@ -89,14 +90,19 @@ export class SidebarPreferences {
 }
 
 // Bonjour groups can contain several independent accounts or providers.
-export function offlineDevices(item, list, items) {
+export function removableDevices(item, list, items) {
   const { sessionId, workspaceId } = item;
   const ids = sessionId ? [sessionId] : /^agent-connect-view\/(agent|host|device)\//.test(workspaceId)
     ? items.find(w => w.workspaceId === workspaceId)?.sessionIds : [];
   const devices = new Map();
   for (const id of ids || []) {
     const o = rowOrigin(list, id);
-    if (o?.online !== false || o.local || o.reconnecting || !o.id) continue;
+    if (!o?.id || o.local) continue;
+    if (o.provider === 'relay') {
+      const peer = desktopPeer(o.id);
+      if (peer) devices.set(peer, { id: peer, name: o.device, provider: 'relay', agent: 'Agento' });
+      continue;
+    }
     devices.set(o.id, { id: o.id, name: o.device, provider: o.provider, agent: o.agent });
   }
   return [...devices.values()];

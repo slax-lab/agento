@@ -1071,4 +1071,4 @@ div:has(> span:first-child > [data-row-key^="workspace:agent-connect-view/folder
 
 .ac-pairing .ac-share-edit { padding: 12px 0 16px; }
 .ac-pairing .ac-line:has(+ .ac-share-edit) .ac-muted { display: none; }
-.ac-pairing .ac-line .ac-muted { white-space: normal; overflow-wrap: anywhere; }
+.ac-computer .ac-muted { white-space: normal; overflow-wrap: anywhere; }

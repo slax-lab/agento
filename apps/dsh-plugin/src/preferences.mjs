@@ -1,4 +1,4 @@
-import { managementActions } from './management.mjs';
+import { managementActions, disconnectDesktop } from './management.mjs';
 import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
 import { visibleView, requireFeature, sections, enabled } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
@@ -125,7 +125,7 @@ export function registerPreferences(ctx, source) {
                 const { action, provider, code, accountId } = input;
                 if (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 64))
                   throw Error('无效的 Codex 账号');
-                if (action === 'removeDevice' || action === 'restoreDevice') {
+                if (action === 'disconnectDesktop' || action === 'removeDevice' || action === 'restoreDevice') {
                   const { deviceId } = input;
                   if (typeof deviceId !== 'string' || !deviceId || deviceId !== input.confirm) throw Error('请确认设备后重试');
                   if (action === 'removeDevice') {
@@ -136,7 +136,8 @@ export function registerPreferences(ctx, source) {
                         throw Error('该设备还有未发送的消息，请先处理后再移除');
                     }
                   }
-                  await source.call(action, { deviceId });
+                  if (action === 'disconnectDesktop') await disconnectDesktop(source, deviceId);
+                  else await source.call(action, { deviceId });
                 } else if (action === 'cloud') {
                   const { url, username, token, disconnect } = input;
                   if (disconnect !== true && (typeof token !== 'string' || typeof url !== 'string' ||
@@ -169,6 +170,7 @@ export function registerPreferences(ctx, source) {
                 const { accounts, devices } = source.index;
                 value = {
                   accounts,
+                  computers: await source.call('pairedComputers'),
                   removedDevices: (await source.call('removedDevices')).map(({ id, name, provider, remoteId }) => ({
                     id, name, provider, ...(provider === 'codex' && { accountId: codexDeviceOwner(remoteId) }),
                   })),

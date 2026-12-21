@@ -1,6 +1,15 @@
 import { agentNames } from '@agento/core/mentions';
 
 import { cloudProviders } from '@agento/core/hub';
+import { forwardingPeer } from '@agento/core/agent-profiles';
+
+export function desktopPeer(key) {
+  try {
+    const [provider, remote] = JSON.parse(key);
+    if (provider === 'relay' && typeof remote === 'string') return forwardingPeer(remote);
+  } catch { /* Old snapshots can lack a routing key. */ }
+}
+
 export const remoteAgents = ['codex', 'kimi', 'deepseek', ...cloudProviders];
 export const remoteName = id => agentNames[id];
 

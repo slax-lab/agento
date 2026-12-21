@@ -9,7 +9,7 @@ import { pendingLabel } from './agent-activity.jsx';
 import { trackFork } from './fork-progress.mjs';
 import React, { useMemo, useSyncExternalStore } from 'react';
 import { RemoveDevice } from './device-removal.jsx';
-import { groupMarks, offlineDevices, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
+import { groupMarks, removableDevices, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
@@ -173,10 +173,10 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     id: 'agent-connect.remove-device.' + target, target, order: 280,
     observe: () => [ctx.sessions.list, ctx.workspaces.list],
     resolve: item => {
-      const devices = offlineDevices(item, ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot().items);
+      const devices = removableDevices(item, ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot().items);
       return devices.map((device, index) => ({
         id: 'remove-device-' + index,
-        label: '移除离线设备' + (devices.length > 1 ? ' · ' + device.agent + ' · ' + device.name : ''),
+        label: (device.provider === 'relay' ? '断开整台配对电脑' : '从列表移除设备') + (devices.length > 1 ? ' · ' + device.agent + ' · ' + device.name : ''),
         danger: true, icon: { key: 'workspace.delete' },
         run: () => removal.set(device),
       }));

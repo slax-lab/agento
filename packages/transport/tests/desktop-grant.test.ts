@@ -55,3 +55,27 @@ test('a failed save never briefly grants access, and device pairs cannot change 
   assert.deepEqual(host.desktopGrant('desk'), previous);
   assert.equal(host.desktopGrant('phone'), undefined);
 });
+
+test('offline revoke forgets only the selected computer, including after restart',async()=>{
+  const pairs=['first','second'];
+  let saved:any={server:relayServer(),hostId:'test',enabled:false,
+    deviceKeys:{first:'a',second:'b'},grants:{first:desktopGrant(['a'],true),second:desktopGrant(['b'],false)},
+    paired:pairs.map(id=>({id,name:id,online:false,createdAt:''}))};
+  let devices:string[]=[];
+  const create=()=>new RelayHost({
+    load:async()=>saved,save:async value=>{saved=structuredClone(value);},
+    changed:state=>{devices=state.devices.map(d=>d.id);},
+    random:()=>'',join:()=>{},leave:()=>{},command:async()=>{},
+    request:async()=>assert.fail(),socket:()=>assert.fail()
+  });
+  const host=create();
+  await host.restore();
+  await host.revoke('first');
+  assert.deepEqual(saved.pendingRevokes,['first']);
+  assert.deepEqual(saved.deviceKeys,{second:'b'});
+  const next=create();
+  await next.restore();
+  assert.deepEqual(devices,['second']);
+  assert.equal(next.desktopGrant('first'),undefined);
+  assert.deepEqual(next.desktopGrant('second'),desktopGrant(['b'],false));
+});

@@ -68,6 +68,7 @@ export const desktops = new DesktopAgent({
   save:value=>base.save('relay-desktops',value),
   self:()=>relay.hostId,
   changed:(removed)=>{
+    clearDeviceOptions('relay');
     if (removed?.length) hub.forgetForwardedAgents(removed);
     void hub.refresh(true);
   },
@@ -692,7 +693,8 @@ async function relayCommand(method: import('@agento/transport/workspace').Worksp
   if(method==='forwarding'){
     if(p.action==='remove'){
       if(!desktops.list().some(d=>d.id===p.id))throw Error('此转发已移除');
-      await command('desktopRemove',{deviceId:p.id});
+      if (phoneBridge.action) await phoneBridge.action('desktopDisconnect',{id:p.id});
+      else await command('desktopRemove',{deviceId:p.id});
     }
     return desktops.list().map(({id,label,online,provider,agents,write})=>({id,label,online,provider,agents,write}));
   }
@@ -877,7 +879,7 @@ async function command(method: string, p: any) {
       await settings();
       if (!p.localOnly) {
         void restoreDispatch().catch(e => emit('fatal', { message: e.message }));
-        if (preferences.relayEnabled) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
+        void relay.restore(!!preferences.relayEnabled).catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
       void platformCall('conversationCacheTouch', { keys: [] }).catch(() => {});
@@ -899,10 +901,15 @@ async function command(method: string, p: any) {
       desktopHost.pair(p.deviceIds ?? [p.deviceId],p.write===true,p.writeIds,p.automation);return true;
     case 'desktopAdd':
       await desktops.add(p.link);
-      await hub.restore(['relay']);return true;
+      await hub.restore(['relay']);void hub.refresh(true);return true;
     case 'desktopRemove':
+      clearDeviceOptions('relay');
       await desktops.remove(p.deviceId);
-      hub.forgetForwarding(p.deviceId);await hub.restore(['relay']);void hub.refresh(true);return true;
+      hub.forgetForwarding(p.deviceId);
+      desktopSnapshots.flush();
+      await hub.restore(['relay']);
+      void hub.refresh(true);
+      return true;
     case 'relayPair': relay.pair(); return null;
     case 'relayRevoke': await relay.revoke(p.deviceId); return null;
     case 'relayDisable': await relay.disable(); return null;

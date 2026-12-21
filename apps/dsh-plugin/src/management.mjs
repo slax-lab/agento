@@ -1,3 +1,5 @@
+import { localDSH } from './native-desktop.mjs';
+import { desktopPeer } from './remote-connections.mjs';
 import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
 import { draftTargets } from './draft-routing.mjs';
 
@@ -72,6 +74,18 @@ export async function manage(source, { peer, ...input }) {
   }
   return onThisHost(source, input);
 }
+export async function disconnectDesktop(source, peer) {
+  if (!peer || !(await source.call('pairedComputers')).incoming.some(d => d.id === peer))
+    throw Error('找不到这台配对电脑，请刷新列表');
+  for (const [id, { row }] of source.rows) {
+    if (desktopPeer(row.deviceId) !== peer) continue;
+    const queue = source.queues.get(id);
+    if (queue?.items.length || queue?.inFlight || source.delivering.has(id))
+      throw Error('这台电脑还有未发送的消息，请先处理后再断开');
+  }
+  return source.call('studio', {action:'phone', op:'desktopRemove', deviceId:peer});
+}
+
 export function managementActions(source) {
   const actions = {
     help: { help: '操作说明' },
@@ -108,7 +122,8 @@ export function managementActions(source) {
           !(op === 'desktopRemove' ? d.desktops : d.devices).some((v) => v.id === deviceId)
         )
           throw Error('配对不存在');
-        await source.call('studio', { action: 'phone', op, deviceId, deviceIds, writeIds, automation });
+        if (op === 'desktopRemove') await disconnectDesktop(source, deviceId);
+        else await source.call('studio', { action: 'phone', op, deviceId, deviceIds, writeIds, automation });
         return op === 'pair' || op === 'desktopPair'
           ? { message: '请在 Agento 连接 → 设备配对查看一次性配对码' }
           : { ok: true };
@@ -118,6 +133,8 @@ export function managementActions(source) {
   return actions;
 }
 export function bridge(source, method, input, fallback) {
+  if (method === 'desktopDisconnect') return disconnectDesktop(source, input.id);
+  if (method === 'desktopDSH') return localDSH(source, input);
   if (method === 'desktopAutomation') return onThisHost(source, input);
   const configs = [source.config, source.boardManager?.config].filter(Boolean);
   if (method === 'mcpTools') return configs.map((c) => c.tool);

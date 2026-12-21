@@ -113,8 +113,7 @@ export class AgentHub {
   removedDevices() { return [...this.removed.values()]; }
   removeDevice(id: string, persist: (devices: RemovedDevice[]) => void) {
     const d = this.device(id);
-    if (!remoteDevice(d) || d.status !== 'offline' || d.reconnecting || this.adapters[d.provider]?.hasLiveConnection?.(d.remoteId))
-      throw Error('只能移除已离线的远程设备，请刷新后重试');
+    if (!remoteDevice(d)) throw Error('只能从列表移除直连的远程设备');
     const record = { id, name: d.name, provider: d.provider, remoteId: d.remoteId };
     persist([...this.removedDevices(), record]);
     this.removed.set(id, record);

@@ -1,3 +1,4 @@
+import { NativeDesktop } from './runtime/desktop-dsh';
 import { sharing } from './runtime/sharing';
 import { desktopActivity, activityRequest } from './runtime/desktop-activity';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
@@ -684,7 +685,7 @@ const commands = new Set([
   'studio',
   'remoteSchedule',
   'desktopAutomation',
-  'phoneState',
+  'phoneState', 'pairedComputers',
   'codexFile',
   'sharingOptions',
   'newWorktree',
@@ -700,6 +701,7 @@ const commands = new Set([
 
 export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any, phone?: typeof phoneBridge.action) {
   phoneBridge.action = phone;
+  desktopHost.native = phone ? new NativeDesktop(input => phone('desktopDSH',input)) : undefined;
   desktopHost.automation = phone ? input=>phone('desktopAutomation',input) : undefined;
   desktopHost.sharing = dispatch;
   desktopHost.activity = studio;
@@ -723,6 +725,17 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
           return (clients.deepseek as import('@agento/core/dsh-remote').DSHRemoteClient).schedule(d.remoteId,p.method,p.request);
         }
         if(method==='desktopAutomation')return desktops.automation(p.peer,p.input);
+        if (method === 'pairedComputers') {
+          const { devices = [], connected } = await env.phoneInfo();
+          return {
+            incoming: desktops.list(),
+            outgoing: devices.flatMap(({id, name, online}: {id:string; name:string; online:boolean}) => {
+              const scope = desktopHost.grants(id);
+              return scope ? [{id, name, online:!!connected && online, agents:scope.agents,
+                automation:scope.grant.automation, write:scope.write}] : [];
+            }),
+          };
+        }
         if (method === 'phoneState') {
           const info = await env.phoneInfo();
           const local = hub.snapshot().devices
@@ -744,6 +757,7 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
       stopping = true;
       try {
         for (const watch of watches.values()) watch.close();
+        desktopHost.native?.api.suspend();
         watches.clear();
         await Promise.allSettled(Array.from(fileWatches.values(),w=>w.stop()));
         fileWatches.clear();

@@ -1,0 +1,131 @@
+import { randomUUID } from 'node:crypto';
+import { DSHRemoteClient } from '@agento/core/dsh-remote';
+import { StdioRPC, type ProcessTransport } from '@agento/core/stdio';
+import type { HubDevice, HubSession } from '@agento/core/hub';
+import type { Session } from '@agento/core/kimi';
+
+export const nativeDevice: HubDevice = {
+  id: JSON.stringify(['deepseek', 'localhost']),
+  provider: 'deepseek',
+  remoteId: 'localhost',
+  name: '本机 DSH',
+  access: 'ready',
+  status: 'online',
+  loading: false,
+};
+type Invoke = (request: object) => Promise<any>;
+// Adapt DSH's in-process controllers to the same session mapping used by
+// DSH Web. No network listener, saved login or synthetic device in the hub.
+function connect(invoke: Invoke) {
+  const watchers = new Map<string, AbortController>();
+  const transport: ProcessTransport = {
+    async write({ id, method, params }) {
+      let result;
+      if (method === 'watch') {
+        const controller = new AbortController(),
+          stream = params.id;
+        watchers.set(stream, controller);
+        const publish = (frame: object) => {
+          if (!controller.signal.aborted)
+            transport.onMessage?.({ method: 'stream', params: { id: stream, frame } });
+        };
+        void invoke({
+          endpoint: 'session/follow',
+          args: params.args,
+          signal: controller.signal,
+          emit: (value: unknown) => publish({ type: 'item', value }),
+        })
+          .then(
+            () => publish({ type: 'end' }),
+            () => publish({ type: 'error' }),
+          )
+          .finally(() => {
+            if (watchers.get(stream) === controller) watchers.delete(stream);
+          });
+      } else if (method === 'unwatch') {
+        watchers.get(params.id)?.abort();
+        watchers.delete(params.id);
+      } else if (method === 'call' || method === 'archiveIndex') {
+        result = await invoke({
+          ...params,
+          endpoint: method === 'call' ? params.endpoint : method,
+          signal: AbortSignal.timeout(34000),
+        });
+      } else if (method !== 'configure') throw Error('未知 DSH 请求');
+      transport.onMessage?.({ id, result });
+    },
+    close() {
+      for (const controller of watchers.values()) controller.abort();
+      watchers.clear();
+    },
+  };
+  return new StdioRPC(transport);
+}
+
+const local = 'http://localhost/';
+export class NativeDesktop {
+  readonly api: DSHRemoteClient;
+  private known = new Map<string, Session>();
+  private drafts = new Map<string, number>();
+  private ready: Promise<boolean>;
+  constructor(invoke: Invoke) {
+    this.api = new DSHRemoteClient({
+      load: async () => ({ url: local, name: nativeDevice.name }),
+      save: async () => {},
+      uuid: randomUUID,
+      connect: async () => connect(invoke),
+    });
+    this.ready = this.api.restore();
+  }
+  async list(archives: boolean) {
+    await this.ready;
+    if ((await this.api.devices()).devices[0]?.status !== 'online') throw Error('无法读取本机 DSH 会话');
+    const page = archives ? await this.api.archivePage(local) : await this.api.sessions(local);
+    // A refresh between create and the first prompt omits blank DSH sessions.
+    if (!archives) {
+      for (const id of this.known.keys()) {
+        if ((this.drafts.get(id) ?? 0) > Date.now()) continue;
+        this.drafts.delete(id);
+        this.known.delete(id);
+      }
+    }
+    for (const row of page.items) {
+      this.drafts.delete(row.id);
+      this.remember(row);
+    }
+    return page;
+  }
+  remember(row: Session, draft = false) {
+    if (!row.id || row.id.startsWith('agent-connect-')) throw Error('不可再次转发接入的会话');
+    if (draft) this.drafts.set(row.id, Date.now() + 120_000);
+    this.known.set(row.id, row);
+    return row;
+  }
+  async row(id: string): Promise<HubSession> {
+    if (!this.known.has(id)) {
+      await this.list(false);
+      if (!this.known.has(id)) await this.list(true);
+    }
+    const item = this.known.get(id);
+    if (!item) throw Error('未找到共享的 DSH 会话');
+    return {
+      id: JSON.stringify(['deepseek', 'localhost', id]),
+      deviceId: nativeDevice.id,
+      provider: 'deepseek',
+      title: item.title,
+      remoteId: id,
+      cwd: item.cwd || '',
+      preview: '',
+      updatedAt: item.updated_at,
+      isRunning: item.activity === 'turn',
+      needsAttention: false,
+      cached: false,
+    };
+  }
+  directory(id: string, cwd: string, path: string) {
+    return this.api.directory(local, cwd, path, id);
+  }
+  read(id: string, path: string, cwd: string) {
+    return this.api.readFile(local, id, path, cwd);
+  }
+}

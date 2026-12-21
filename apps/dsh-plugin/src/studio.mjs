@@ -1,3 +1,4 @@
+import { disconnectDesktop } from './management.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { crossFork, forkTargets } from './cross-fork.mjs';
 import { requireFeature } from './enhancements.mjs';
@@ -85,6 +86,7 @@ export async function runTool(source, input) {
       source: source.localIds.has(origin) ? origin : visible(origin),
     }));
   }
+  if (action === 'phone' && input.op === 'desktopRemove') return disconnectDesktop(source, input.deviceId);
   if (action === 'phoneState') return source.call('phoneState');
   if (action === 'mapModel' && valid(input.provider, 100) && valid(input.raw, 300) && valid(input.target, 300))
     return source.call('mapModel', { provider: input.provider, raw: input.raw, target: input.target });

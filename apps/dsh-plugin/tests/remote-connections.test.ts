@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { offlineDevices } from '../src/sidebar-view.mjs';
+import { removableDevices } from '../src/sidebar-view.mjs';
 import { agentConnections, remoteName } from '../src/remote-connections.mjs';
 import { registerPreferences } from '../src/preferences.mjs';
 
@@ -34,6 +34,7 @@ test('a Codex pairing stays with its selected account and refuses changed device
   } } }, {
     index: { accounts: [], devices }, start() {},
     call(method: string, p: any) {
+      if (method === 'pairedComputers') return {incoming:[], outgoing:[]};
       if (method === 'removedDevices') return [];
       if (method === 'codexAccounts') return [{ id: 'primary' }, { id: accountId }];
       writes.push([method, p]);
@@ -53,7 +54,7 @@ test('a Codex pairing stays with its selected account and refuses changed device
   assert.deepEqual(writes[1], ['pair', { code: 'test', accountId: 'primary' }]);
 });
 
-test('offline device actions resolve a session or an Agent/device group, never a whole mixed project', () => {
+test('remote device actions resolve a session or an Agent/device group, never a whole mixed project', () => {
   const byId: any = {};
   for (const [key, id, state] of [['a','one','offline'], ['b','one','offline'], ['c','two','offline'],
     ['d','three','online'], ['e','four','local'], ['f','five','reconnecting']]) {
@@ -64,11 +65,11 @@ test('offline device actions resolve a session or an Agent/device group, never a
   }
   const group = (kind: string) => {
     const workspaceId = 'agent-connect-view/' + kind + '/mac';
-    return offlineDevices({ workspaceId }, { byId }, [{ workspaceId, sessionIds: Object.keys(byId) }]);
+    return removableDevices({ workspaceId }, { byId }, [{ workspaceId, sessionIds: Object.keys(byId) }]);
   };
-  assert.deepEqual(group('host').map(d => d.id), ['one','two']);
+  assert.deepEqual(group('host').map(d => d.id), ['one','two','three','five']);
   assert.deepEqual(group('project'), []);
-  assert.deepEqual(offlineDevices({ sessionId: 'agent-connect-b' }, { byId }, []).map(d => d.id), ['one']);
+  assert.deepEqual(removableDevices({ sessionId: 'agent-connect-b' }, { byId }, []).map(d => d.id), ['one']);
 });
 
 test('device removal rejects unconfirmed requests and protects queued or in-flight messages', async () => {
@@ -94,4 +95,27 @@ test('device removal rejects unconfirmed requests and protects queued or in-flig
   assert.deepEqual(calls, []);
   assert.equal((await request('mac')).ok, true);
   assert.deepEqual(calls, ['removeDevice']);
+});
+
+test('one disconnect per paired computer, including online readers and queues on sibling agents', async () => {
+  const {disconnectDesktop} = await import('../src/management.mjs');
+  const key = (agent:string) => JSON.stringify(['relay', 'host:'+agent]);
+  const byId = Object.fromEntries(['kimi','codex'].map(agent=>['agent-connect-'+agent, {
+    projectionValues:{agentConnectOrigin:{id:key(agent),provider:'relay',device:'Mac',online:true}}
+  }]));
+  const workspaceId='agent-connect-view/host/mac';
+  const actions = removableDevices({workspaceId},{byId},[{workspaceId,sessionIds:Object.keys(byId)}]);
+  assert.deepEqual(actions.map(d=>d.id), ['host']);
+  const calls:unknown[]=[];
+  const source = {
+    rows:new Map([['chat',{row:{deviceId:key('codex')}}]]),
+    queues:new Map([['chat',{items:['unsent']}]]),delivering:new Set(),
+    call(method:string,p:unknown){if(method==='pairedComputers')return {incoming:[{id:'host'}]};calls.push(p);}
+  };
+  await assert.rejects(disconnectDesktop(source,'other'),/找不到/);
+  await assert.rejects(disconnectDesktop(source,'host'),/未发送/);
+  assert.equal(calls.length,0);
+  source.queues.clear();
+  await disconnectDesktop(source,'host');
+  assert.deepEqual(calls,[{action:'phone',op:'desktopRemove',deviceId:'host'}]);
 });
