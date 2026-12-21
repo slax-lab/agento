@@ -561,6 +561,7 @@ export async function send(b, cfg, item, invoke, user) {
     s.message,
     '--idempotency-key',
     item.nonce,
+    ...(s.shared && !s.dm && s.threadId ? ['--reply-in-thread'] : []),
     ...(s.shared
       ? groupCard(body, 'Agento · K-' + c.id)
       : ['--text', body, ...(s.dm ? [] : ['--reply-in-thread'])]),

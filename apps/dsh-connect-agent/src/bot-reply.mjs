@@ -13,6 +13,19 @@ const clip = (text) =>
 export function botReply({ m, cfg, invoke, check, current, status }) {
   const api = (method, path, data) =>
     invoke(['api', method, path, '--as', 'bot', ...(data ? ['--data', JSON.stringify(data)] : [])]);
+  const reply = (nonce, args) =>
+    invoke([
+      'im',
+      '+messages-reply',
+      '--as',
+      'bot',
+      '--message-id',
+      m.message_id,
+      '--idempotency-key',
+      nonce,
+      ...(m.chat_type === 'group' && m.thread_id ? ['--reply-in-thread'] : []),
+      ...args,
+    ]);
   const reactions = messages + m.message_id + '/reactions';
   const title = cfg.name || 'Agento';
   let marker,
@@ -83,17 +96,7 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
         }
       }
       current();
-      const r = await invoke([
-        'im',
-        '+messages-reply',
-        '--as',
-        'bot',
-        '--message-id',
-        m.message_id,
-        '--idempotency-key',
-        id,
-        ...args,
-      ]);
+      const r = await reply(id, args);
       if (!final) {
         if (
           !/^om_[\w-]+$/.test(r?.message_id) ||
@@ -165,17 +168,7 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
       } catch (e) {
         if (!sent) throw e;
         await authorized();
-        await invoke([
-          'im',
-          '+messages-reply',
-          '--as',
-          'bot',
-          '--message-id',
-          m.message_id,
-          '--idempotency-key',
-          randomUUID(),
-          ...groupCard(clip(text), title),
-        ]);
+        await reply(randomUUID(), groupCard(clip(text), title));
       }
     } finally {
       if (card) {

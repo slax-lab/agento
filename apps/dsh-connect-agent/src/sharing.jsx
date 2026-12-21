@@ -355,7 +355,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                 label="群内 @ 机器人"
                 value={v.groupMentions}
                 onChange={(groupMentions) => patch({ groupMentions })}
-                hint="仅在被 @ 时用卡片回复，群内可见。私聊与各群的对话相互独立。"
+                hint="在群里或话题里 @ 机器人，卡片会回复到原处。私聊、群聊和不同话题的上下文相互独立。"
               />
               <Toggle
                 label="处理表情"

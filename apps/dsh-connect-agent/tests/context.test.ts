@@ -193,7 +193,7 @@ test('a denied reaction or edit does not lose the final answer or bypass revocat
   let revoked = false;
   const output = botReply({
     cfg: {},
-    m: { message_id: 'om_request' },
+    m: { message_id: 'om_request', chat_type: 'group', thread_id: 'omt_thread' },
     status: {},
     check: async () => {},
     current: () => {
@@ -209,6 +209,7 @@ test('a denied reaction or edit does not lose the final answer or bypass revocat
   output.partial('partial');
   await output.finish('final');
   assert.equal(calls.length, 2);
+  assert.ok(calls.every((a) => a.includes('--reply-in-thread') && a.includes('om_request')));
   assert.match(calls[1].at(-1)!, /final/);
   revoked = true;
   await assert.rejects(output.finish('different'), /revoked/);

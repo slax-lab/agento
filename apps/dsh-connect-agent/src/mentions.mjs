@@ -1,5 +1,6 @@
-// lark-cli renders mention keys as @displayName and drops the mention IDs.
-// Names are not identities. Read the original message only for candidates.
+// Recent CLI events carry open IDs. Older versions flatten mentions to display
+// names, so only those versions need to look up the original Feishu message.
+const mentionId = (x) => x.id?.open_id ?? x.id;
 export function groupRouter({ resolveBot, invoke, signal, status, accept, collect }) {
   let bot;
   const pending = new Map();
@@ -10,25 +11,33 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
       bot = id;
     }
     signal.throwIfAborted();
-    const result = await invoke(['api', 'GET', '/open-apis/im/v1/messages/' + m.message_id, '--as', 'bot']);
-    signal.throwIfAborted();
-    const item = result.items?.find((row) => row.message_id === m.message_id);
-    if (
-      !item ||
-      item.chat_id !== m.chat_id ||
-      item.sender?.id !== m.sender_id ||
-      item.sender.sender_type !== 'user' ||
-      item.deleted ||
-      item.updated ||
-      item.msg_type !== m.message_type
-    )
-      return;
-    const mentions = item.mentions || [];
-    const ours = mentions.filter((x) => (x.id?.open_id ?? x.id) === bot);
-    if (!ours.length) return collect(m);
+    let mentions = m.mentions;
+    let thread = m.thread_id;
     let content = m.content;
-    if (m.message_type === 'text') {
-      const raw = JSON.parse(item.body.content).text;
+    let original;
+    if (m.sender_type !== 'user' || !Array.isArray(mentions) || !mentions.some(mentionId)) {
+      const result = await invoke(['api', 'GET', '/open-apis/im/v1/messages/' + m.message_id, '--as', 'bot']);
+      signal.throwIfAborted();
+      const item = result.items?.find((row) => row.message_id === m.message_id);
+      if (
+        !item ||
+        item.chat_id !== m.chat_id ||
+        item.sender?.id !== m.sender_id ||
+        item.sender.sender_type !== 'user' ||
+        item.deleted ||
+        item.msg_type !== m.message_type
+      )
+        return;
+      mentions = item.mentions || [];
+      thread ||= item.thread_id;
+      // Feishu can mark a fresh delivery updated within milliseconds. Keep
+      // the event text so a later edit cannot substitute a different command.
+      if (!item.updated && m.message_type === 'text') original = item.body?.content;
+    }
+    const ours = mentions.filter((x) => mentionId(x) === bot);
+    if (!ours.length) return collect(m);
+    if (original) {
+      const raw = JSON.parse(original).text;
       // Use keys, not display names, so other people mentioned keep their names.
       content = raw.replace(/@_user_\d+/g, (key) => {
         const mention = mentions.find((x) => x.key === key);
@@ -41,14 +50,21 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
           if (token) content = content.replace(token, '');
     }
     content = content.trim().replace(/^[，,:：]\s*/, '');
-    accept({ ...m, verifiedMention: true, content: content || '帮助', message_type: 'text' });
+    accept({
+      ...m,
+      thread_id: thread,
+      verifiedMention: true,
+      content: content || '帮助',
+      message_type: 'text',
+    });
   }
   return (m) => {
+    if (m.deleted) return;
     if (
       m.chat_type !== 'group' ||
       !['text', 'post'].includes(m.message_type) ||
       typeof m.content !== 'string' ||
-      !m.content.includes('@') ||
+      (!m.mentions?.length && !m.content.includes('@') && !m.thread_id && m.message_type !== 'post') ||
       !/^om_[\w-]+$/.test(m.message_id) ||
       !/^oc_[\w-]+$/.test(m.chat_id) ||
       !/^ou_[\w-]+$/.test(m.sender_id) ||

@@ -177,7 +177,8 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
     const allowed = (k) => member.allow.includes(k);
     const input = m.content.trim();
     const denied = '没有此权限。发送「帮助」查看可用操作。';
-    const channel = 'shared/' + JSON.stringify([cfg.revision, member.id, m.chat_id]);
+    const thread = m.chat_type === 'group' && m.thread_id;
+    const channel = 'shared/' + JSON.stringify([cfg.revision, member.id, m.chat_id, ...(thread ? [thread] : [])]);
     const owned = (c) =>
       c.source?.shared &&
       (c.source.shareId || '') === (cfg.id || '') &&
@@ -364,6 +365,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
           .filter(Boolean)
           .join(' · '),
         chat: m.chat_id,
+        ...(thread && { threadId: thread }),
         message,
         key: fs.account + '/im/' + message,
       };
@@ -440,7 +442,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status, classi
       (m.message_type && m.message_type !== 'text') ||
       typeof m.content !== 'string' ||
       !m.content.trim() ||
-      /^Agento · |^K-\d+ · /.test(m.content) ||
+      (!group && !m.sender_type && /^Agento · |^K-\d+ · /.test(m.content)) ||
       !/^om_[\w-]+$/.test(m.message_id) ||
       !/^oc_[\w-]+$/.test(m.chat_id)
     )

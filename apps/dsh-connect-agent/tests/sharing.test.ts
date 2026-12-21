@@ -426,6 +426,8 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   await post('同名', 'oc_team', 'ou_a', 'ou_other');
   await post('假冒', 'oc_team', 'ou_a', 'ou_bot', { sender: { id: 'ou_a', sender_type: 'app' } });
   await post('禁用', 'oc_team', 'ou_blocked');
+  await post('已撤回', 'oc_team', 'ou_a', 'ou_bot', { deleted: true, updated: true });
+  await post('跨群', 'oc_team', 'ou_a', 'ou_bot', { chat_id: 'oc_wrong' });
   assert.equal(collected.length, 2);
   assert.equal(sent.length, 0);
   assert.equal(requests.length, 0);
@@ -449,13 +451,38 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(requests[4].previous, undefined);
   await send('私聊继续');
   assert.equal(requests[5].previous, 'sid1');
-  const task = await post('创建任务 需求');
+  assert.ok(sent.every((args) => !args.includes('--reply-in-thread')));
+  const topic = { updated: true, thread_id: 'omt_topic', root_id: 'om_root' };
+  const groupHelp = await post('帮助', 'oc_team', 'ou_a', 'ou_bot', { updated: true });
+  const topicHelp = await post('帮助', 'oc_team', 'ou_a', 'ou_bot', {
+    ...topic,
+    body: { content: JSON.stringify({ text: '@_user_1 创建任务 后来的编辑' }) },
+  });
+  await route(topicHelp);
+  await Promise.all(jobs);
+  assert.equal(sent.filter((args) => args.includes(topicHelp.message_id)).length, 1);
+  assert.ok(sent.at(-2)?.includes(groupHelp.message_id));
+  assert.ok(!sent.at(-2)?.includes('--reply-in-thread'));
+  assert.ok(sent.at(-1)?.includes('--reply-in-thread'));
+  assert.match(sent.at(-1)!.at(-1)!, /我的任务/);
+  assert.equal(b.list().length, 0);
+  assert.equal(requests.length, 6);
+  await post('话题问题', 'oc_team', 'ou_a', 'ou_bot', topic);
+  await post('追问', 'oc_team', 'ou_a', 'ou_bot', topic);
+  await post('不同话题', 'oc_team', 'ou_a', 'ou_bot', { ...topic, thread_id: 'omt_other' });
+  await post('群里继续');
+  assert.deepEqual(
+    requests.slice(6).map((req) => req.previous),
+    [undefined, 'sid7', undefined, 'sid2'],
+  );
+  const task = await post('创建任务 需求', 'oc_team', 'ou_a', 'ou_bot', topic);
   const cfg = { ...fs, replyDone: true, groups: [{ id: 'oc_team', name: '群', words: '需求' }] };
   receive(b, cfg, task);
   assert.equal(b.list().length, 1);
   assert.equal(b.card(1).source.dm, false);
   assert.equal(b.card(1).source.message, task.message_id);
-  assert.equal(b.card(1).chatId, 'sid2');
+  assert.equal(b.card(1).chatId, 'sid7');
+  assert.equal(b.card(1).source.threadId, topic.thread_id);
   b.set('feishu', { ...cfg, groups: [] });
   b.edit({ ...b.card(1), replySource: true, stage: 'done' });
   const item = b.q("SELECT * FROM sends WHERE status='waiting'")[0];
@@ -463,9 +490,66 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   await sendReply(b, { ...cfg, groups: [] }, item, invoke, 'user');
   assert.ok(sent.at(-1)?.includes('interactive'));
   assert.ok(sent.at(-1)?.includes(task.message_id));
+  assert.ok(sent.at(-1)?.includes('--reply-in-thread'));
   b.set('sharing', { ...shared, groupMentions: false });
   await assert.rejects(sendReply(b, cfg, item, invoke, 'user'), /共享授权/);
   assert.equal(status.sharing, '已回复');
+});
+test('topic mentions work without a literal @ and structured events need no history permission', async () => {
+  const received: any[] = [];
+  let lookups = 0;
+  const route = groupRouter({
+    resolveBot: async () => 'ou_bot',
+    signal: new AbortController().signal,
+    status: {},
+    invoke: async () => {
+      lookups++;
+      return {
+        items: [
+          {
+            message_id: 'om_old',
+            chat_id: 'oc_a',
+            msg_type: 'post',
+            sender: { id: 'ou_a', sender_type: 'user' },
+            mentions: [{ id: 'ou_bot' }],
+            thread_id: 'omt_old',
+            updated: true,
+          },
+        ],
+      };
+    },
+    accept: (m: any) => received.push(m),
+    collect: () => {},
+  });
+  const event = {
+    type: 'im.message.receive_v1',
+    chat_type: 'group',
+    chat_id: 'oc_a',
+    message_type: 'post',
+    message_id: 'om_old',
+    sender_id: 'ou_a',
+    content: '帮助',
+  };
+  await route(event);
+  const current = {
+    ...event,
+    message_id: 'om_new',
+    sender_type: 'user',
+    thread_id: 'omt_new',
+    mentions: [{ id: { open_id: 'ou_bot' } }],
+  };
+  await route(current);
+  await route({ ...current, mentions: [{ id: 'ou_other' }] });
+  await route({ ...current, deleted: true });
+  await route({ ...current, sender_type: 'bot' });
+  assert.equal(lookups, 1);
+  assert.deepEqual(
+    received.map((m) => [m.content, m.thread_id]),
+    [
+      ['帮助', 'omt_old'],
+      ['帮助', 'omt_new'],
+    ],
+  );
 });
 test('group routing skips ordinary traffic and never trusts an unverified @name on lookup failure', async () => {
   const status: any = {};
