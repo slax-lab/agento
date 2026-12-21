@@ -73,3 +73,7 @@ Codex、Kimi Code 和 Claude Code 返回输入建议时，空输入框会显示�
 在「设置 → Agento 连接 → 本机 Agent」启用已配置的工具。Codex 使用 app-server，Kimi Code 和 OpenCode 启动本机 Web 服务，Claude Code  使用流式 JSON，Hermes 使用 TUI 网关。
 
 两台电脑都更新插件后，在提供 Agent 的电脑打开「设备配对 → 共享给另一台电脑」，勾选一个或多个本机 Agent，按需逐个开启执行权限。把一次性配对码粘贴到另一台电脑的「接入其他电脑」。在原电脑的已配对设备旁点「管理」，可以增减 Agent 或修改权限。移除配对会断开共享，原始会话保留。
+
+## 用对话配置 Agento
+
+在 DSH 主对话中说「用 agento_config 将会话按设备分组」。原生工具传 `{}` 查看设置，传 `{"key":"sidebar","value":"devices"}` 修改一项。支持增强开关、侧栏分组和本机 Agent 开关。每次修改需在 DSH 中批准一次。账号登录、设备配对和密钥仍在设置页处理，无需另装 MCP 服务。

@@ -233,6 +233,10 @@ export function registerSidebar(ctx, extend, rpc, storeFactory, state) {
     } else if (mode && activate) actions.setGroupBy('workspace');
   }
   const refresh = () => void select().catch(() => {});
+  // Apply agent changes when the native turn ends, even without a window focus change.
+  ctx.remote.$on('api-session/status', (id, running) => {
+    if (!running && !id.startsWith('agent-connect-')) refresh();
+  });
   const selectFromMenu = mode => select(mode, false).catch(refresh);
   const dialog = storeFactory(null);
   const change = edit => select(undefined, false, undefined, edit);

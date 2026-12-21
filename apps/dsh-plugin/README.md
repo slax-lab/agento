@@ -73,3 +73,7 @@ Open **Agento Connections → Device pairing** and scan the code in the companio
 Enable your configured tools in **Settings → Agento Connections → Local agents**. Codex uses app-server, Kimi Code and OpenCode run local web services, Claude Code uses streaming JSON, and Hermes uses its TUI gateway.
 
 Update both computers. On the host, open **Device pairing → Share with another computer**. Select one or more local agents and enable execution individually as needed. Paste the single-use code on the receiving computer. Choose **Manage** next to the paired computer on the host to change agents or permissions. Removing a pairing leaves original conversations intact.
+
+## Configure Agento from DSH
+
+In a main DSH chat, ask “Use agento_config to group conversations by device”. The native tool accepts `{}` to inspect settings or `{"key":"sidebar","value":"devices"}` to change one setting. It covers enhancement switches, sidebar grouping and local Agent switches. Each write needs a one-time DSH approval. Use Settings for account login, pairing and secrets. No separate MCP server is needed.

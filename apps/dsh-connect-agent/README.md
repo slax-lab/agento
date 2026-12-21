@@ -62,3 +62,9 @@ Grant comment write access, then opt in on individual cards to post predefined s
 In **Kanban → 自动处理**, select a source, a trusted sender, creator or repository for external sources, an optional keyword and an execution target. Only newly added cards enter the queue. The first enabled match wins. A saved inbox or to-do card without a linked session can also be queued once. Shared bot cards retain their own permission flow. Remote execution requires dsh-agent-connect 0.4.108 or later.
 
 Keep DSH running. The board starts one automatic assignment at a time using the selected Agent's permissions. A matching repository may contain untrusted issue text. Use restricted workspaces and trusted inputs. Review the result before marking the task done. Feishu replies and stage comments use the source permissions and the card's opt-ins. Only an explicitly reviewed reply or a status receipt goes back. GitHub remains read-only.
+
+## Batch updates and Agent settings
+
+On the Plugins page, choose **批量更新**, review the version changes and confirm the selection. DSH installs compatible stable registry packages one at a time, with toagent last. Git, local archives and built-in plugins stay under individual management. Use **隐藏入口** to hide the button or **Kanban → 数据源 → 插件管理** to restore it.
+
+In a main DSH chat, ask “Use toagent_config to set Kanban concurrency to 3”. Call `toagent_config` with `{}` to list settings, or with `{"key":"concurrency","value":"3"}` to change one. You can set concurrency from 1 to 6 or toggle the update button, configured GitHub monitoring, Feishu group monitoring and the personal inbox. Changes require one-time native approval. Connect accounts and authorize scopes in Data sources first.

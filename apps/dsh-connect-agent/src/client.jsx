@@ -1,3 +1,4 @@
+import { registerUpdates } from './updates.jsx';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
@@ -283,6 +284,12 @@ function Settings(props) {
       ) : (
         <small>为不同的飞书机器人分别配置设备、模型和成员权限。</small>
       )}
+      <h3>插件管理</h3>
+      <Toggle label="在插件页显示批量更新" value={data.batchUpdate !== false}
+        onChange={enabled => props.run(async () => {
+          await rpc('batchUpdate',{enabled});
+          window.dispatchEvent(new Event('toagent-updates'));
+        })}/>
     </>
   );
 }
@@ -1794,9 +1801,10 @@ function Panel({ ctx }) {
   );
 }
 export function apply(ctx) {
+  const updates = registerUpdates(ctx,rpc);
   ctx.effect(() => {
     const el = document.createElement('style');
-    el.textContent = css;
+    el.textContent = css + updates;
     document.head.appendChild(el);
     return () => el.remove();
   });

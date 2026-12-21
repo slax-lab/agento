@@ -1,3 +1,4 @@
+import { registerBoardConfig } from './config.mjs';
 import {phoneBoard} from './phone.mjs';
 import { configure, previewRules } from './automation.mjs';
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
@@ -62,8 +63,15 @@ export function apply(ctx) {
     gh.stop();
     b.db.close();
   });
+  registerBoardConfig(ctx, b, v => command(v, life.signal));
   async function command(v, signal) {
     switch (v.action) {
+      case 'batchUpdate':
+        if (v.enabled !== undefined) {
+          if (typeof v.enabled !== 'boolean') throw Error('无效的显示设置');
+          b.tx(() => b.set('interface', {...b.setting('interface'), hideBatchUpdate:!v.enabled}));
+        }
+        return !b.setting('interface').hideBatchUpdate;
       case 'list':
         if (v.wait && v.revision) await b.wait(v.revision, signal);
         signal.throwIfAborted();

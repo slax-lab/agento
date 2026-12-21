@@ -1,9 +1,60 @@
-import { visibleView, requireFeature } from './enhancements.mjs';
+import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
+import { visibleView, requireFeature, sections, enabled } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
 import { codexDeviceOwner } from '@agento/core/codex-device';
 import { localAgentIDs } from '@agento/core/local-launch';
 import { runTool } from './studio.mjs';
 import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
+async function setFeature(source, input) {
+  await source.preferences.feature(input.key, input.enabled);
+  if (input.key === 'hideDelegated') {
+    const changes = new Map();
+    for (const id of source.delegated) if (source.rows.has(id) || source.archives.rows.has(id)) changes.set(id, undefined);
+    source.announceRows(changes);
+  }
+  if (['folders', 'grouping','hideDelegated'].includes(input.key)) source.invalidateGroups();
+  if (['stats', 'timeline'].includes(input.key)) {
+    for (const thread of source.threads.values())
+      thread.mirror?.update(thread, { optionsChanged: true, paged: true });
+  }
+  if (input.key === 'dispatch') await source.runtime?.call('dispatchSetting', { enabled: input.enabled });
+  if (input.key.endsWith('Prediction'))
+    await source.runtime?.call('predictions', { key: input.key, enabled: input.enabled });
+}
+
+export function registerAgentoConfig(ctx, source) {
+  const settings = {};
+  for (const [,rows] of sections) for (const [key,label] of rows) {
+    settings[key] = toggle('Agento 增强 · ' + label, async () => {
+      await source.preferences.ready;
+      return enabled(source.preferences.state,key);
+    }, async enabled => {
+      await source.preferences.ready;
+      await setFeature(source, {key,enabled});
+    });
+  }
+  settings.sidebar = {
+    label:'工作区分组', options:['agents','devices','projects','flat'],
+    async read() { await source.preferences.ready; return visibleView(source.preferences.state).mode; },
+    async write(mode) {
+      await source.preferences.ready;
+      if (['agents','devices'].includes(mode)) await requireFeature(source,'grouping');
+      await source.preferences.select(mode);
+      source.invalidateGroups();
+    },
+  };
+  for (const id of localAgentIDs) {
+    settings[id] = toggle('本机 Agent · ' + id, async () => {
+      await source.start();
+      return source.localAgents?.[id] ?? null;
+    }, async enabled => {
+      await source.start();
+      await source.call('localAgent', {id,enabled});
+    });
+  }
+  registerConfig(ctx,'agento_config','Configure Agento enhancements, conversation grouping and local Agent switches.',settings);
+}
+
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
 // here; a renderer cannot forward arbitrary runtime commands.
 export function registerPreferences(ctx, source) {
@@ -53,20 +104,7 @@ export function registerPreferences(ctx, source) {
             } else if (route === 'sidebarView') {
               await source.preferences.ready;
               if (input.action === 'feature') {
-                await source.preferences.feature(input.key, input.enabled);
-                if (input.key === 'hideDelegated') {
-                  const changes = new Map();
-                  for (const id of source.delegated) if (source.rows.has(id) || source.archives.rows.has(id)) changes.set(id, undefined);
-                  source.announceRows(changes);
-                }
-                if (['folders', 'grouping','hideDelegated'].includes(input.key)) source.invalidateGroups();
-                if (['stats', 'timeline'].includes(input.key)) {
-                  for (const thread of source.threads.values())
-                    thread.mirror?.update(thread, { optionsChanged: true, paged: true });
-                }
-                if (input.key === 'dispatch') await source.runtime?.call('dispatchSetting', { enabled: input.enabled });
-                if (input.key.endsWith('Prediction'))
-                  await source.runtime?.call('predictions', { key: input.key, enabled: input.enabled });
+                await setFeature(source, input);
               } else if (input.action !== undefined) {
                 const id = input.sessionId;
                 if (id !== undefined && !source.localIds.has(id) && !source.rows.has(id) && !source.archives.rows.has(id))

@@ -1,4 +1,4 @@
-# Agento 0.4.112 · Client capabilities / 客户端功能对照
+# Agento 0.4.113 · Client capabilities / 客户端功能对照
 
 Generated from the registered adapters with `npm run --silent capabilities`. These are implemented paths. A connected host can restrict them. A dash means no dedicated path in this column.
 

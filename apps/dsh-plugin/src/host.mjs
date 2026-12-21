@@ -19,7 +19,7 @@ import { visiblePrompt } from '@agento/core/hub';
 import { originOf } from './origin.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
-import { registerPreferences } from './preferences.mjs';
+import { registerPreferences, registerAgentoConfig } from './preferences.mjs';
 import { bindDesktop, selectModel } from './desktop.mjs';
 import { AssistantImages } from './assistant-images.mjs';
 import { MediaHistory, mediaItems } from './media-history.mjs';
@@ -1094,6 +1094,7 @@ export function apply(ctx) {
   ctx.effect(() => () => source.preferences.close());
   installTimeline(ctx, source);
   registerPreferences(ctx, source);
+  registerAgentoConfig(ctx, source);
   ctx.on('api-session/added', (s) => {
     if (s.sessionId.startsWith(prefix)) return;
     const known = source.localIds.has(s.sessionId),
