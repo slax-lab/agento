@@ -307,3 +307,16 @@ test('native timeline nests child agents, ignores cycles and stale parent ids',(
   assert.equal(tasks[1].parent,tasks[0].id);
   assert.equal(tasks.filter((x:any)=>x.parent).length,1);
 });
+
+test('forwarded Codex keeps running prompts in the DSH queue for steering',()=>{
+  const {source,mirror,history}=mock('relay');
+  history.row.sourceProvider='codex-local';
+  source.remoteRunning=()=>true;
+  Object.assign(mirror,{nativeQueue:true,nativeWriter:true,ready:true});
+  const prompt={content:[{type:'text',text:'steer me'}]};
+  assert.equal(mirror.canQueue(prompt),false);
+  mirror.nativeWriter=false;
+  assert.equal(mirror.canQueue(prompt),false);
+  source.remoteRunning=()=>false;
+  assert.equal(mirror.canQueue(prompt),true);
+});

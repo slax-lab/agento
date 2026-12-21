@@ -223,6 +223,22 @@ export class CodexClient {
   private readers = new Map<string, Set<CodexHistoryReader>>();
   private rollouts = new WeakMap<AppStream,Map<string,any>>();
   private sameHost = new Set<string>();
+  // A local reader and the signed-in desktop may have different app-server
+  // processes. Only the process already running this exact turn may steer it.
+  pairedWriter?: (home: string, path: string, id: string, turn: string) => Promise<AppStream | undefined>;
+  async runningWriter(device: string, home: string, path: string, id: string, turn: string) {
+    if (!this.sameHost.has(device) || this.deviceAccess.get(device) !== 'paired') return;
+    const stream = await this.stream(device);
+    if (stream.codexHome !== home) return;
+    const { thread } = await stream.rpc('thread/read', { threadId: id, includeTurns: false }, 5000);
+    if (thread?.id !== id || thread.path !== path || thread.status?.type !== 'active') return;
+    const { data } = await stream.rpc('thread/turns/list', {
+      threadId: id, limit: 1, sortDirection: 'desc', itemsView: 'full',
+    }, 5000);
+    if (data?.[0]?.id !== turn || data[0].status !== 'inProgress' || stream.isClosed ||
+        !this.sameHost.has(device) || this.deviceAccess.get(device) !== 'paired') return;
+    return stream;
+  }
   // A desktop can join after the host UI opened this thread. Its lifetime
   // is independent of the shared watch and of an occasional local writer.
   private externalViews = new Map<string, number>();
@@ -1234,9 +1250,28 @@ export class CodexClient {
           this.refreshReaders(key, 0, true);
           const head = await this.reconcileSubmission(stream, session, messageId);
           if (head.accepted) return { turnId: head.accepted.id };
-          // No writer here. Let DSH keep the original submission in its
-          // queue. Never attach to a different turn to answer a question.
-          if (options?.replyTurnId) throw Error('请在运行此任务的 Codex 窗口回答，未发送到其他轮次');
+          if (this.local?.activity && this.pairedWriter && stream.codexHome && this.activeTurns.get(key) === target) {
+            const meta = await stream.rpc('thread/read', {threadId:session,includeTurns:false},5000).catch(()=>null);
+            const thread = meta?.thread;
+            if (thread?.id === session && thread.path && thread.status?.type === 'notLoaded') {
+              const live = await this.local.activity.read(stream.codexHome,thread);
+              if (target && live?.turn === target) {
+                const owner = await this.pairedWriter(stream.codexHome,thread.path,session,target);
+                if (owner && !owner.isClosed && !stream.isClosed && this.activeTurns.get(key) === target) {
+                  // The first server explicitly rejected the write. Preserve
+                  // the original ID, attachments and turn, even for questions.
+                  return owner.rpc('turn/steer', {
+                    threadId: session, expectedTurnId: target, clientUserMessageId: messageId, input,
+                  });
+                }
+                if (!options?.replyTurnId) throw Object.assign(
+                  Error('当前任务在另一个 Codex 窗口运行，请在主机的「远程 Agent」中配对并连接该窗口'),
+                  { code: 'turn-inactive' },
+                );
+              }
+            }
+          }
+          if (options?.replyTurnId) throw Error('未连接到正在运行这一轮的 Codex。请在主机的「远程 Agent」中配对当前 Codex 窗口后重试，回答未发送。');
           throw inactive();
         }
         const message = String(error?.message || '');

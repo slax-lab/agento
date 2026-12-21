@@ -899,7 +899,9 @@ async function command(method: string, p: any) {
         activeCodex.onUsage = remote.codex.onUsage;
         activeCodex.onRemoteTool = remote.codex.onRemoteTool;
         clients.codex = shareConversations(activeCodex);
-        (clients['codex-local'] as CodexClient).useOnDemandThreads();
+        const localCodex = clients['codex-local'] as CodexClient;
+        localCodex.useOnDemandThreads();
+        localCodex.pairedWriter = activeCodex.pairedWriter.bind(activeCodex);
       }
       preferences = await platformCall('preferencesLoad');
       for (const id of ['claude', 'kimi-local', ...nativeCLIIDs] as const) {

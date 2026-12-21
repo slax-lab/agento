@@ -1,3 +1,4 @@
+import { TaskList } from './tasklist.jsx';
 import { Automation } from './schedules.jsx';
 import { registerUpdates } from './updates.jsx';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
@@ -300,6 +301,7 @@ const defaults = {
   mentions: true,
   privateChats: true,
   writeTasks: true,
+  taskLists: true,
   replyDone: false,
   enabled: true,
 };
@@ -310,12 +312,13 @@ function PersonalSettings({ data, run, close, initial }) {
       : initial === 'comments'
         ? { ...data.inbox, enabled: true, tasks: true, readComments: true }
         : initial === 'enableSync'
-          ? { ...defaults, ...data.inbox, enabled: true, tasks: true, writeTasks: true }
+          ? { ...defaults, ...data.inbox, enabled: true, tasks: true, writeTasks: true, taskLists:true }
           : data.inbox?.profile !== undefined
             ? data.inbox
             : { ...defaults, profile: data.settings.profile || '' },
   );
   const [busy, pending] = useState(false);
+  const [list, selectList] = useState('');
   const controller = useRef();
   const save = async () => {
     if (v.enabled && !(await controller.current.login())) return;
@@ -364,6 +367,14 @@ function PersonalSettings({ data, run, close, initial }) {
                 '同步完成和重开',
                 '移入「已完成」会勾选飞书原任务，移出会重开。多人或自定义任务需在飞书确认。',
               )}
+            {v.tasks && v.writeTasks && toggle('taskLists', '申请清单和自定义字段读取权限', '已有权限时可直接配置。')}
+            {v.tasks && v.writeTasks && data.inbox?.enabled && data.inbox.writeTasks && data.inbox.profile === v.profile && (
+              <div className="kb-tasklist">
+                <strong>按清单设置状态映射</strong>
+                <TaskList rpc={rpc} account={data.inbox.account} value={list} onChange={selectList} browse />
+                {list && <TaskList key={list} rpc={rpc} value={list} account={data.inbox.account} configure />}
+              </div>
+            )}
             {v.tasks && (
               <div className="kb-options">
                 {toggle('readComments', '同步任务评论', '读取飞书任务的讨论，指派时可以选择是否附带。')}
@@ -958,6 +969,12 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
     data.inbox.profile === task.profile;
   const pending = data.pendingTasks?.includes(c?.id);
   const canCreate = data.inbox?.enabled && data.inbox.tasks && data.inbox.writeTasks;
+  const listPicker=(value,onChange)=>(
+    <>
+      <TaskList {...{rpc,value,onChange}} account={data.inbox.account} authorize={()=>settings('enableSync')} />
+      {value&&<TaskList key={value} rpc={rpc} value={value} account={data.inbox.account} configure authorize={()=>settings('enableSync')} />}
+    </>
+  );
   const selected = data.shares?.find((x) => x.id === (s?.shareId || ''));
   const bot = selected?.bot || (!s?.shareId && data.settings);
   const sharing = selected?.config;
@@ -1181,12 +1198,14 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
                       ? '回写失败，请核对'
                       : v.syncTask === false
                         ? '只在看板中变更状态'
-                        : '完成和重开与飞书任务同步'
+                        : '同步完成、重开和已映射的清单状态'
                 }
               />
             ) : (
               <button onClick={() => settings('enableSync')}>开启飞书任务同步 ↗</button>
             )}
+            {linked && data.inbox.writeTasks && task.lists?.map(list=>
+              <TaskList key={list} rpc={rpc} account={data.inbox.account} value={list} configure authorize={()=>settings('enableSync')} />)}
             {linked && data.inbox.writeComments ? (
               <Toggle
                 label="发布阶段评论"
@@ -1221,6 +1240,7 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
               }
               hint={v.createFeishu ? '保存时同步标题，负责人为本人，完成和重开双向同步' : '保留本地任务'}
             />
+            {v.createFeishu && listPicker(v.tasklist,tasklist=>patch({tasklist}))}
             {v.createFeishu && canWatch && (
               <Toggle
                 label={'将' + watchLabel + '设为关注人'}
@@ -1400,6 +1420,7 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
                 <small>请先在个人收件箱启用任务同步。</small>
               ) : (
                 <>
+                  {listPicker(v.followFeishu.list,list=>patch({followFeishu:{...v.followFeishu,list}}))}
                   {canWatch && (
                     <Toggle
                       label={s.kind === 'task' ? '将原任务创建人设为关注人' : '将原消息发送人设为关注人'}
@@ -1408,7 +1429,7 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
                     />
                   )}
                   <small>
-                    负责人为本人，只同步后续任务标题。{v.followFeishu.watch ? '飞书可能通知关注人。' : ''}
+                    负责人为本人，按所选清单同步后续任务。{v.followFeishu.watch ? '飞书可能通知关注人。' : ''}
                   </small>
                 </>
               ))}

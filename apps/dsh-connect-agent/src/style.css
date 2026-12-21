@@ -1851,3 +1851,31 @@
 .kb .kb-peer label { display: inline-flex; gap: 6px; align-items: center; }
 .kb .kb-peer p { white-space: pre-wrap; max-height: 30vh; overflow: auto; }
 .kb .kb-peer small { margin-inline-end: 6px; }
+
+.kb .kb-tasklist {
+  display:grid;
+  gap:8px;
+  min-width:0;
+}
+.kb .kb-tasklist label {
+  display:grid;
+  grid-template-columns:minmax(80px,auto) minmax(0,1fr);
+  align-items:center;
+  gap:12px;
+  font-size:13px;
+}
+.kb .kb-tasklist select {
+  width:100%;
+  min-width:0;
+  text-overflow:ellipsis;
+}
+.kb .kb-tasklist > div {
+  display:flex;
+  gap:8px;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  color:var(--muted);
+}
+.kb .kb-tasklist button {
+  color:var(--accent);
+}

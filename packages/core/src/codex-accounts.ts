@@ -234,6 +234,17 @@ export class CodexAccounts {
   usageSummary = this.route(c => c.usageSummary);
   usageBreakdown = this.route(c => c.usageBreakdown);
   usageProtocolProbe = this.route(c => c.usageProtocolProbe);
+  async pairedWriter(home: string, path: string, thread: string, turn: string) {
+    const candidates = [...this.accounts.values()].flatMap(account =>
+      (account.discovery || []).filter(d => !account.denied && d.status === 'online' && d.pairing === 'paired' &&
+        d.host_name && this.io.hostActivity?.matches(d.host_name)).map(d => ({account, device:d.device_id})));
+    for (const {account,device} of candidates) {
+      const {client,env} = this.resolve(device);
+      if (client !== account.client) continue;
+      const stream = await client.runningWriter(env,home,path,thread,turn).catch(()=>undefined);
+      if (stream && this.accounts.get(account.id) === account && !account.denied) return stream;
+    }
+  }
   holdsThread(device: string, thread: string) {
     const { client, env } = this.resolve(device);
     return client.holdsThread(thread, env);

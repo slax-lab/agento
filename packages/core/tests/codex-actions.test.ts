@@ -701,3 +701,65 @@ test('only an explicit unloaded turn/start for this thread can reattach once, pr
     assert.equal(f.calls.filter(c => c.method === 'thread/resume').length, writes.length);
   }
 });
+
+test('desktop Codex steering uses only the paired owner of the same local rollout and turn', async t => {
+  const id = 'thread', path = '/home/.codex/sessions/thread.jsonl';
+  const live = { id: 'turn', status: 'inProgress', items: [] };
+  let attempts = 0, verified = 'turn', rejected = true;
+  const f = local({
+    'thread/read': () => ({ thread: { id, path, status: { type: 'notLoaded' } } }),
+    'thread/turns/list': () => ({ data: [live] }),
+    'turn/steer': () => {
+      if (!rejected) throw Error('timeout');
+      throw Object.assign(Error('thread not found: thread'), { code: -32600 });
+    },
+  });
+  const stream = await (f.client as any).stream('localhost');
+  stream.codexHome = '/home/.codex';
+  (f.client as any).local.activity = {read: async () => ({turn:verified,offset:10})};
+  f.client.useOnDemandThreads();
+  await new Promise<void>(resolve => t.after(f.client.watch('localhost',id,()=>{},s=>{
+    if(s==='已连接')resolve();
+  })));
+  f.client.pairedWriter = async (home, file, thread, turn) => {
+    assert.deepEqual([home,file,thread,turn],['/home/.codex',path,id,live.id]);
+    return { rpc: async (method:string, p:any) => {
+      assert.equal(method,'turn/steer');
+      assert.equal(p.expectedTurnId,'turn');
+      assert.equal(p.clientUserMessageId,'answer');
+      attempts++;
+      return {turnId:'turn'};
+    }} as any;
+  };
+  const send=()=>f.client.steer('localhost',id,'response','answer',{replyTurnId:'turn'});
+  await send();
+  verified='other';
+  await assert.rejects(send(),/回答未发送/);
+  rejected=false;
+  verified='turn';
+  await assert.rejects(send(),/timeout/);
+  assert.equal(attempts,1);
+  assert.ok(!f.calls.some(c=>c.method==='thread/resume'||c.method==='turn/start'));
+});
+
+test('Codex writer search cannot select a different device, file, turn or idle process', async () => {
+  let status='active', turn='t';
+  const f=local({
+    'thread/read':()=>({thread:{id:'s',path:'path',status:{type:status}}}),
+    'thread/turns/list':()=>({data:[{id:turn,status:'inProgress'}]}),
+  });
+  const client=f.client as any;
+  const rpc=await client.stream('localhost');
+  rpc.codexHome='home';
+  const lookup=()=>f.client.runningWriter('localhost','home','path','s','t');
+  assert.equal(await lookup(),undefined);
+  client.sameHost.add('localhost');
+  assert.equal(await lookup(),undefined);
+  client.deviceAccess.set('localhost','paired');
+  assert.equal(await lookup(),rpc);
+  assert.equal(await f.client.runningWriter('localhost','home','elsewhere','s','t'),undefined);
+  assert.equal(await f.client.runningWriter('localhost','elsewhere','path','s','t'),undefined);
+  status='notLoaded';assert.equal(await lookup(),undefined);
+  status='active';turn='next';assert.equal(await lookup(),undefined);
+  assert.ok(f.calls.every(c=>['thread/read','thread/turns/list'].includes(c.method)));
+});

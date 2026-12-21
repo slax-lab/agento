@@ -420,6 +420,10 @@ export class SessionMirror {
     // No remote queue can faithfully represent local file reservations,
     // model overrides, pending handoffs or per-message control changes.
     const thread = this.source.threads.get(this.id);
+    // Codex's persisted queue can only start a new turn. Keep DSH prompts
+    // steerable while a turn is live, including on the receiving computer.
+    if (!conflict && agentProfile(this.source.rows.get(this.id)?.row).protocol === 'codex' &&
+        this.source.remoteRunning(this.id)) return false;
     return (
       (this.nativeWriter || this.externalCodex()) &&
       (this.ready || conflict) &&

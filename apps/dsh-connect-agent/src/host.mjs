@@ -123,6 +123,9 @@ export function apply(ctx) {
             b.save(c, '已停止跟踪，原对话不受影响');
           }
         });
+      case 'taskCatalog':
+        if (!personal.catalog) throw Error('请先开启飞书任务读写');
+        return personal.catalog(v);
       case 'refreshTask':
         if (!personal.refreshTask) throw Error('请先连接个人收件箱');
         return personal.refreshTask(v);

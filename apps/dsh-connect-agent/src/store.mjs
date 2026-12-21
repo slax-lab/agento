@@ -2,6 +2,7 @@ import { enqueueNew, rules } from './automation.mjs';
 import { commentAllowed } from './comments.mjs';
 import { canReplyToBot, sharedSource } from './permissions.mjs';
 import { linkedTask, canFollow } from './links.mjs';
+import { taskMapping, mappingKey } from './tasklists.mjs';
 import { stages, labels } from './stages.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -201,14 +202,16 @@ export class Board {
     } else if (!canReplyToBot(opt, s, stage)) return;
     this.enqueue(c.id, s.kind, stage);
   }
-  creationPlan(c, watch, expected) {
+  creationPlan(c, watch, expected, list) {
     const cfg = this.setting('inbox');
     if (!cfg.enabled || !cfg.tasks || !cfg.writeTasks || !cfg.account)
       throw Error('请先开启个人收件箱的任务同步');
     if (expected && cfg.account !== expected) throw Error('飞书账号已切换，请重新选择创建任务');
     if (watch && !canFollow(c.source, cfg, this.bot(c.source?.shareId)))
       throw Error('请确认关注人和收件箱来自同一飞书应用');
-    return { watch, account: cfg.account, profile: cfg.profile };
+    if(list && (typeof list !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(list) || !expected))
+      throw Error('请重新选择飞书清单');
+    return { watch, account: cfg.account, profile: cfg.profile, ...(list && { list }) };
   }
   move(c, next, external = false, visited = new Set()) {
     if (!stages.includes(next)) throw Error('未知状态');
@@ -242,7 +245,9 @@ export class Board {
             : next,
       );
     if (external) this.supersede(c.id, 'task');
-    else if (next === 'done' || old === 'done') this.notifyTask(c, next === 'done' ? 'done' : 'reopen');
+    else if (next === 'done' || old === 'done' || taskMapping(this,linkedTask(c))?.map[next] ||
+      this.q("SELECT 1 FROM sends WHERE card=? AND kind='task' AND status IN ('waiting','sending')",c.id).length)
+      this.notifyTask(c, next === 'done' ? 'done' : old==='done' || linkedTask(c)?.done ? 'reopen' : next);
     if (old === 'done' && c.source?.message) this.supersede(c.id, c.source.kind);
     if (!external || (linkedTask(c) && next === 'done')) this.notify(c, next);
     if (next !== 'done') return;
@@ -305,7 +310,7 @@ export class Board {
         c.allowDelegation = v.allowDelegation;
       if (v.createFeishu === true) {
         if (linkedTask(c) || c.creation) throw Error('已关联或正在创建飞书任务');
-        c.creation = { ...this.creationPlan(c, !!v.watch, v.creationAccount), summary: title };
+        c.creation = { ...this.creationPlan(c, !!v.watch, v.creationAccount, v.tasklist), summary: title };
         this.enqueue(c.id, 'create', 'link');
       }
       if (follow && v.followFeishu) {
@@ -315,7 +320,7 @@ export class Board {
             this.setting('inbox').profile !== c.followFeishu.profile)
         )
           throw Error('收件箱已切换，请先取消原有的飞书新建规则');
-        c.followFeishu = this.creationPlan(c, !!v.followFeishu.watch, v.followFeishu.account);
+        c.followFeishu = this.creationPlan(c, !!v.followFeishu.watch, v.followFeishu.account, v.followFeishu.list);
       } else delete c.followFeishu;
       const dependency = v.dependency === undefined ? c.dependency : Number(v.dependency) || null;
       if(dependency !== c.dependency && c.run?.live)throw Error('无法调整执行中任务的依赖');
@@ -373,6 +378,14 @@ export class Board {
         ).length
       )
         throw Error('请检查来源与回复权限');
+    });
+  }
+  saveMapping(cfg, mapping) {
+    this.tx(()=>{
+      const current=this.setting('inbox');
+      if (!current.enabled || !current.writeTasks || current.account!==cfg.account || current.profile!==cfg.profile)
+        throw Error('飞书收件箱已变化');
+      this.set(mappingKey(cfg,mapping.id),mapping);
     });
   }
   completeTask(id, rev) {

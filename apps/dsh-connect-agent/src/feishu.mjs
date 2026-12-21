@@ -1,3 +1,13 @@
+import {
+  catalog,
+  mappingKey,
+  validateMapping,
+  taskLists,
+  taskMapping,
+  customValue,
+  fieldValue,
+  mappedStage,
+} from './tasklists.mjs';
 import { taskDetails, syncComments, postStage } from './comments.mjs';
 import { groupRouter, groupCard } from './mentions.mjs';
 import { botReplies, monitoring, canReplyToBot, sharedSource } from './permissions.mjs';
@@ -188,9 +198,13 @@ const finished = (t) => Number(t.completed_at) > 0 || t.status === 'done';
 export function importTask(b, cfg, task, existing) {
   if (!task.guid || !task.summary?.trim()) return;
   const done = finished(task);
+  const lists = taskLists(task);
+  const mapping = taskMapping(b, { ...cfg, lists });
+  const mapped = mappedStage(task, mapping);
+  const state = JSON.stringify([mapping?.id, mapping?.field, fieldValue(task, mapping || {}), mapped]);
   if (!existing) {
     if (done) return;
-    return b.add(task.summary.trim().slice(0, 180), String(task.description || '').slice(0, 12000), {
+    const created = b.add(task.summary.trim().slice(0, 180), String(task.description || '').slice(0, 12000), {
       profile: cfg.profile,
       account: cfg.account,
       kind: 'task',
@@ -202,7 +216,11 @@ export function importTask(b, cfg, task, existing) {
       url: task.url,
       done: false,
       summary: task.summary,
+      lists,
+      state,
     });
+    if (created && mapped && mapped !== 'inbox') b.move(created, mapped, true);
+    return created;
   }
   const c = b.card(existing.id),
     s = linkedTask(c);
@@ -229,15 +247,27 @@ export function importTask(b, cfg, task, existing) {
     s.summary = task.summary;
     b.save(c, '飞书标题变更');
   }
-  if (s.done !== done) {
+  const pending = b.q(
+    "SELECT 1 FROM sends WHERE id=(SELECT MAX(id) FROM sends WHERE card=? AND kind='task') AND status IN ('waiting','sending','error','check')",
+    c.id,
+  ).length;
+  if (pending) return;
+  const changed = s.state !== state;
+  if (c.run?.live && c.syncTask !== false && (s.done !== done || (changed && mapped && c.stage !== mapped)))
+    return;
+  if (changed || JSON.stringify(s.lists) !== JSON.stringify(lists)) {
+    s.state = state;
+    s.lists = lists;
+    b.save(c);
+  }
+  const completionChanged = s.done !== done;
+  if (completionChanged) {
     s.done = done;
     b.save(c, done ? '飞书已完成' : '飞书已重开');
+  }
+  if (completionChanged || (mapped && changed && mapped !== c.stage)) {
     if (c.syncTask === false) return;
-    if (c.run?.live) {
-      b.note(c.id, '执行中，请确认外部状态');
-      return;
-    }
-    b.move(c, done ? 'done' : 'todo', true);
+    b.move(c, mapped && changed ? mapped : done ? 'done' : 'todo', true);
   }
 }
 const taskGet = (guid) => [
@@ -306,7 +336,7 @@ export async function syncTasks(b, cfg, invoke, user) {
   } while (token);
   let skipped = 0;
   for (const [guid, c] of known) {
-    if (linkedTask(c).done) continue;
+    if (linkedTask(c).done && !taskMapping(b, linkedTask(c))) continue;
     try {
       const task = await getTask(invoke, guid, user);
       eligible.add(guid);
@@ -370,6 +400,10 @@ async function createLinkedTask(b, child, cfg, item, invoke, user) {
     if (!/^ou_[\w-]+$/.test(id)) throw Error('未找到原消息发送人或任务创建人，请核对来源');
     if (id !== user) members.push({ id, type: 'user', role: 'follower' });
   }
+  if (plan.list && !(await catalog(invoke)).some((x) => x.id === plan.list))
+    throw Error('所选飞书清单不可用，未改为个人任务');
+  const mapping = plan.list ? b.setting(mappingKey(cfg, plan.list)) : undefined;
+  const custom_fields = customValue(mapping, child.stage);
   const { task } = await invoke([
     'task',
     'tasks',
@@ -379,7 +413,13 @@ async function createLinkedTask(b, child, cfg, item, invoke, user) {
     '--params',
     JSON.stringify({ user_id_type: 'open_id' }),
     '--data',
-    JSON.stringify({ summary: plan.summary, members, client_token: item.nonce }),
+    JSON.stringify({
+      summary: plan.summary,
+      members,
+      client_token: item.nonce,
+      ...(plan.list && { tasklists: [{ tasklist_guid: plan.list }] }),
+      custom_fields,
+    }),
   ]);
   if (!task?.guid) throw Error('飞书未确认新任务，请先核对');
   b.tx(() => {
@@ -396,12 +436,20 @@ async function createLinkedTask(b, child, cfg, item, invoke, user) {
       url: task.url,
       summary: plan.summary,
       creator: user,
+      lists: plan.list ? [plan.list] : [],
+      state: JSON.stringify([
+        mapping?.id,
+        mapping?.field,
+        fieldValue(task, mapping || {}),
+        mappedStage(task, mapping),
+      ]),
       done: false,
       name: '飞书任务',
     };
     delete c.creation;
     b.save(c, '已关联新建的飞书任务');
-    if (c.stage === 'done') b.notifyTask(c, 'done');
+    if (c.stage === 'done' || (mapping?.map?.[c.stage] && fieldValue(task, mapping) !== mapping.map[c.stage]))
+      b.notifyTask(c, c.stage);
   });
 }
 export async function send(b, cfg, item, invoke, user) {
@@ -423,13 +471,51 @@ export async function send(b, cfg, item, invoke, user) {
       throw Error('任务回写已关闭');
     let task = await getTask(invoke, s.guid, user);
     const done = item.stage === 'done';
-    if ((b.card(c.id).stage === 'done') !== done) throw Error('任务已变更，请核对状态');
-    if (finished(task) !== done) {
+    // A field-only move must never reopen a task completed concurrently in Feishu.
+    const syncCompletion = done || item.stage === 'reopen';
+    if (!syncCompletion && finished(task) !== s.done) throw Error('飞书完成状态已变化，请刷新后确认');
+    if ((c.stage === 'done') !== done || (!['done', 'reopen'].includes(item.stage) && c.stage !== item.stage))
+      throw Error('任务已变更，请核对状态');
+    const mapping = taskMapping(b, s);
+    const custom_fields = customValue(mapping, c.stage);
+    const current = () => {
+      const fresh = b.card(c.id);
       if (
-        Object.keys(task.custom_complete || {}).length ||
-        task.members.filter((m) => m.role === 'assignee').length > 1
+        fresh.stage !== c.stage ||
+        fresh.syncTask === false ||
+        JSON.stringify(taskMapping(b, linkedTask(fresh))) !== JSON.stringify(mapping)
       )
-        throw Error('请在飞书确认多人或自定义任务');
+        throw Error('任务或清单映射已变化，请核对状态');
+    };
+    current();
+    if (
+      syncCompletion &&
+      finished(task) !== done &&
+      (Object.keys(task.custom_complete || {}).length ||
+        task.members.filter((m) => m.role === 'assignee').length > 1)
+    )
+      throw Error('请在飞书确认多人或自定义任务');
+    if (custom_fields && taskMapping(b, { ...s, lists: taskLists(task) })?.id !== mapping.id)
+      throw Error('任务所属清单或映射已变化，请刷新');
+    if (custom_fields && fieldValue(task, mapping) !== mapping.map[c.stage]) {
+      await invoke([
+        'task',
+        'tasks',
+        'patch',
+        '--as',
+        'user',
+        '--params',
+        JSON.stringify({ task_guid: s.guid, user_id_type: 'open_id' }),
+        '--data',
+        JSON.stringify({ task: { custom_fields }, update_fields: ['custom_fields'] }),
+      ]);
+      task = await getTask(invoke, s.guid, user);
+      if (fieldValue(task, mapping) !== mapping.map[c.stage])
+        throw Error('飞书尚未确认清单状态，请核对后重试');
+      current();
+    }
+    if ((b.card(c.id).stage === 'done') !== done) throw Error('任务已变更，请核对状态');
+    if (syncCompletion && finished(task) !== done) {
       await invoke(['task', done ? '+complete' : '+reopen', '--as', 'user', '--task-id', s.guid]);
       // The CLI can report success without returning a task. Read the same
       // GUID back before marking the local write confirmed.
@@ -438,9 +524,17 @@ export async function send(b, cfg, item, invoke, user) {
     }
     b.tx(() => {
       const fresh = b.card(c.id);
+      current();
       if ((fresh.stage === 'done') !== done) return;
-      linkedTask(fresh).done = done;
-      linkedTask(fresh).completedAt = done ? Number(task.completed_at) || null : null;
+      if (mapping)
+        linkedTask(fresh).state = JSON.stringify([
+          mapping.id,
+          mapping.field,
+          fieldValue(task, mapping),
+          mappedStage(task, mapping),
+        ]);
+      linkedTask(fresh).done = finished(task);
+      linkedTask(fresh).completedAt = finished(task) ? Number(task.completed_at) || null : null;
       b.save(fresh);
     });
     return;
@@ -454,7 +548,10 @@ export async function send(b, cfg, item, invoke, user) {
       throw Error('未授权个人完成回复');
   } else if (s.kind !== 'message' || !canReplyToBot(cfg, s, item.stage)) throw Error('未启用该会话的回执');
   const status = item.stage === 'waiting' ? '需要补充信息' : labels[stages.indexOf(item.stage)];
-  const body = item.stage === 'done' ? ((!s.shared && c.completionReply) || '这项任务已完成。') : 'K-' + c.id + ' · ' + status;
+  const body =
+    item.stage === 'done'
+      ? (!s.shared && c.completionReply) || '这项任务已完成。'
+      : 'K-' + c.id + ' · ' + status;
   await invoke([
     'im',
     '+messages-reply',
@@ -504,6 +601,7 @@ export class Feishu {
     if (!this.personal) recoverShared(this.b, this.shareId);
     this.sync = null;
     this.refreshTask = null;
+    this.catalog = null;
     const cfg = this.personal ? this.b.setting('inbox') : this.b.bot(this.shareId);
     this.liveBot = !this.personal && cfg.enabled ? cfg : null;
     this.status = {};
@@ -514,7 +612,8 @@ export class Feishu {
       signal.throwIfAborted();
       if (
         this.personal &&
-        (['+complete', '+reopen', '+messages-reply', 'POST'].includes(args[1]) || args[2] === 'create')
+        (['+complete', '+reopen', '+messages-reply', 'POST'].includes(args[1]) ||
+          ['create', 'patch'].includes(args[2]))
       ) {
         await check();
         if (
@@ -536,8 +635,14 @@ export class Feishu {
         throw Error('回执已关闭');
       if (
         activeReply &&
-        ['+complete', '+reopen'].includes(args[1]) &&
-        this.b.card(activeReply.card).syncTask === false
+        (['+complete', '+reopen'].includes(args[1]) || args[2] === 'patch') &&
+        (this.b.card(activeReply.card).syncTask === false ||
+          !this.b.q(
+            "SELECT 1 FROM sends WHERE id=? AND status='sending' AND NOT EXISTS (SELECT 1 FROM sends WHERE card=? AND kind='task' AND id>?)",
+            activeReply.id,
+            activeReply.card,
+            activeReply.id,
+          ).length)
       )
         throw Error('同步已关闭');
       const result = await call(cfg.profile, args, signal);
@@ -645,6 +750,21 @@ export class Feishu {
     let taskSync = false,
       creating = false;
     if (this.personal) {
+      if (cfg.tasks && cfg.writeTasks)
+        this.catalog = async ({ account, list, mapping }) => {
+          if (account !== cfg.account) throw Error('飞书账号已变化');
+          await check();
+          const lists = await catalog(invoke);
+          if (!list) return lists;
+          const found = lists.find((l) => l.id === list);
+          if (!found) throw Error('该清单已归档或不可用');
+          const fields = await catalog(invoke, list);
+          if (mapping) {
+            await check();
+            this.b.saveMapping(cfg, validateMapping(found, fields, mapping));
+          }
+          return { list: found, fields, mapping: this.b.setting(mappingKey(cfg, list)) };
+        };
       if (cfg.tasks)
         this.refreshTask = async ({ id, rev }) => {
           const current = this.b.card(id, rev),
@@ -715,6 +835,13 @@ export class Feishu {
       }
       if (signal.aborted) return;
       this.b.tx(() => {
+        if (
+          item.kind === 'task' &&
+          this.b.q("SELECT 1 FROM sends WHERE card=? AND kind='task' AND id>?", item.card, item.id).length
+        ) {
+          this.b.run("UPDATE sends SET status='superseded' WHERE id=?", item.id);
+          return;
+        }
         this.b.run('UPDATE sends SET status=?,error=? WHERE id=?', error ? 'error' : 'sent', error, item.id);
         this.b.note(
           item.card,

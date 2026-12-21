@@ -436,7 +436,7 @@ export class SessionSource {
         return result;
       } catch (error) {
         if (error.code === 'turn-inactive')
-          throw queueError('session/steer-unavailable', item.id, '这一轮已经结束，消息仍按队列处理');
+          throw queueError('session/steer-unavailable', item.id, (error.message || '这一轮已经结束') + '，消息仍按队列处理');
         // Delivery may have reached the Agent. Never replay an uncertain
         // write automatically on the next status change or reconnect.
         item.failed = error.message || '无法确认插话是否送达';

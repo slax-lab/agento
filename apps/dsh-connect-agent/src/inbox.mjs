@@ -2,6 +2,7 @@
 export function inboxScopes(cfg) {
   const scopes = [];
   if (cfg.tasks) scopes.push(cfg.writeTasks ? 'task:task:write' : 'task:task:read');
+  if (cfg.tasks && cfg.writeTasks && cfg.taskLists) scopes.push('task:tasklist:read','task:custom_field:read');
   if (cfg.tasks && cfg.readComments)
     scopes.push(cfg.writeComments ? 'task:comment:write' : 'task:comment:read');
   if (cfg.mentions || cfg.privateChats) scopes.push('search:message');
@@ -19,6 +20,7 @@ export function hasAccess(id, cfg) {
     inboxScopes(cfg).every(
       (s) =>
         scopes.has(s) ||
+        (['task:tasklist:read','task:custom_field:read'].includes(s) && scopes.has(s.replace(':read',':write'))) ||
         (s === 'task:comment:read' && scopes.has('task:comment:write')) ||
         (s === 'task:task:read' && scopes.has('task:task:write')) ||
         (s === 'task:task:write' && scopes.has('task:task:read') && scopes.has('task:task:writeonly')) ||
@@ -35,6 +37,7 @@ export function inboxSettings(input, profile) {
     mentions: !!input.mentions,
     privateChats: !!input.privateChats,
     writeTasks: !!(input.tasks && input.writeTasks),
+    ...(input.writeTasks && input.tasks && input.taskLists && {taskLists:true}),
     ...(input.tasks && input.readComments && { readComments: true, writeComments: !!input.writeComments }),
     ...((input.mentions || input.privateChats) && { replyDone: !!input.replyDone }),
   };
