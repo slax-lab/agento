@@ -55,7 +55,9 @@ function Prediction({ input, store, state, id, slots }) {
 }
 
 function ChatNotice({ chat, composerFacade, state, ...props }) {
-  const { link } = chat;
+  const { link, codexQueue } = chat;
+  const queued = useSyncExternalStore(codexQueue.subscribe, codexQueue.getSnapshot);
+  const [starting, setStarting] = useState(false);
   const reason = useSyncExternalStore(link.subscribe, link.getSnapshot);
   // The session-added notification can be lost while DSH reconnects.
   // Only the visible, blocked composer needs a fallback check.
@@ -73,6 +75,15 @@ function ChatNotice({ chat, composerFacade, state, ...props }) {
   }, [chat, link, reason]);
   return <>
     <Notice {...props} reason={reason} />
+    {!reason && queued && <div className="ac-activity-line" role="status">
+      <span>已加入 Codex 队列，{queued.busy ? '等待当前任务结束' : '等待原窗口处理'}</span>
+      {!queued.busy && <button type="button" disabled={starting}
+        title="原窗口释放对话后，从队列启动第一条消息"
+        onClick={async () => {
+          setStarting(true);
+          try { await chat.startQueued(queued.itemId); } finally { setStarting(false); }
+        }}>{starting ? '正在启动…' : '启动队首消息'}</button>}
+    </div>}
     {!reason && composerFacade && <Prediction key={props.id} state={state} slots={props.slots} id={props.id} store={chat.prediction} input={composerFacade} />}
   </>;
 }

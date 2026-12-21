@@ -18,6 +18,7 @@ type Invoke = (request: object) => Promise<any>;
 // DSH Web. No network listener, saved login or synthetic device in the hub.
 function connect(invoke: Invoke) {
   const watchers = new Map<string, AbortController>();
+  const reading = new AbortController();
   const transport: ProcessTransport = {
     async write({ id, method, params }) {
       let result;
@@ -51,10 +52,15 @@ function connect(invoke: Invoke) {
           endpoint: method === 'call' ? params.endpoint : method,
           signal: AbortSignal.timeout(34000),
         });
-      } else if (method !== 'configure') throw Error('未知 DSH 请求');
+      } else if (method === 'configure') {
+        const publish = (params: unknown) => transport.onMessage?.({method:'sessionStatus',params});
+        void invoke({endpoint:'sessionStatus/follow', signal:reading.signal, emit:publish})
+          .catch(() => {}).finally(() => publish({type:'disconnected'}));
+      } else throw Error('未知 DSH 请求');
       transport.onMessage?.({ id, result });
     },
     close() {
+      reading.abort();
       for (const controller of watchers.values()) controller.abort();
       watchers.clear();
     },
@@ -90,10 +96,15 @@ export class NativeDesktop {
       }
     }
     for (const row of page.items) {
+      row.forwardedRead = this.api.reading(row.id);
       this.drafts.delete(row.id);
       this.remember(row);
     }
     return page;
+  }
+  async mark(id: string, version: number, read: boolean) {
+    if (this.api.reading(id)?.version !== version) return { stale:true };
+    return { synced: await this.api.setRead(local, id, read) };
   }
   remember(row: Session, draft = false) {
     if (!row.id || row.id.startsWith('agent-connect-')) throw Error('不可再次转发接入的会话');

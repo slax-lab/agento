@@ -53,10 +53,11 @@ export function registerMenus(ctx, extend, state, dialog, change) {
   const run = input => () => change(input).catch(e => menus.notify(e.message));
   for (const target of ['session', 'sessionHeader']) ctx.effect(() => menus.register({
     id: 'agent-connect.folders', target, order: 150,
-    observe: () => [state],
+    observe: () => [state,ctx.workspaces.list],
     resolve: ({ sessionId }) => {
       if (!enabled(state.getSnapshot(), 'folders')) return [];
-      const current = folders().find(f => f.members.includes(sessionId));
+      const items = ctx.workspaces.list.getSnapshot().items;
+      const current = folders().find(f => items.find(w => w.workspaceId === folderPrefix + f.id)?.sessionIds.includes(sessionId) ?? f.members.includes(sessionId));
       const children = folders().map(f => ({
         id: f.id, label: (f === current ? '✓ ' : '') + f.name, disabled: f === current,
         run: run({ action: 'move', sessionId, id: f.id }),

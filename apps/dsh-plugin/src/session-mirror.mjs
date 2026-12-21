@@ -1,7 +1,7 @@
 import { withEdits } from './timeline-edits.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { enabled } from './enhancements.mjs';
-import { agentActivity } from './agent-activity.mjs';
+import { agentActivity, recentWork } from './agent-activity.mjs';
 import { SessionStats } from './session-stats.mjs';
 import { goalView } from './goal-view.mjs';
 import { sessionId } from './history.mjs';
@@ -262,14 +262,18 @@ export class SessionMirror {
       for (const [key, value] of Object.entries(this.stats.read(thread.history))) set(key, value);
     }
     // Keep DSH's session panel and the composer on the same snapshot.
-    // Text appends do not affect jobs, questions or plan steps.
+    // Forwarded commentary can also change the live progress preview.
     if (data.features) this.pending = data.features.approvals?.[0]?.kind;
     if (this.activityLive !== thread.live || data.features || patch?.reset || patch?.meta || patch?.order ||
-        patch?.turns?.some(t => t.turn || t.head || t.itemOrder || t.items?.length)) {
+        patch?.turns?.some(t => t.turn || t.head || t.itemOrder || (thread.history.row.provider === 'relay' && t.items?.length))) {
       this.activityLive = thread.live;
       const view = agentActivity(c, thread.live);
       const pending = thread.live && this.pending;
-      if (pending || view.plan.length || view.rows.length || this.values.agentConnectActivity)
+      if (thread.live && thread.history.row.provider === 'relay' && c.turns.at(-1)?.status === 'running') {
+        view.running = true;
+        view.recent = recentWork(c);
+      }
+      if (view.running || pending || view.plan.length || view.rows.length || this.values.agentConnectActivity)
         set('agentConnectActivity', { ...view, ...(pending && { pending }) });
     }
     const last = c.turns.at(-1);
@@ -328,6 +332,7 @@ export class SessionMirror {
     const token = [thread.live, tail?.turn_id, tail?.status, c.queueRevision, this.nativeQueue].join('/');
     if (token !== this.token) {
       this.token = token;
+      if (this.externalCodex() && this.rows.length) this.source.changed?.(this.id);
       clearTimeout(this.timer);
       if (thread.live && this.nativeQueue) {
         void this.refresh().catch(() => {});
@@ -389,8 +394,12 @@ export class SessionMirror {
     if (JSON.stringify(rows) !== JSON.stringify(this.rows)) {
       this.rows = rows;
       this.source.publishInbox(this.id);
+      if (this.externalCodex()) this.source.changed?.(this.id);
       if (!rows.length) this.source.flushQueue(this.id);
     }
+    // Queue notifications are process-local on Codex.
+    if (this.externalCodex() && rows.length && this.source.threads.get(this.id)?.live)
+      this.timer = setTimeout(() => void this.refresh().catch(() => {}), 4000).unref();
     // KAP has no queue notification. Refresh only while a live turn is open.
     if (agentProfile(this.source.rows.get(this.id)?.row).protocol === 'kimi' && this.source.remoteRunning(this.id))
       this.timer = setTimeout(() => void this.refresh().catch(() => {}), 4000).unref();
@@ -403,13 +412,17 @@ export class SessionMirror {
       content: [{ type: 'text', text: q.text || '[附件]' }],
     }));
   }
-  canQueue(request) {
+  externalCodex() {
+    return this.nativeQueue && !this.nativeWriter &&
+      agentProfile(this.source.rows.get(this.id)?.row).protocol === 'codex';
+  }
+  canQueue(request, conflict = false) {
     // No remote queue can faithfully represent local file reservations,
     // model overrides, pending handoffs or per-message control changes.
     const thread = this.source.threads.get(this.id);
     return (
-      this.nativeWriter &&
-      this.ready &&
+      (this.nativeWriter || this.externalCodex()) &&
+      (this.ready || conflict) &&
       thread?.live &&
       !this.source.queues.get(this.id)?.items.length &&
       !this.source.selections.has(this.id) &&
@@ -417,19 +430,29 @@ export class SessionMirror {
       request.content.length === 1 &&
       request.content[0].type === 'text' &&
       !!request.content[0].text.trim() &&
-      !/[@/<>]/.test(request.content[0].text)
+      !(this.externalCodex() ? /(?:^\s*[/]|@|<agent_connect_)/ : /[@/<>]/).test(request.content[0].text)
     );
   }
   async enqueue(request) {
+    const external = this.externalCodex();
+    if (external && !this.ready) await this.refresh();
+    if (this.closed || !this.canQueue(request,external)) throw Error('排队条件已变化，消息尚未发送');
     const accepted = await nativeCall(this.source, this.id, {
       op: 'enqueue',
       id: request.requestId,
       text: request.content[0].text,
     });
+    if (external) {
+      const queued = accepted?.queuedSubmission;
+      if (!queued?.id || queued.clientUserMessageId !== request.requestId)
+        throw Error('未能确认 Codex 排队结果，请先查看原窗口队列，避免重复发送');
+    }
     if (accepted?.prompt_id && accepted.status==='running')
       this.source.recovery?.remember(this.id,accepted.prompt_id);
     this.source.touch(this.id, request.submittedAt);
-    await this.refresh().catch(() => {});
+    await this.refresh().catch(() => {
+      if (!this.closed) this.timer = setTimeout(() => void this.refresh().catch(() => {}), 4000).unref();
+    });
     return { accepted: true };
   }
   async change(itemId, action) {
@@ -453,7 +476,8 @@ export class SessionMirror {
       if (!allowed[protocol]?.includes(op))
         throw Error('该设备未提供此队列操作，原消息已保留');
       const req = { op, id: item.id };
-      if (op === 'start' && !this.nativeWriter) throw Error('请在当前执行任务的窗口启动该消息');
+      if (op === 'start' && !this.nativeWriter &&
+          (!this.externalCodex() || this.source.remoteRunning(this.id) || item !== this.rows[0])) throw Error('请在当前执行任务的窗口启动该消息');
       if (op === 'edit') {
         if (!item.editable || action.content?.length !== 1 || action.content[0].type !== 'text')
           throw Error('仅可编辑纯文字消息');

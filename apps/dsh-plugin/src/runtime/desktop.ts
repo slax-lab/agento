@@ -1,3 +1,4 @@
+import { DesktopTurns } from './desktop-turns';
 import { nativeDevice, type NativeDesktop } from './desktop-dsh';
 import { activityRequest } from './desktop-activity';
 import { localAgentIDs, type LocalAgentID } from '@agento/core/local-launch';
@@ -19,7 +20,7 @@ import {
   type CreateOptions,
 } from '@agento/core/agent';
 import { providers, type AgentHub, type HubSession, type ProviderID, type HubAdapter } from '@agento/core/hub';
-import type { Frame, Session, KimiClient } from '@agento/core/kimi';
+import type { Frame, Session, KimiClient, ForwardedRead } from '@agento/core/kimi';
 import { projectFolders, projectPath } from '@agento/core/project-folders';
 import {
   parsePairingLink,
@@ -32,6 +33,10 @@ import type { RelayHost } from '@agento/transport/host';
 import { grantedDevices, desktopGrant, canExecute, type DesktopGrant } from '@agento/transport/desktop-grant';
 
 const secret = () => randomBytes(32).toString('base64url');
+function receipt(row: HubSession): ForwardedRead {
+  return { version: row.readVersion ?? 0, unread: !!row.unread, manual: row.manualUnread,
+    completion: row.completionId, failed: row.completionFailed };
+}
 const session = (row: HubSession): Session => ({
   id: row.remoteId,
   title: row.title,
@@ -42,10 +47,13 @@ const session = (row: HubSession): Session => ({
   user_message_at: row.userMessageAt,
   pending_interaction: row.pendingKind,
   unread: row.unread,
+  manualUnread: row.manualUnread,
+  forwardedRead: receipt(row),
 });
 type Call = (op: string, p: any) => Promise<any>;
-type Reader = { key:string; title:string; stop: () => void; media: DesktopMedia; device: string; suggestions?: DesktopSuggestions };
+type Reader = { readVersion?:number; key:string; title:string; stop: () => void; media: DesktopMedia; device: string; suggestions?: DesktopSuggestions };
 type Watch = {
+  turns?: DesktopTurns;
   attempt?: number;
   suggestions?: boolean;
   device: string;
@@ -156,7 +164,13 @@ export class DesktopHost {
     for(const [peer,readers] of this.readers){
       for(const [reader,watch] of readers){
         const row=this.hub.findSession(watch.key);
-        if(!row || row.deviceId!==watch.device || row.title===watch.title)continue;
+        if(!row || row.deviceId!==watch.device)continue;
+        if (watch.readVersion !== row.readVersion) {
+          watch.readVersion = row.readVersion;
+          this.relay.event('desktop', {reader,frame:{type:'read_state',session_id:row.remoteId,
+            unread:!!row.unread,forwardedRead:receipt(row)}},peer);
+        }
+        if (row.title===watch.title) continue;
         watch.title=row.title;
         this.relay.event('desktop',{reader,frame:{type:'session.title',session_id:row.remoteId,title:row.title}},peer);
       }
@@ -295,6 +309,18 @@ export class DesktopHost {
     const row = native ? await native.row(p.id) : this.hub.session(JSON.stringify([d.provider, d.remoteId, p.id]));
     if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
+    if (op === 'readState') {
+      if (typeof p.read !== 'boolean' || !Number.isSafeInteger(p.version) || p.version < 0)
+        throw Error('无效的已读回执');
+      if (native) return native.mark(id,p.version,p.read);
+      if ((row.readVersion ?? 0) !== p.version || row.completionId !== p.completion)
+        return { stale:true };
+      const result = await this.command('readState', {key:row.id, read:p.read, readVersion:p.version});
+      // Kimi and other providers without native receipts still persist the
+      // acknowledgement in the host hub. Never reuse a receiver-side version.
+      const current = this.hub.findSession(row.id);
+      return { synced: !result?.stale && current?.unread === !p.read, stale:result?.stale };
+    }
     if (op === 'terminals' && agentProfile(d).protocol === 'codex') {
       if (p.cursor != null && (typeof p.cursor !== 'string' || p.cursor.length > 4096)) throw Error('终端分页无效');
       return (api as CodexClient).terminals(d.remoteId,id,p.cursor);
@@ -323,11 +349,22 @@ export class DesktopHost {
               push({ frame }), d.remoteId,
             )
           : undefined;
+      const sync = p.turnDelta === 1 && d.provider === 'codex-local' ? new DesktopTurns() : undefined;
       const unsubscribe = api.watch(
         d.remoteId,
         id,
         (f) => {
           if (f.session_id !== id) return;
+          // A peer may be the only viewer. No local pool listener will
+          // update the host's index when an external writer advances.
+          if (!native && (!f.agent_id || f.agent_id === 'main')) {
+            if (f.type === 'turn.ended' || f.type === 'read_state') this.hub.observeReading(row.id, f);
+            if (f.type === 'read_state') return; // syncTitles sends the versioned receipt once.
+            if (f.type === 'turns' && f.turns?.length && (f.history_replay !== false || f.latest_page))
+              this.hub.activity(row.id, f.turns.at(-1).status === 'running');
+            if (!f.history_replay && (f.type === 'turn.started' || f.type === 'turn.ended'))
+              this.hub.activity(row.id, f.type === 'turn.started');
+          }
           if (f.type === 'capabilities') {
             const capabilities = write
               ? desktopCapabilities(api, row, f.capabilities)
@@ -337,7 +374,9 @@ export class DesktopHost {
           if (!write && f.type === 'read_only') return;
           if (write && ['kimi','dsh'].includes(agentProfile(d).protocol)) media.frame(f);
           suggestions?.frame(f);
-          if (f.type !== 'prompt_suggestion') push({ frame: f });
+          if (f.type === 'prompt_suggestion') return;
+          const event = sync ? sync.encode(f) : { frame:f };
+          if (event) push(event);
         },
         (status) => {
           if (status !== '已连接') suggestions?.clear();
@@ -349,7 +388,7 @@ export class DesktopHost {
         unsubscribe();
       };
       if (this.readers.get(peer) !== readers) return stop();
-      readers.set(reader, { key:row.id,title:row.title,stop, media, device: d.id, suggestions });
+      readers.set(reader, { key:row.id,title:row.title,readVersion:row.readVersion,stop, media, device: d.id, suggestions });
       suggestions?.enable(p.suggestions === true);
       return;
     }
@@ -630,7 +669,13 @@ export class DesktopAgent implements ChatAgent {
         if (m.type === 'event' && m.event === 'desktop') {
           const w = this.readers.get(m.data.reader);
           if (!link.online || !w || forwardingPeer(w.device) !== deviceId) return;
-          if (m.data.frame?.session_id === w.id) w.frame(m.data.frame);
+          const frame = m.data.frame || m.data.header;
+          if (frame?.session_id === w.id) {
+            let restored;
+            try { restored = w.turns?.receive(frame,m.data.patch) ?? frame; }
+            catch { return transport.reconnect(); }
+            w.frame(restored);
+          }
           if (typeof m.data.status === 'string') w.status(m.data.status);
         }
       },
@@ -679,6 +724,9 @@ export class DesktopAgent implements ChatAgent {
   }
   sessions(device: string, cursor?: string) {
     return this.call(device, 'sessions', { cursor });
+  }
+  async markReceipt(device: string, id: string, read: boolean, state: ForwardedRead) {
+    return this.call(device, 'readState', { id, read, version: state.version, completion: state.completion });
   }
   deviceOptions(device: string, refresh = false) {
     return this.call(device, 'options', { refresh });
@@ -777,7 +825,8 @@ export class DesktopAgent implements ChatAgent {
   }
   private subscribe(reader: string, w: Watch) {
     const attempt = w.attempt = (w.attempt ?? 0) + 1;
-    void this.call(w.device, 'watch', { id: w.id, reader, suggestions: w.suggestions }).catch((e) => {
+    w.turns = new DesktopTurns();
+    void this.call(w.device, 'watch', { id: w.id, reader, turnDelta:1, suggestions: w.suggestions }).catch((e) => {
       if (this.readers.get(reader) !== w || w.attempt !== attempt) return;
       w.status('订阅失败，请重试');
       w.frame({ type: 'turns.failed', session_id: w.id, msg: e.message });

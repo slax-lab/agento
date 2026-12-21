@@ -1,5 +1,6 @@
 import { NativeDesktop } from './runtime/desktop-dsh';
 import { sharing } from './runtime/sharing';
+import { recentWork } from './agent-activity.mjs';
 import { desktopActivity, activityRequest } from './runtime/desktop-activity';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { workspaceRoots } from '@agento/core/project-folders';
@@ -255,7 +256,10 @@ async function studio(p: any): Promise<any> {
     if (device.status !== 'online' || !client.directory) throw Error('设备离线或未提供文件目录');
     return client.directory(device.remoteId, row.cwd, p.path, row.remoteId);
   }
-  if (row.provider === 'relay' && !device.browseOnly && desktopActivity(action))
+  // Use the subscribed transcript for plan details, including read-only
+  // pairs and native DSH. Avoid opening a second reader on the sharing Mac.
+  if (row.provider === 'relay' && !device.browseOnly && desktopActivity(action) &&
+      !(action === 'activity' && p.section === 'plan' && pool.get(key)?.loaded))
     return desktops.call(device.remoteId, 'activity', { id: row.remoteId, request: activityRequest(p) });
   if (['activity', 'job', 'child'].includes(action)) {
     const e = await pool.ready(open(key)),
@@ -267,6 +271,7 @@ async function studio(p: any): Promise<any> {
       return {
         children: [], jobs: [], running: c.turns.at(-1)?.status === 'running',
         goal: c.goal, plan: c.plan ?? current?.entries, explanation: current?.explanation,
+        recent: row.provider === 'relay' ? recentWork(c) : undefined,
       };
     }
     const { children, jobs } = activity(e.conversation);
@@ -452,7 +457,7 @@ async function dispatch(method: string, params: any) {
       params.dispatch === true,
     );
   }
-  if (method === 'index') return hub.snapshot();
+  if (method === 'index') return { ...hub.snapshot(), folderDevices:hub.removedDevices() };
   if (method === 'localAgent') {
     if (!localAgentIDs.includes(params.id) || typeof params.enabled !== 'boolean')
       throw new Error('无效的本机 Agent');

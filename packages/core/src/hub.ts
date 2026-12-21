@@ -1,6 +1,6 @@
 import { codexPlaceholder } from './codex-index';
 import { agentProfile, forwardingPeer } from './agent-profiles';
-import { interrupted, type Device, type Frame, type Item, type Session } from './kimi';
+import { interrupted, type Device, type Frame, type ForwardedRead, type Item, type Session } from './kimi';
 import { classifyFailure } from './request-governor';
 
 export const cloudProviders = ['opencode-web', 'openclaw', 'hermes-web'] as const;
@@ -44,7 +44,7 @@ function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
     typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
 }
-export type HubSession = { sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -76,6 +76,19 @@ export function sessionMetadata(device: HubDevice, session: Session): HubSession
   return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
     ...(session.pending_interaction === 'question' || session.pending_interaction === 'approval'
       ? { pendingKind: session.pending_interaction } : {}), cached: false };
+}
+
+// A repeated host snapshot must preserve any local acknowledgement, even
+// on a browse-only pairing where the owner cannot be marked read.
+function forwardedState(row: HubSession | undefined, receipt: ForwardedRead) {
+  const prior = row?.forwardedRead;
+  if (prior && receipt.version === prior.version && receipt.completion === prior.completion &&
+      receipt.unread === prior.unread && receipt.manual === prior.manual && receipt.failed === prior.failed) {
+    return { forwardedRead: prior, unread: row.unread, manualUnread: row.manualUnread,
+      completionId: row.completionId, completionFailed: row.completionFailed };
+  }
+  return { forwardedRead: receipt, unread: receipt.unread, manualUnread: receipt.unread && receipt.manual || undefined,
+    completionId: receipt.completion ?? row?.completionId, completionFailed: receipt.unread && receipt.failed || undefined };
 }
 
 export class AgentHub {
@@ -352,11 +365,11 @@ export class AgentHub {
         const renamed = current && before && before.title !== current.title;
         // A slow list response must not turn a newer live start into an idle
         // transition (and manufacture an unread completion), or vice versa.
-        const live = agentProfile(device).partialActivity && current && (before?.isRunning !== current.isRunning ||
+        const live = (device.provider === 'relay' || agentProfile(device).partialActivity) && current && (before?.isRunning !== current.isRunning ||
           before?.needsAttention !== current.needsAttention || before?.pendingKind !== current.pendingKind);
         this.upsert(device, newer || renamed || live ? {
           ...session,
-          ...(newer && { unread: current.unread, manualUnread: current.manualUnread }),
+          ...(newer && { unread: current.unread, manualUnread: current.manualUnread, forwardedRead: current.forwardedRead }),
           ...(renamed && { title: current.title }),
           ...(live && { activity: undefined,
             pending_interaction: current.needsAttention ? current.pendingKind || 'pending' : 'none' }),
@@ -445,7 +458,7 @@ export class AgentHub {
       value.preview = previous.preview;
     }
     // Partial updates (for example, a rename) are not a terminal event.
-    if (previous && agentProfile(device).partialActivity && session.activity == null) {
+    if (previous && (device.provider === 'relay' || agentProfile(device).partialActivity) && session.activity == null) {
       value.isRunning = previous.isRunning;
       if (session.pending_interaction == null) {
         value.needsAttention = previous.needsAttention;
@@ -460,7 +473,11 @@ export class AgentHub {
     value.manualUnread = value.unread ? session.manualUnread ?? previous?.manualUnread : undefined;
     value.completionId = previous?.completionId;
     value.completionFailed = value.unread ? previous?.completionFailed : undefined;
-    const changed = (finished && session.unread === undefined) || value.unread !== previous?.unread
+    if (device.provider === 'relay') {
+      value.forwardedRead = previous?.forwardedRead;
+      if (session.forwardedRead) Object.assign(value, forwardedState(previous, session.forwardedRead));
+    }
+    const changed = previous?.forwardedRead !== value.forwardedRead || (finished && session.unread === undefined && !session.forwardedRead) || value.unread !== previous?.unread
       || value.manualUnread !== previous?.manualUnread;
     value.readVersion = changed ? (previous?.readVersion ?? 0) + 1 : previous?.readVersion;
     const prior = previous?.userMessageAt || previous?.updatedAt;
@@ -691,6 +708,15 @@ export class AgentHub {
   observeReading(id: string, frame: Frame) {
     if (frame.history_replay || (frame.agent_id && frame.agent_id !== 'main')) return;
     if (frame.type === 'read_state' && typeof frame.unread === 'boolean') {
+      const row = this.sessions.get(id);
+      if (row?.provider === 'relay' && frame.forwardedRead) {
+        const state = forwardedState(row, frame.forwardedRead);
+        if (state.forwardedRead !== row.forwardedRead) {
+          this.sessions.set(id, { ...row, ...state, readVersion: (row.readVersion ?? 0) + 1 });
+          this.emit();
+        }
+        return;
+      }
       this.setRead(id, !frame.unread);
       return;
     }

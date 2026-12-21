@@ -1,3 +1,4 @@
+import { codexWriterConflict } from '@agento/core/codex-subscriptions';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { dispatchDraft } from './draft-routing.mjs';
 import { nativeProjects } from './native-projects.mjs';
@@ -18,6 +19,7 @@ import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { deviceOnline, requireWritable } from '@agento/core/presence';
 import { visiblePrompt } from '@agento/core/hub';
 import { originOf } from './origin.mjs';
+import { folderRoutes } from './folder-routes.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
 import { registerPreferences, registerAgentoConfig } from './preferences.mjs';
@@ -179,6 +181,7 @@ export class SessionSource {
     }, 250).unref();
   }
   invalidateGroups() {
+    this.preferences?.refresh?.();
     this.syncPhoneGroups();
     for (const change of this.groupListeners) change();
   }
@@ -594,6 +597,26 @@ export class SessionSource {
     await this.start();
     return this.runtime.call(method, params);
   }
+  // A fresh pairing starts with only the first page. Advance just the
+  // forwarded indexes, one page at a time, while folder entries are missing.
+  fillFolders() {
+    if (!this.runtime || this.disposed || this.filling || !this.index.hasMore || this.index.refreshing ||
+        !this.preferences?.state.folders?.some(f => f.members.some(id => id.startsWith('agent-connect-') &&
+          !this.rows.has(id) && !this.archives.rows.has(id)))) return;
+    const devices = this.index.devices.filter(d => d.provider === 'relay' && d.status === 'online' &&
+      !d.error && d.access === 'ready' && !d.loading).map(d => d.id);
+    if (!devices.length) return;
+    const stamp = JSON.stringify([devices,this.rows.size]);
+    if (stamp === this.folderPage) return;
+    this.folderPage = stamp;
+    this.filling = true;
+    const runtime = this.runtime;
+    void runtime.call('more',{devices}).catch(error => this.ctx.logger?.warn(error.message))
+      .finally(() => {
+        this.filling = false;
+        if (this.runtime === runtime) this.fillFolders();
+      });
+  }
   updateIndex(snapshot) {
     this.index = snapshot;
     const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
@@ -699,6 +722,8 @@ export class SessionSource {
       else this.flushQueue(id);
     }
     if (changed) this.invalidateGroups();
+    if (!snapshot.hasMore && !snapshot.refreshing) this.folderPage = undefined;
+    this.fillFolders();
   }
   rewinding = new Set();
   delivering = new Map();
@@ -1046,6 +1071,11 @@ export class SessionSource {
     } catch (error) {
       undo?.();
       reservation?.release();
+      // Only thread/resume's explicit pre-send conflict is safe to queue.
+      // A timeout may have accepted the turn and must never be replayed.
+      const mirror = this.threads.get(id)?.mirror;
+      if (request.mode !== 'steer' && agentProfile(row).protocol === 'codex' &&
+          error.message === codexWriterConflict && mirror?.canQueue(request, true)) return mirror.enqueue(request);
       throw error;
     } finally {
       const remaining = this.delivering.get(id) - 1;
@@ -1072,6 +1102,8 @@ export function apply(ctx) {
   source.access.ready.then(() => { if (source.access.failed) ctx.logger.warn('无法载入会话权限设置'); });
   ctx.effect(() => () => source.access.close());
   ctx.inject(['sessionStatus'], (c) => {
+    source.nativeStatus = c.sessionStatus;
+    c.effect(() => () => { source.nativeStatus = undefined; });
     c.provide('agentConnectReading', {
       native: c.sessionStatus,
       routes: {
@@ -1090,8 +1122,8 @@ export function apply(ctx) {
     forgeCtx.effect(() => () => { if (source.forge === forge) delete source.forge; });
     forgeEndpoint(forgeCtx, forge);
   });
-  source.preferences = new SidebarPreferences(ctx.storage);
-  source.preferences.ready.catch((e) => ctx.logger.warn(e.message));
+  source.preferences = new SidebarPreferences(ctx.storage, saved => folderRoutes(source,saved));
+  source.preferences.ready.then(() => source.fillFolders()).catch((e) => ctx.logger.warn(e.message));
   ctx.effect(() => () => source.preferences.close());
   installTimeline(ctx, source);
   registerPreferences(ctx, source);

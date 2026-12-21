@@ -60,3 +60,27 @@ test('native DSH is opt-in, filters imported sessions, and enforces live grant c
   await assert.rejects(send(), /仅可浏览/);
   host.native.api.suspend();
 });
+
+test('a native desktop forwards the DSH read position and never acknowledges an unseen turn', async t => {
+  const calls: any[] = [];
+  const state = {sessionId:'chat',completedTurn:5,readTurn:4,manualUnread:false};
+  const fixture = {
+    hidden: () => false, preferences: {ready:Promise.resolve()},
+    ctx:{sessionController:{list:()=>({items:[{sessionId:'chat'}]})},workspaceRegistry:{archivedSessionIds:[]}},
+    nativeStatus:{
+      async *follow(signal:AbortSignal) {
+        yield {type:'baseline',items:[state]};
+        await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      },
+      mark:(id:string,action:object)=>calls.push([id,action]),
+    },
+  };
+  const native=new NativeDesktop(input=>localDSH(fixture,input as Parameters<typeof localDSH>[1]));
+  t.after(()=>native.api.suspend());
+  const [chat]=(await native.list(false)).items;
+  assert.equal(chat.forwardedRead?.version,5);
+  assert.equal(chat.unread,true);
+  assert.deepEqual(await native.mark('chat',4,true),{stale:true});
+  assert.deepEqual(await native.mark('chat',5,true),{synced:true});
+  assert.deepEqual(calls,[['chat',{type:'read',throughTurn:5}]]);
+});

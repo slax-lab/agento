@@ -17,6 +17,15 @@ export function phase(value) {
 const short = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 128) : '';
 const active = row => ['running', 'attention', 'waiting'].includes(row.status);
 
+export function recentWork(conversation) {
+  const turn = conversation.turns?.at(-1);
+  if (turn?.status !== 'running') return [];
+  return (turn.items || []).filter(i =>
+    (i.type === 'assistant_message' && i.phase === 'commentary' && i.text) ||
+    (['file_change','tool_call','subagent'].includes(i.type) && i.name)
+  ).slice(-6).map(i => ({ id:i.item_id, text:short(i.type === 'assistant_message' ? i.text : i.name), status:phase(i.status) }));
+}
+
 export function agentActivity(conversation, live) {
   const { children, jobs } = activity(conversation);
   const rows = [];

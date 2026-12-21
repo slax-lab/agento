@@ -6,6 +6,7 @@ import { cloudProviders, type HubAdapter, type ProviderID } from '@agento/core/h
 import { shareConversations } from '@agento/transport/workspace';
 import { version as pluginVersion } from '../../manifest.json';
 import { CloudAgent } from './cloud';
+import { LocalCodexActivity } from './codex-activity';
 import { localKimi } from './kimi-web';
 import { platform, platformCall } from './platform';
 import { localAvailable, processRPC, processTransport } from './process';
@@ -28,6 +29,7 @@ export function registerProviders({ remote, codexIO, desktops, dsh, base }: Serv
     ...remote,
     relay: desktops,
     'codex-local': new CodexClient(codexIO, {
+      activity: new LocalCodexActivity(),
       available: () => localAvailable('codex-local'),
       connect: async () => {
         // Only the plugin's private child. Leave the user's Codex config and

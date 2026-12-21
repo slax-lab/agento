@@ -53,6 +53,10 @@ export function configure(state, key, value) {
   return Object.keys(next).length ? { ...rest, features: next } : rest;
 }
 export function visibleView(state) {
+  if (state.folderLinks) {
+    state = { ...state };
+    delete state.folderLinks;
+  }
   const hideGroups = !enabled(state, 'grouping') && ['agents', 'devices'].includes(state.mode);
   if (!hideGroups && enabled(state, 'folders')) return state;
   const view = { ...state };

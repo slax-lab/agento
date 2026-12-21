@@ -1,5 +1,7 @@
 import type { AppStream } from './stdio';
 
+export const codexWriterConflict = '另一个 Codex 窗口正在使用此对话。请在那边关闭对话后重试，消息尚未发送。';
+
 type Subscription = {
   stream: AppStream;
   active: boolean | undefined;

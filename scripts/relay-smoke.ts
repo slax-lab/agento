@@ -144,6 +144,11 @@ remoteCodex.projectFolders=async device=>({path:'/'+device,folders:[],truncated:
 const bridgeAgents={...agents,codex:remoteCodex};
 const desktopHub:AgentHub=new AgentHub(bridgeAgents,()=>desktopHost.syncTitles());
 const desktopHost:DesktopHost=new DesktopHost(host,desktopHub,bridgeAgents as any,async(method,p)=>{
+  if (method === 'readState') {
+    assert.equal(p.readVersion,desktopHub.session(p.key).readVersion);
+    desktopHub.setRead(p.key,p.read,!p.read);
+    return {synced:false};
+  }
   if (method === 'answer') {
     assert.equal(p.expected, 'fixture-request');
     assert.equal(p.delegated, true);
@@ -230,6 +235,17 @@ try {
       const events:Frame[]=[];
       const stop=desktop.watch(device,'demo',f=>events.push(f),()=>{});
       await waitFor(()=>events.some(f=>f.type==='turns'),'desktop replay');
+      const key=JSON.stringify(['codex-local','localhost','demo']);
+      desktopHub.setRead(key,false,true);
+      const receipt=(await desktop.sessions(device)).items[0].forwardedRead;
+      assert.equal(receipt.manual,true);
+      if(write) {
+        assert.equal((await desktop.markReceipt(device,'demo',true,receipt)).synced,true);
+        await waitFor(()=>events.some(f=>f.type==='read_state' && f.forwardedRead?.unread===false),'desktop read');
+        desktopHub.observeReading(key,{type:'turn.ended',turn:{turn_id:'second'}});
+        assert.equal((await desktop.markReceipt(device,'demo',true,receipt)).stale,true);
+      } else await assert.rejects(desktop.markReceipt(device,'demo',true,receipt),/仅可浏览/);
+      assert.equal(desktopHub.session(key).unread,true);
       const controls=await desktop.controls(device,'demo');
       const operations=[
         ()=>desktop.review(device,'demo',{type:'uncommittedChanges'}),

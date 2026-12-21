@@ -172,6 +172,7 @@ export function apply(ctx) {
     const catalog = store({ value: null, status: 'idle', error: null }),
       selection = store(undefined),
       link = store(reconnectReason(ctx.sessions.list.getSnapshot().byId[id]?.projectionValues?.agentConnectOrigin, true)),
+      codexQueue = store(null),
       prediction = store(null),
       questions = store(null),
       access = store(null),
@@ -279,6 +280,7 @@ export function apply(ctx) {
           if (revision === entry.linkRevision) link.set(reconnectReason(f.origin, f.reconnecting));
           if (prediction.getSnapshot()?.turnId !== f.prediction?.turnId)
             prediction.set(f.prediction ? { ...f.prediction, option: predictionKey(f.origin?.sourceProvider ?? f.origin?.provider ?? f.access?.provider) } : null);
+          codexQueue.set(f.codexQueue ? { itemId:f.codexQueue, busy:f.codexBusy } : null);
           entry.canLead = f.canLead;
           entry.workspace = f.workspace;
           if (JSON.stringify(access.getSnapshot()) !== JSON.stringify(f.access ?? null))
@@ -332,6 +334,15 @@ export function apply(ctx) {
       link,
       questions,
       access,
+      codexQueue,
+      async startQueued(itemId) {
+        try {
+          await rpc('tools', {action:'native', sessionId:id, op:'queueChange', change:'start', id:itemId, confirm:itemId}, life.signal);
+          await refresh();
+        } catch (error) {
+          if (!life.signal.aborted) ctx.conversation.input.for(binding.ctx).notify('error', error.message);
+        }
+      },
       async selectPermission(permission) {
         if (life.signal.aborted) return;
         const blocks = ctx.conversation.blocks;

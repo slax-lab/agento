@@ -154,6 +154,10 @@ export function describe(source, id, f) {
   }
   return {
     selected,
+    ...(source.threads?.get(id)?.mirror?.externalCodex?.() && {
+      codexQueue: source.threads.get(id).mirror.rows[0]?.itemId,
+      codexBusy: source.remoteRunning(id),
+    }),
     canLead: f.canLead === true,
     ...(f.prediction && f.online && !f.reconnecting && !f.readOnly && !f.approvals.length && { prediction: f.prediction }),
     ...((f.permissions?.length || f.goal || /^(codex|kimi)(-local)?$/.test(underlying)) && { access: {

@@ -170,6 +170,14 @@ const pool = new ConversationPool((entry, frame) => {
     hub.observePrompt(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
+  // A forwarded subscription can join mid-turn and receive only snapshots.
+  // Use the merged tail, never a historical child or a detail-only page.
+  if (frame?.type === 'turns' && (entry.client === desktops || entry.client instanceof CodexClient || entry.client instanceof CodexAccounts) &&
+      (!frame.agent_id || frame.agent_id === 'main')) {
+    const last = entry.conversation.turns.at(-1);
+    if (last && frame.turns?.some((t:any) => t.turn_id === last.turn_id))
+      hub.activity(entry.key, last.status === 'running');
+  }
   // A Kimi reconnect may start with a running snapshot and no turn.started.
   if (frame?.type === 'turns' && entry.client instanceof KimiClient && entry.conversation.turns.at(-1)?.status === 'running')
     hub.activity(entry.key, true);
@@ -178,7 +186,7 @@ const pool = new ConversationPool((entry, frame) => {
 // Startup snapshots hide Codex until its account store is restored. They must
 // not replace the on-disk session index while a slow login is still loading.
 let summariesReady = false;
-const desktopSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', snapshot));
+const desktopSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', { ...snapshot, folderDevices:hub.removedDevices() }));
 let lastSnapshot: HubSnapshot | undefined;
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
 let notice = '';
@@ -771,7 +779,15 @@ async function command(method: string, p: any) {
       if (!online && (d.access === 'ready' || d.offlineCache)
           && (client instanceof CodexClient || client instanceof CodexAccounts))
         client.deferRead(d.remoteId, row.remoteId, read);
-      const synced = online && !!await client.setRead?.(d.remoteId, row.remoteId, read);
+      let synced = false;
+      if (online && client === desktops && !d.browseOnly && row.forwardedRead) {
+        const result = await desktops.markReceipt(d.remoteId, row.remoteId, read, row.forwardedRead);
+        if (result?.stale) {
+          await hub.loadDevice(d.id);
+          return { synced:false, stale:true };
+        }
+        synced = !!result?.synced;
+      } else if (online) synced = !!await client.setRead?.(d.remoteId, row.remoteId, read);
       const current = hub.findSession(row.id);
       if (current && ((current.readVersion ?? 0) === version || current.unread === !read)) hub.setRead(row.id, read, !read);
       desktopSnapshots.flush();

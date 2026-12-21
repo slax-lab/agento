@@ -17,7 +17,7 @@ import { classifyFailure, HostGates, RateLimitError, retryAfterMs } from './requ
 import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
 import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
 import type { AppStream } from './stdio';
-import { CodexHistoryReader, CodexSubscriptions } from './codex-subscriptions';
+import { CodexHistoryReader, CodexSubscriptions, codexWriterConflict } from './codex-subscriptions';
 import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget, type ModelOption } from './agent';
 export { codexPermission, codexFullAccess } from './codex-permissions';
 export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; offlineEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
@@ -252,7 +252,9 @@ export class CodexClient {
   // App activation/wake: shorten long retryable waits so hosts recover promptly.
   nudgeConnections() { this.gates.nudge(); }
   private consumerUsageCache = new Map<string, { until: number; result: ReturnType<typeof parseConsumerUsage> }>();
-  constructor(private io: CodexIO, private local?: { available(): Promise<boolean>; connect(): Promise<AppStream> }) {}
+  constructor(private io: CodexIO, private local?: {
+    activity?: { read(home:string, thread:any):Promise<{turn:string; offset:number} | undefined> };
+    available(): Promise<boolean>; connect(): Promise<AppStream> }) {}
   // Re-authenticating the same ChatGPT account keeps this client's device key,
   // enrollment and per-host pairings; switching accounts starts clean.
   matchesLogin(next: CodexCredentials) {
@@ -602,6 +604,12 @@ export class CodexClient {
     const page = await stream.rpc('thread/list', {
       limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}),
     }, this.local ? undefined : 90000);
+    if (this.local?.activity && stream.codexHome) {
+      await Promise.all(page.data.map(async (thread:any) => {
+        if (thread.status?.type !== 'notLoaded') return;
+        if (await this.local?.activity?.read(stream.codexHome!, thread)) thread.status = { type:'active' };
+      }));
+    }
     if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
     const threads = page.data.filter(listedCodexThread);
     const writes: Promise<unknown>[] = [];
@@ -866,7 +874,7 @@ export class CodexClient {
         }
       } catch (error) {
         if (error instanceof Error && codexActiveWriter.test(error.message))
-          throw Error('另一个 Codex 窗口正在使用此对话。请在那边关闭对话后重试，消息尚未发送。');
+          throw Error(codexWriterConflict);
         throw error;
       }
     }, write);
@@ -1038,8 +1046,20 @@ export class CodexClient {
     if(action.op==='accountTotals') {
       return codexUsageSplit(await this.optional(device,'account/usage/read',{threadId:session},6000),session);
     }
-    if (action.op === 'enqueue' && this.subscriptions && !this.holdsThread(session,device))
-      throw Error('当前 Codex 任务由其他窗口运行，无法加入此队列');
+    // Queue writes are persisted by Codex even when another process owns the
+    // thread. Starting a specific queued submission still requires its writer.
+    const subscriptions = this.subscriptionsFor(device);
+    if (action.op === 'start' && subscriptions) {
+      const stream = await this.stream(device);
+      return subscriptions.send(stream, session, async () => {
+        try { await this.resume(stream,session); }
+        catch (error) {
+          if (error instanceof Error && codexActiveWriter.test(error.message))
+            throw Error('原 Codex 窗口仍在使用此对话，消息已保留在队列中。');
+          throw error;
+        }
+      }, () => codexNative((method,params) => this.optional(device,method,params,undefined,stream),session,cwd,action));
+    }
     return codexNative((method, params) => this.optional(device, method, params), session, cwd, action);
   }
   async capabilities(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
@@ -1438,6 +1458,16 @@ export class CodexClient {
             reportSettings({ model, ...(settings?.collaborationMode?.mode && {plan_mode:settings.collaborationMode.mode === 'plan'}), effort: settings?.effort || settings?.reasoningEffort ||
               (latest?.model === model ? latest.reasoningEffort : undefined) });
           }
+          const activity = metadata?.status?.type === 'notLoaded' && stream.codexHome && this.local?.activity;
+          const external = async () => activity ? activity.read(stream.codexHome!, metadata) : undefined;
+          const correctTail = (data:any[], turn?:string) => {
+            const head = data[0];
+            if (turn && head?.id === turn && head.status === 'interrupted' && !head.completedAt)
+              head.status = 'inProgress';
+          };
+          let progress = await external();
+          if (stopped || stream.isClosed) return;
+          correctTail(page.data,progress?.turn);
           const turns: Turn[] = page.data.slice().reverse().map(codexTurn);
           ordinal = turns.length - 1;
           ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
@@ -1471,14 +1501,23 @@ export class CodexClient {
                 turns: [codexTurn(turn, n)], has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
             });
             enrich(page.data);
-            const reader = new CodexHistoryReader(metadata?.updatedAt ?? 0, paused, readPage, next => {
+            const reader = new CodexHistoryReader(metadata?.updatedAt ?? 0, paused, async () => {
+              const current = await external();
+              if (current && current.offset === progress?.offset && current.turn === progress.turn && current.turn === latestTurn)
+                return null;
+              const next = await readPage();
+              correctTail(next.data,current?.turn);
+              progress = current;
+              return next;
+            }, next => {
+              if (!next) return true;
               const recent: Turn[] = next.data.slice().reverse().map((t: any) => {
                 if (!ordinals.has(t.id)) ordinals.set(t.id, ++ordinal);
                 return codexTurn(t, ordinals.get(t.id)!);
               });
               const live = this.syncActive(key, recent);
               latestTurn = recent.at(-1)?.turn_id;
-              onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
+              onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, latest_page: true, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
               enrich(next.data);
               return !!live;
             });
@@ -1487,7 +1526,7 @@ export class CodexClient {
               reader.close();
               if (this.readers.get(key) === reader) this.readers.delete(key);
             };
-            if (active || metadata?.status?.type === 'active') reader.refresh(0, true);
+            if (active || progress || metadata?.status?.type === 'active') reader.refresh(0, true);
           } else void stream.rpc('thread/goal/get', { threadId: session }).then(result => { if (!stopped) onFrame({ type: 'goal', session_id: session, goal: result.goal }); }).catch(() => {});
           loading = false;
           replayCodexEvents(turns, queued, handle);

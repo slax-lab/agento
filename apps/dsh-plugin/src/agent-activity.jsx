@@ -35,7 +35,7 @@ export function StepMark({ status }) {
 }
 
 function Preview({ field, value, showDetails, close }) {
-  const rows = previewRows(value, field);
+  const rows = field === 'plan' && !value.plan.length ? (value.recent ?? []) : previewRows(value, field);
   const plan = field === 'plan';
   const list = useRef(null);
   const current = plan ? currentActivity(value).current?.id : undefined;
@@ -146,13 +146,18 @@ function ActivityDock({ value, open }) {
   const [menu, setMenu] = useState(null);
   const { current, done, total, agents, jobs } = currentActivity(value);
   const shared = { value, open, menu, setMenu };
-  const fields = { plan: !!current, agent: agents > 0, job: jobs > 0 };
+  const running = !!value?.running && !current;
+  const fields = { plan: !!current || running, agent: agents > 0, job: jobs > 0 };
   // A completed group must not reopen a previously pinned preview next turn.
   if (menu && !fields[menu.field]) setMenu(null);
-  if (!current && !agents && !jobs) return null;
+  if (!fields.plan && !agents && !jobs) return null;
   return (
     <div className="ac-activity-line">
-      {fields.plan && (
+      {running && <ActivityEntry {...shared} field="plan" label="任务进行中，查看执行详情">
+        <StateDot state="ongoing" size={15} />
+        <span className="ac-step-title">进行中{value.recent?.length ? ' · ' + value.recent.at(-1).text : ''}</span>
+      </ActivityEntry>}
+      {current && (
         <ActivityEntry
           {...shared}
           field="plan"

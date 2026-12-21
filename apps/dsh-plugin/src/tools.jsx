@@ -388,7 +388,7 @@ function Activity({ sid, kind, run, quote }) {
   const agents = !agentsOnly ? [] : groups.agents.filter((a) => !target || 'agent/' + a.child.id === target);
   const tasks = !jobsOnly ? [] : groups.tasks.filter((j) => !target || 'job/' + j.id === target);
   const empty = planOnly
-    ? !d?.goal && !plan.length && !explanation
+    ? !d?.running && !d?.goal && !plan.length && !explanation
     : agentsOnly
       ? !agents.length
       : !tasks.length && !d?.note;
@@ -425,6 +425,12 @@ function Activity({ sid, kind, run, quote }) {
         <IconRefreshOutlineRegular size={16} />
       </button>
       <Status {...query} />
+      {planOnly && d?.running && (
+        <section>
+          <h3>进行中</h3>
+          {!!d.recent?.length && <PlanSteps entries={d.recent.map(r => ({ step:r.text, status:r.status }))} />}
+        </section>
+      )}
       {planOnly && d?.goal && (
         <section>
           <h3>目标</h3>

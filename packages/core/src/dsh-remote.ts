@@ -105,6 +105,11 @@ export class DSHRemoteClient implements ChatAgent {
       this.onReading?.(this.deviceID, state.sessionId, isUnread(state), !!state.manualUnread);
     }
   }
+  reading(session: string) {
+    if (!this.readings) return;
+    const state = this.readings.get(session);
+    return { version: state?.completedTurn ?? 0, unread: !!state && isUnread(state), manual: !!state?.manualUnread };
+  }
   async setRead(device: string, session: string, read: boolean) {
     if (!this.readings || device !== this.deviceID || session.startsWith('agent-connect-')) return false;
     const state = this.readings.get(session);

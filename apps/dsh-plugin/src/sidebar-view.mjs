@@ -43,7 +43,8 @@ export function groupMarks(items, list) {
 export class SidebarPreferences {
   state = { mode: 'agents' };
   queue = Promise.resolve();
-  constructor(storage) {
+  constructor(storage, resolve = value => value) {
+    this.resolve = resolve;
     // Older versions also saved named groups here. Ignore the obsolete groups field.
     this.ready = storage.backend.get('json').kv
       .open({ name: 'agent_connect_groups', version: 1, tables: [], hasGlobal: true })
@@ -55,7 +56,13 @@ export class SidebarPreferences {
         const features = savedFeatures(global?.features);
         if (Object.keys(features).length) this.state.features = features;
         if (Array.isArray(global?.folders) && global.folders.length) this.state.folders = global.folders;
+        if (global?.folderLinks) this.state.folderLinks = global.folderLinks;
+        this.saved = this.state;
+        this.refresh();
       });
+  }
+  refresh() {
+    if (this.saved?.folders) this.state = this.resolve(this.saved);
   }
   select(mode) {
     if (!supported(mode)) throw Error('未知侧栏视图');
@@ -76,8 +83,10 @@ export class SidebarPreferences {
       await this.ready;
       const next = transform(this.state);
       if (next === this.state) return;
-      await this.unit.setGlobal(next);
-      this.state = next;
+      const saved = this.resolve(next);
+      await this.unit.setGlobal(saved);
+      this.saved = this.state = saved;
+      this.refresh();
     });
     this.queue = result.catch(() => {});
     return result;

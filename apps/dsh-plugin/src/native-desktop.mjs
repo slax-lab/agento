@@ -11,6 +11,20 @@ export async function localDSH(source, { endpoint, args = {}, signal, emit }) {
   const { request, agentId, workspaceFileScopeId } = args;
   if (endpoint === 'archiveIndex')
     return { ids: [...ctx.workspaceRegistry.archivedSessionIds].filter((id) => available(source, id)) };
+  if (endpoint === 'sessionStatus/follow') {
+    if (!source.nativeStatus) return;
+    for await (const value of source.nativeStatus.follow(signal)) {
+      if (signal.aborted) break;
+      if (value.type === 'baseline')
+        emit({ type: 'baseline', items: value.items.filter((row) => available(source, row.sessionId)) });
+      else if (available(source, value.state?.sessionId)) emit(value);
+    }
+    return;
+  }
+  if (endpoint === 'sessionStatus/mark') {
+    if (!available(source, args.sessionId) || !source.nativeStatus) throw Error('无法标记该会话');
+    return source.nativeStatus.mark(args.sessionId, args.action);
+  }
   if (endpoint === 'session/list') {
     await source.preferences.ready;
     const list = await sessions.list({}, signal);

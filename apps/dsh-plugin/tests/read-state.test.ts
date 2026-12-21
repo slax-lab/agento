@@ -259,3 +259,45 @@ test('slow Kimi list and partial metadata cannot finish a new live turn', async 
   hub.observeSession(row.deviceId, {type:'session',session:{...item,activity:'idle'}});
   assert.equal(hub.session(row.id).unread, true);
 });
+
+test('forwarded read acknowledgements survive refresh, same-turn replay, and a stale list racing a later reply', async () => {
+  const d = { device_id: 'pair', host_name: 'codex-local', alias: 'A', status: 'online', browseOnly: true };
+  const message = { id:'s', title:'First', updated_at:'2026-01-01', activity:'idle',
+    unread:true, forwardedRead:{version:1, unread:true, completion:'one'} };
+  const relay:HubAdapter = { ...adapter,devices:async()=>({devices:[d]}),
+    sessions:async()=>({items:[structuredClone(message)],has_more:false}) };
+  const hub = new AgentHub({ relay }, () => {});
+  await hub.restore();
+  await hub.refresh();
+  const [row] = hub.snapshot().sessions;
+  const current = () => hub.session(row.id);
+  assert.equal(row.unread, true);
+  hub.setRead(row.id,true);
+  message.title='Updated';
+  await hub.loadDevice(row.deviceId);
+  hub.observeReading(row.id, ended('one'));
+  assert.equal(current().unread,false);
+  assert.equal(current().title,'Updated');
+  const version=current().readVersion;
+  let release!:()=>void;
+  const list=relay.sessions;
+  relay.sessions=async()=>{await new Promise<void>(resolve=>{release=resolve});return list('pair');};
+  const slow = hub.loadDevice(row.deviceId);
+  const announce = (version:number, unread:boolean, manual=false) => hub.observeReading(row.id,{
+    type:'read_state',unread,forwardedRead:{version,unread,completion:'two',manual},
+  });
+  announce(2,true);
+  release();
+  await slow;
+  assert.notEqual(current().readVersion,version);
+  assert.equal(current().forwardedRead?.version,2);
+  assert.equal(current().unread,true);
+  announce(3,false);
+  hub.observeReading(row.id,ended('two'));
+  assert.equal(current().unread,false);
+  announce(4,true,true);
+  assert.equal(current().manualUnread,true);
+  hub.setRead(row.id,true);
+  announce(4,true,true);
+  assert.equal(current().unread,false);
+});
