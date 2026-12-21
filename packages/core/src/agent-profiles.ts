@@ -22,7 +22,7 @@ type Profile = {
   prediction?: 'codexPrediction' | 'kimiPrediction' | 'claudePrediction';
   settleMs?: number;
   checkout?: 'single' | 'multiple';
-  share?: { chat: string; execute: string };
+  share?: { chat: string; execute: string; preferred: readonly string[] };
 };
 const codex: Profile = {
   protocol: 'codex',
@@ -35,7 +35,7 @@ const codex: Profile = {
   goal: true,
   remoteFolders: true,
   checkout: 'multiple',
-  share: { chat: 'read-only', execute: 'workspace-write' },
+  share: { chat: 'read-only', execute: 'workspace-write', preferred: ['full-access', 'workspace-write', 'read-only'] },
 };
 const kimi: Profile = {
   protocol: 'kimi',
@@ -50,14 +50,14 @@ const kimi: Profile = {
   goal: true,
   remoteFolders: true,
   checkout: 'multiple',
-  share: { chat: 'manual', execute: 'manual' },
+  share: { chat: 'manual', execute: 'manual', preferred: ['auto', 'yolo', 'manual'] },
 };
 const openCode: Profile = {
   protocol: 'opencode',
   archives: true,
   forkPoint: 'turn',
   checkout: 'single',
-  share: { chat: 'read-only', execute: 'edit' },
+  share: { chat: 'read-only', execute: 'edit', preferred: ['full-access', 'edit', 'ask', 'read-only'] },
 };
 const localCLI = {
   filesVia: 'host',
@@ -65,7 +65,7 @@ const localCLI = {
   messageTurns: true,
   projects: 'multiple',
   checkout: 'multiple',
-  share: { chat: 'plan', execute: 'default' },
+  share: { chat: 'plan', execute: 'default', preferred: ['bypassPermissions', 'auto', 'acceptEdits', 'default', 'plan'] },
 } as const;
 const profiles: Record<ProviderID, Profile> = {
   codex: { ...codex, filesVia: 'agent' },

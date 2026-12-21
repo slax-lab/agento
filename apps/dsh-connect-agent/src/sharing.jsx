@@ -5,7 +5,7 @@ import { Plus, Trash2, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
 import { botReplies } from './permissions.mjs';
 const permissions = {
-  chat: '只读沟通',
+  chat: '与 Agent 对话',
   create: '创建任务',
   assign: '指派 Agent',
   execute: '执行任务',
@@ -68,7 +68,12 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
       !caps.skills.some((s) => s.name === v.skill && (s.path || '') === (v.path || '')))
   );
   const execute = v.defaults.includes('execute') || v.members.some((m) => m.allow.includes('execute'));
-  const kimi = agentProfile(device).protocol === 'kimi';
+  const legacy = agentProfile(device).share;
+  const modes = caps?.permissions || [];
+  const runtimePermission = v.runtimePermission ?? (fresh ? caps?.preferredPermission : '') ?? '';
+  const mode = modes.find((item) => item.id === runtimePermission);
+  const modeName = (id) => modes.find((item) => item.id === id)?.name || id;
+  const unrestricted = ['full-access', 'auto', 'bypassPermissions'].includes(runtimePermission);
   const member = (i, x) => patch({ members: v.members.map((m, j) => (j === i ? { ...m, ...x } : m)) });
   useEffect(() => {
     let valid = true,
@@ -81,9 +86,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
         if (!valid) return;
         list(rows);
         deviceFail('');
-        pending =
-          !rows.length ||
-          rows.some((d) => !d.online || d.reconnecting);
+        pending = !rows.length || rows.some((d) => !d.online || d.reconnecting);
       } catch (e) {
         if (valid) {
           list([]);
@@ -122,6 +125,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
       await rpc('sharing', {
         ...v,
         shareId: entry.id,
+        runtimePermission,
         sessionOnly: !!caps?.sessionOnly && (!worktree || v.sessionOnly),
       });
       close();
@@ -178,7 +182,15 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             value={v.deviceId}
             missing={v.label}
             change={(deviceId) =>
-              patch({ deviceId, cwd: '', additionalDirs: [], model: '', skill: '', path: '' })
+              patch({
+                deviceId,
+                cwd: '',
+                additionalDirs: [],
+                model: '',
+                skill: '',
+                path: '',
+                runtimePermission: fresh ? undefined : '',
+              })
             }
           />
           <Projects
@@ -240,6 +252,40 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
               </select>
             </label>
           </div>
+          {caps && (
+            <label className="kb-prompt">
+              <span>工作区运行权限</span>
+              <select
+                aria-label="工作区运行权限"
+                value={runtimePermission}
+                disabled={!caps.preferredPermission}
+                onChange={(e) => patch({ runtimePermission: e.target.value })}
+              >
+                {(!fresh || !caps.preferredPermission) && (
+                  <option value="">
+                    沿用原设置 · 对话 {modeName(legacy?.chat)} / 任务 {modeName(legacy?.execute)}
+                  </option>
+                )}
+                {runtimePermission && !mode && (
+                  <option disabled value={runtimePermission}>
+                    原权限不可用，请重新选择
+                  </option>
+                )}
+                {modes.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name || p.id}
+                  </option>
+                ))}
+              </select>
+              <small>
+                {!caps.preferredPermission
+                  ? '更新 Agento 连接至 0.4.121 后可选择运行权限。'
+                  : unrestricted
+                    ? '对话和任务都使用此权限。可对话的成员能直接触发命令和文件修改，访问范围可能超出工作区。请只授权可信成员。'
+                    : mode?.detail || '此设置用于共享对话和任务执行，不改变成员的看板权限。'}
+              </small>
+            </label>
+          )}
           {deviceError && <small role="alert">{deviceError}</small>}
           {!loading && !deviceError && devices.length > 0 && (!device || !ready) && (
             <small role="status">
@@ -255,10 +301,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           {!deviceError && !error && !loading && !devices.length && (
             <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode 或 Claude Code。</small>
           )}
-          <small>
-            每位成员的私聊和各群对话分别保存上下文。发送「新对话」可重新开始。
-            {kimi && ' Kimi 使用手动审批。'}
-          </small>
+          <small>每位成员的私聊和各群对话分别保存上下文。发送「新对话」可重新开始。</small>
           {caps &&
             (caps.sessionOnly ? (
               worktree ? (
@@ -345,8 +388,8 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             </div>
           )}
           <small>
-            指派、执行还需你在对应任务中放行。执行任务始终另建
-            worktree。工作区限制写入，仍可能读取其他文件。修改授权会停止跟踪旧对话。
+            指派、执行还需你在对应任务中放行。执行任务始终另建 worktree。独立目录不限制 Agent
+            的系统权限。修改授权会停止跟踪旧对话。
           </small>
           <details>
             <summary>消息与回执</summary>
@@ -422,6 +465,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             (!!v.enabled &&
               (!ready ||
                 !caps ||
+                (!!runtimePermission && !mode) ||
                 (v.additionalDirs?.length > 0 && !caps.multiProject) ||
                 !caps.models.some((m) => m.id === v.model) ||
                 (!worktree && (execute || !caps.sessionOnly)) ||

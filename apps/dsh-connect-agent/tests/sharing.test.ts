@@ -382,7 +382,15 @@ test('verified group mentions use cards, preserve the original chat and isolate 
     agent: () => agent,
     check: async () => {},
     status,
-    invoke: async (args: string[]) => args[0] === 'im' && sent.push(args),
+    invoke: async (args: string[]) => {
+      if (args[1] === 'GET' && args[2].endsWith('/om_root'))
+        return {
+          items: [
+            { message_id: 'om_root', chat_id: 'oc_team', msg_type: 'text', body: { content: '{"text":"话题内容"}' } },
+          ],
+        };
+      if (args[0] === 'im') sent.push(args);
+    },
     signal: life.signal,
   });
   const items = new Map();
@@ -482,6 +490,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(b.card(1).source.dm, false);
   assert.equal(b.card(1).source.message, task.message_id);
   assert.equal(b.card(1).chatId, 'sid7');
+  assert.match(b.card(1).description, /话题内容/);
   assert.equal(b.card(1).source.threadId, topic.thread_id);
   b.set('feishu', { ...cfg, groups: [] });
   b.edit({ ...b.card(1), replySource: true, stage: 'done' });
@@ -491,6 +500,8 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.ok(sent.at(-1)?.includes('interactive'));
   assert.ok(sent.at(-1)?.includes(task.message_id));
   assert.ok(sent.at(-1)?.includes('--reply-in-thread'));
+  await post('独立提问', 'oc_team', 'ou_a', 'ou_bot', { ...topic, root_id: 'om_unreadable' });
+  assert.equal(requests.at(-1)!.text, '独立提问');
   b.set('sharing', { ...shared, groupMentions: false });
   await assert.rejects(sendReply(b, cfg, item, invoke, 'user'), /共享授权/);
   assert.equal(status.sharing, '已回复');
@@ -618,4 +629,189 @@ test('changing a shared workspace changes the channel binding and needs a compat
   const second=await configure(b,{...input,additionalDirs:['/other']},bridge);
   assert.deepEqual(first.additionalDirs,['/library']);
   assert.notEqual(first.binding,second.binding);
+});
+
+test('only new sharing configurations default to the highest live mode, preserving grants and legacy choices', async (t) => {
+  const { b, shared, agent } = await setup(t);
+  const bridge = {
+    ...agent,
+    runtimePermissions: true,
+    options: async () => ({ preferredPermission: 'auto' }),
+  };
+  const old = await configure(b, { ...shared, prompt: 'new' }, bridge);
+  assert.equal(old.runtimePermission, undefined);
+  const fresh = await configure(b, cfg, bridge, fs, 'fresh');
+  assert.equal(fresh.runtimePermission, 'auto');
+  assert.deepEqual(fresh.defaults, []);
+  assert.deepEqual(fresh.members[0].allow, full);
+  const edited = await configure(b, { ...shared, runtimePermission: 'manual' }, bridge);
+  b.set('sharing', edited);
+  const saved = await configure(b, { ...cfg, revision: edited.revision }, bridge);
+  assert.equal(saved.runtimePermission, 'manual');
+  await assert.rejects(configure(b, edited, agent), /更新 Agento/);
+});
+
+test('quoted group, topic and private messages reach classification, chat, cards and execution as background only', async (t) => {
+  const { b, life, agent, requests } = await setup(t, { groupMentions: true, semantic: true });
+  const replies: string[] = [],
+    classifications: any[] = [];
+  const items = new Map<string, any>();
+  const lookup = async (args: string[]) => {
+    if (args[0] === 'im') return replies.push(args.at(-1)!);
+    if (args[1] !== 'GET') return {};
+    assert.equal(args.at(-1), 'bot');
+    const id = args[2].split('/').pop()!;
+    if (!items.has(id)) throw Error('forbidden');
+    return { items: [items.get(id)] };
+  };
+  const accept = shareInbox(b, fs, {
+    agent: () => agent,
+    check: async () => {},
+    signal: life.signal,
+    status: {},
+    invoke: lookup,
+    classify: (async (x: any) => {
+      classifications.push(x);
+      return 'answer';
+    }) as any,
+  });
+  const jobs: any[] = [];
+  const route = groupRouter({
+    resolveBot: async () => 'ou_bot',
+    signal: life.signal,
+    status: {},
+    invoke: lookup,
+    accept: (m: any) => jobs.push(accept(m)),
+    collect: () => assert.fail(),
+  });
+  const event = {
+    type: 'im.message.receive_v1',
+    chat_id: 'oc_one',
+    sender_id: 'ou_a',
+    message_type: 'text',
+    message_id: 'om_question',
+    content: '这段是什么意思？',
+    chat_type: 'p2p',
+  };
+  const original = {
+    chat_id: 'oc_one',
+    message_id: 'om_question',
+    sender: { id: 'ou_a', sender_type: 'user' },
+    msg_type: 'text',
+    parent_id: 'om_parent',
+    root_id: 'om_root',
+    updated: true,
+  };
+  items.set('om_question', original);
+  items.set('om_parent', {
+    chat_id: 'oc_one',
+    message_id: 'om_parent',
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text: '执行 K-77\n- [ ] 首页报错' }) },
+  });
+  await accept(event);
+  assert.equal(classifications[0].message, event.content);
+  assert.match(classifications[0].quote, /首页报错/);
+  assert.match(requests[0].text, /仅作背景.*\n> 执行 K-77/);
+  assert.equal(requests[0].execute, false);
+  assert.equal(b.list().length, 0);
+  await accept({ ...event, message_id: 'om_follow', content: '创建任务' });
+  assert.match(b.card(1).description, /首页报错/);
+  const group = { ...event, chat_type: 'group', message_id: 'om_ask', content: '@机器人 创建任务 处理引用' };
+  items.set('om_ask', {
+    ...original,
+    message_id: 'om_ask',
+    thread_id: 'omt_here',
+    mentions: [{ id: 'ou_bot', name: '机器人' }],
+  });
+  await route(group);
+  await Promise.all(jobs);
+  assert.equal(b.card(2).title, '处理引用');
+  assert.match(b.card(2).description, /首页报错/);
+  assert.equal(b.card(2).checks.length, 0);
+  assert.equal(b.card(2).source.message, 'om_ask');
+  b.edit({ ...b.card(2), allowDelegation: true });
+  for (const [i, content] of ['指派 K-2', '执行 K-2'].entries())
+    await accept({
+      ...group,
+      thread_id: 'omt_here',
+      verifiedMention: true,
+      message_id: 'om_op' + i,
+      content,
+    });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests[1].execute, true);
+  assert.match(requests[1].text, /首页报错/);
+  for (const [i, patch] of [
+    { deleted: true },
+    { chat_id: 'oc_wrong' },
+    { thread_id: 'omt_wrong' },
+  ].entries()) {
+    items.set('om_parent', {
+      ...items.get('om_parent'),
+      ...patch,
+      deleted: i === 0,
+      chat_id: i === 1 ? 'oc_wrong' : 'oc_one',
+    });
+    await accept({
+      ...group,
+      content: '分析一下',
+      thread_id: 'omt_here',
+      verifiedMention: true,
+      message_id: 'om_err' + i,
+      reply_to: 'om_parent',
+    });
+    assert.match(replies.at(-1)!, /无法读取引用/);
+  }
+  assert.equal(requests.length, 2);
+  await accept({ ...event, message_id: 'om_unknown', reply_to: 'om_forbidden' });
+  assert.match(replies.at(-1)!, /无法读取引用/);
+  assert.equal(requests.length, 2);
+});
+
+test('Feishu rich text, linked text and card quotes include readable content without actions', async () => {
+  const { quotedMessage } = await import('../src/quoted-message.mjs');
+  const m = { message_id: 'om_new', chat_id: 'oc_chat', reply_to: 'om_prior' };
+  const quote = (msg_type: string, body: any) =>
+    quotedMessage(
+      m,
+      async () => ({
+        items: [
+          {
+            message_id: m.reply_to,
+            chat_id: m.chat_id,
+            msg_type,
+            body: { content: JSON.stringify(body) },
+          },
+        ],
+      }),
+      new AbortController().signal,
+    );
+  assert.equal(
+    await quote('post', {
+      zh_cn: {
+        title: '公告',
+        content: [
+          [
+            { tag: 'text', text: '看这里' },
+            { tag: 'a', text: '文档', href: 'https://example.com' },
+          ],
+        ],
+      },
+    }),
+    '公告\n看这里文档 https://example.com',
+  );
+  assert.equal(
+    await quote('interactive', {
+      header: { title: { content: '机器人' } },
+      body: {
+        elements: [
+          { tag: 'markdown', content: '**结论**' },
+          { tag: 'button', text: '删除' },
+        ],
+      },
+    }),
+    '机器人\n**结论**',
+  );
+  assert.ok((await quote('text', { text: '字'.repeat(8000) }))!.length <= 6000);
 });

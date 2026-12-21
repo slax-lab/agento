@@ -527,6 +527,7 @@ export class DesktopHost {
           deviceId: d.id,
           cwd: projectPath(p.cwd),
           model: p.model,
+          permission: p.permission,
           additionalDirs: p.additionalDirs,
           includeSkills: p.includeSkills === true,
         });

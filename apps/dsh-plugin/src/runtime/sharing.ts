@@ -14,6 +14,7 @@ type Params = {
   cwd: string;
   additionalDirs?: string[];
   model?: string;
+  permission?: string;
   includeSkills?: boolean;
   resume?: { key: string; cwd: string; additionalDirs?: string[] };
 };
@@ -59,9 +60,9 @@ const kimiAdapter: Adapter = {
       api = kimi(device);
     const result =
       roots.length > 1 || (await api.workspaceGit(device.remoteId))
-        ? await api.createWorkspaceCheckouts(device.remoteId, roots, params.model)
+        ? await api.createWorkspaceCheckouts(device.remoteId, roots, params.model, params.permission)
         : {
-            session: await api.createWorktreeSession(device.remoteId, params.cwd, reference(r), params.model),
+            session: await api.createWorktreeSession(device.remoteId, params.cwd, reference(r), params.model, params.permission),
             additionalDirs: [],
           };
     if (hub.device(device.id).access !== 'ready') throw Error('设备已断开');
@@ -148,6 +149,7 @@ export async function sharing(method: 'sharingOptions' | 'newWorktree', params: 
     const result = await desktops.call(device.remoteId, method, {
       cwd: params.cwd,
       model: params.model,
+      permission: params.permission,
       includeSkills: params.includeSkills,
       additionalDirs: params.additionalDirs,
       ...(row && {

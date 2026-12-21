@@ -560,8 +560,8 @@ export class KimiClient {
       (!multiple || !!(paths['/api/v1/worktrees']?.get && paths['/api/v1/sessions/{session_id}:delete']?.post)) &&
       await this.multiProject(device);
   }
-  async createWorkspaceCheckouts(device: string, roots: string[], model: string | undefined) {
-    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
+  async createWorkspaceCheckouts(device: string, roots: string[], model: string | undefined, permission = 'manual') {
+    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === permission))
       throw Error('该 Kimi 版本不支持独立工作区');
     if (!await this.workspaceGit(device, roots.length > 1)) throw Error('该 Kimi 版本未提供多项目独立检出接口');
     const repos = await Promise.all(roots.map(async root => {
@@ -574,7 +574,7 @@ export class KimiClient {
     // only, keeping the checkout for the main managed workspace.
     const additionalDirs: string[] = [];
     for (const {id,root,branch} of repos.slice(1)) {
-      const helper = await this.checkout(device, root, model, branch, undefined, id);
+      const helper = await this.checkout(device, root, model, branch, undefined, id, permission);
       const result = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(helper.id) + ':delete'),
         { remove_worktree: false, delete_branch: false });
       if (!result.deleted) throw Error('Kimi 未确认清理临时会话');
@@ -582,7 +582,7 @@ export class KimiClient {
     }
     const {root,branch} = repos[0];
     const id = await this.workspace(device, root, additionalDirs);
-    const session = await this.checkout(device, root, model, branch, undefined, id);
+    const session = await this.checkout(device, root, model, branch, undefined, id, permission);
     await this.checkWorkspace(device, session.id, root, additionalDirs, true);
     return {session, additionalDirs};
   }
@@ -607,18 +607,18 @@ export class KimiClient {
         (tree?.path !== cwd && !await this.matchesTree(device, tree, cwd)) || tree.missing || tree.setup?.status !== 'ready')
       throw Error('原共享 worktree 已变化，请开启新对话');
   }
-  async createWorktreeSession(device: string, cwd: string, reference: string, model: string | undefined) {
-    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === 'manual'))
-      throw Error('当前 Kimi 不支持独立 worktree 或手动审批');
+  async createWorktreeSession(device: string, cwd: string, reference: string, model: string | undefined, permission = 'manual') {
+    if (!await this.canCreateWorktree(device) || !kimiPermissions(await this.schema(device)).some(x => x.id === permission))
+      throw Error('当前 Kimi 不支持独立 worktree 或所选运行权限');
     const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     const { branch } = await this.request(url(reference) + '/fs:git_status', { root: cwd, include_pull_request: false });
-    return this.checkout(device, cwd, model, branch, reference);
+    return this.checkout(device, cwd, model, branch, reference, undefined, permission);
   }
-  private async checkout(device: string, cwd: string, model: string | undefined, branch: string, reference?: string, workspaceId?: string) {
+  private async checkout(device: string, cwd: string, model: string | undefined, branch: string, reference?: string, workspaceId?: string, permission = 'manual') {
     const url = (id: string) => this.path(device, '/api/v1/sessions/' + encodeURIComponent(id));
     if (typeof branch !== 'string' || !branch || branch === 'HEAD') throw Error('请先选择有本地分支的工作区');
     const created = await this.request(this.path(device, '/api/v1/sessions'), {
-      ...(workspaceId ? {workspace_id: workspaceId} : {workspace_root: cwd}), metadata: { cwd }, agent_config: { model, permission_mode: 'manual' },
+      ...(workspaceId ? {workspace_id: workspaceId} : {workspace_root: cwd}), metadata: { cwd }, agent_config: { model, permission_mode: permission },
       worktree: { source_branch: branch, include_local_changes: false, use_remote: false },
     });
     if (!created?.id || created.id === reference) throw Error('Kimi 没有创建新会话');

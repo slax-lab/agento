@@ -56,7 +56,7 @@ When Codex, Kimi Code or Claude Code returns a suggestion, press Tab in the empt
 
 ## Shared conversations in Kanban
 
-With dsh-connect-agent 0.1.7 and dsh-agent-connect 0.4.100, Skills and prompts are optional. New shares separate sessions by sender and chat in the selected directory. Codex uses read-only chat and Kimi uses manual approval. Enable separate chat worktrees where supported. Existing shares retain checkout isolation. Execution requires a new checkout and explicit permission. Use trusted accounts and projects. Checkouts do not isolate credentials or all reads.
+With dsh-connect-agent 0.1.7 and dsh-agent-connect 0.4.100, Skills and prompts are optional. New shares separate sessions by sender and chat in the selected directory. With Agento 0.4.121 and toagent 0.1.24, new shares default to the highest supported runtime permission for chat and execution. Existing shares retain their previous modes unless you change them. Full access can let anyone with chat access run commands and modify files outside the workspace. Check member access before enabling a share. Enable separate chat worktrees where supported. Existing shares retain checkout isolation. Execution requires a new checkout and explicit permission. Use trusted accounts and projects. Checkouts do not isolate credentials or all reads.
 
 ## Remote Hermes
 

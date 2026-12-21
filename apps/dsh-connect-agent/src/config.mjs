@@ -76,7 +76,7 @@ function boardActions(ctx, b, command) {
       run: (p) => command({ ...p, action: 'sharedOptions' }),
     },
     sharing: {
-      help: '配置共享机器人 shareId (新建填 new),revision,enabled,name,profile,deviceId,cwd,additionalDirs,model,skill,path,prompt,defaults (chat/create/assign/execute/check),members [{id,allow}],sessionOnly,semantic,groupMentions,stream,reaction,feedback,replyDone。提交完整配置',
+      help: '配置共享机器人 shareId (新建填 new),revision,enabled,name,profile,deviceId,cwd,additionalDirs,model,runtimePermission（sharedOptions 返回的权限 ID，新建默认最高，旧配置省略保留原值）,skill,path,prompt,defaults (chat/create/assign/execute/check),members [{id,allow}],sessionOnly,semantic,groupMentions,stream,reaction,feedback,replyDone。提交完整配置',
       write: true,
       run: (p) => {
         if (typeof p.enabled !== 'boolean' || typeof p.shareId !== 'string')

@@ -44,6 +44,9 @@ function BotReport({ bot, features }) {
       <small role="status">
         <CheckCircle2 size={14} /> {bot.name} · 身份已验证
       </small>
+      {features.shared && features.groupMentions && bot.grants?.monitor === false && (
+        <small>机器人可能读不到未 @ 它的群消息。要引用这些消息，需在飞书开通 im:message.group_msg。</small>
+      )}
       <details key={summary} open={attention}>
         <summary>{summary}</summary>
         {bot.grants?.unpublished ? (

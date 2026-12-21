@@ -6,6 +6,7 @@ export const openPermissions = [
   { id: 'ask', name: '逐次确认' },
   { id: 'read-only', name: '只读沟通' },
   { id: 'edit', name: '允许文件编辑' },
+  { id: 'full-access', name: '完全访问', detail: '允许执行命令和读写工作区外的文件' },
 ];
 type Cloud = (typeof cloudProviders)[number];
 type Host = { hermes?: { goal: boolean; rollback: boolean }; tui: boolean; webapp: boolean; claw?: Pick<ClawGateway, 'supports' | 'allows'> };

@@ -13,6 +13,8 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
     signal.throwIfAborted();
     let mentions = m.mentions;
     let thread = m.thread_id;
+    let parent = m.reply_to || m.parent_id;
+    let root = m.root_id;
     let content = m.content;
     let original;
     if (m.sender_type !== 'user' || !Array.isArray(mentions) || !mentions.some(mentionId)) {
@@ -30,6 +32,8 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
         return;
       mentions = item.mentions || [];
       thread ||= item.thread_id;
+      parent = item.parent_id || parent;
+      root ||= item.root_id;
       // Feishu can mark a fresh delivery updated within milliseconds. Keep
       // the event text so a later edit cannot substitute a different command.
       if (!item.updated && m.message_type === 'text') original = item.body?.content;
@@ -53,6 +57,8 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
     accept({
       ...m,
       thread_id: thread,
+      reply_to: parent,
+      root_id: root,
       verifiedMention: true,
       content: content || '帮助',
       message_type: 'text',

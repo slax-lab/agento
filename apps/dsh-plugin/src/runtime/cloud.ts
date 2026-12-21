@@ -29,6 +29,7 @@ type Storage = { load(name: string): Promise<any>; save(name: string, value: any
 function permissionRules(mode:string){
  if(!openPermissions.some(m=>m.id===mode))throw Error('无效的 OpenCode 权限');
  const rule=(permission:string,action:string)=>({permission,pattern:'*',action});
+ if(mode==='full-access')return [rule('*','allow')];
  if(mode==='read-only')return [rule('*','deny'),rule('read','allow'),rule('list','allow'),rule('glob','allow'),rule('grep','allow'),rule('external_directory','deny')];
  return [rule('*','ask'),rule('read','allow'),...(mode==='edit'?[rule('edit','allow')]:[]),rule('external_directory','ask')];
 }

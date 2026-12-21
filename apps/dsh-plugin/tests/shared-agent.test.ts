@@ -102,7 +102,7 @@ test('chat fails closed on changed skill, offline or unrelated conversation', as
 });
 test('Kimi native checkout refuses fallback to original directory and waits for readiness', async () => {
   const client = Object.create(KimiClient.prototype);
-  const props = { permission_mode: { enum: ['manual'] } };
+  const props = { permission_mode: { enum: ['manual', 'auto'] } };
   client.schema = async () => ({
     paths: {
       '/api/v1/sessions/{session_id}/profile': {
@@ -118,9 +118,11 @@ test('Kimi native checkout refuses fallback to original directory and waits for 
   });
   client.canCreateWorktree = async () => true;
   let status = 'failed';
+  let expectedMode = 'manual';
   client.request = async (url: string, p: any) => {
     if (url.endsWith('git_status')) return { branch: 'dev' };
     if (url.endsWith('/sessions')) {
+      assert.equal(p.agent_config.permission_mode, expectedMode);
       assert.deepEqual(p.worktree, { source_branch: 'dev', use_remote: false, include_local_changes: false });
       return { id: 'new', cwd: '/repo', worktree: { setup: { status } } };
     }
@@ -128,7 +130,8 @@ test('Kimi native checkout refuses fallback to original directory and waits for 
   };
   await assert.rejects(client.createWorktreeSession('d', '/repo', 'old', 'm'), /未确认/);
   status = 'running';
-  assert.equal((await client.createWorktreeSession('d', '/repo', 'old', 'm')).cwd, '/new');
+  expectedMode = 'auto';
+  assert.equal((await client.createWorktreeSession('d', '/repo', 'old', 'm', 'auto')).cwd, '/new');
 });
 test('Codex creates a detached worktree without a guest-selected ref or shell', async () => {
   const rpc = async (m: string, p: any) => {
@@ -436,4 +439,57 @@ test('shared OpenCode recognizes its expanded skill arguments and refuses unrela
   source.acquire('new').thread.history.conversation.turns=[];
   failed=true;
   await assert.rejects(ask(),/未成功结束/);
+});
+
+test('native workspace permissions apply to creation, follow-ups and task checkouts on direct and forwarded shares', async () => {
+  for (const [provider, mode] of [
+    ['codex', 'full-access'],
+    ['kimi', 'auto'],
+    ['claude', 'bypassPermissions'],
+    ['opencode-web', 'full-access'],
+    ['codex-local', 'full-access'],
+    ['kimi-local', 'auto'],
+  ]) {
+    for (const forwarded of [false, true]) {
+      for (const execute of [false, true]) {
+        const { source, device, ask, created, sent } = setup();
+        Object.assign(device, forwarded ? { provider: 'relay', hostName: provider } : { provider });
+        const invoke = source.call;
+        source.call = async (method, p) => {
+          if (method === 'newWorktree') {
+            assert.equal(p.permission, mode);
+            if (provider.startsWith('kimi'))
+              return {
+                cwd: config.cwd + '-new',
+                row: { id: 'new', provider: device.provider, deviceId: 'd', cwd: config.cwd + '-new' },
+              };
+          }
+          const out = await invoke(method, p);
+          if (out.permissions) out.permissions.push({ id: mode });
+          if (execute && method === 'studio' && provider.startsWith('kimi')) out.cwd = config.cwd + '-new';
+          return out;
+        };
+        const caps = await sharedAgent(source).options(config);
+        assert.equal(caps.preferredPermission, mode);
+        const cfg = { ...config, sessionOnly: true, skill: '', runtimePermission: caps.preferredPermission };
+        await ask({ config: cfg, execute });
+        if (!execute) {
+          assert.equal(created[0].permission, mode);
+          await ask({ config: cfg, previous: sessionId('new'), previousCwd: config.cwd });
+        }
+        for (const request of sent) {
+          assert.equal(request.options.permission, mode);
+          assert.doesNotMatch(request.text, /不执行改动/);
+        }
+      }
+    }
+  }
+});
+
+test('unsupported saved modes fail before sending and never fall back to a different permission', async () => {
+  const { source, ask, sent, created } = setup();
+  assert.equal((await sharedAgent(source).options(config)).preferredPermission, 'workspace-write');
+  await assert.rejects(ask({ config: { ...config, runtimePermission: 'full-access' } }), /权限/);
+  assert.equal(created.length, 0);
+  assert.equal(sent.length, 0);
 });
