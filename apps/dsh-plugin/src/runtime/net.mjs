@@ -387,7 +387,7 @@ export class MCP {
           result = {};
           break;
         case 'tools/list':
-          result = await this.invoke(this.internal ? 'dispatchTools' : 'aiTools', {});
+          result = await this.invoke(this.internal ? 'dispatchTools' : 'aiTools', this.internal ? {source} : {});
           if (this.internal && typeof source === 'string' && source.startsWith('kimi:')) this.discovered.add(source.slice(5));
           break;
         case 'tools/call': {

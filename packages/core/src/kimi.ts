@@ -17,7 +17,7 @@ export type Device = { nativeHost?:boolean; fileAccess?:boolean; browseOnly?: bo
 export type ForwardedRead = { version: number; unread: boolean; manual?: boolean; completion?: string; failed?: boolean };
 export type ForwardedLayout = { hidden?:boolean; pin?:number; mode?:string; rank?:number;
   folder?:{id:string;name:string;pinned:boolean;order:number;rank:number} };
-export type Session = { layout?:ForwardedLayout; forwardedRead?: ForwardedRead; id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
+export type Session = { layout?:ForwardedLayout; forwardedRead?: ForwardedRead; id: string; title: string; cwd?: string; metadata?: { cwd?: string; agento_shared?:boolean }; last_prompt?: string; updated_at: string; user_message_at?: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
@@ -600,6 +600,25 @@ export class KimiClient {
     const {items} = await this.request(this.path(device, '/api/v1/worktrees'));
     return items.some((t: any) => t.path === cwd && t.branch === tree.branch && t.origin === 'product' && !t.missing);
   }
+  async releaseWorktrees(device:string,roots:string[],paths:string[],session:string){
+    const url=this.path(device,'/api/v1/worktrees');
+    const inventory=await this.request(url);
+    const inspect=await this.request(url+':inspect',{paths});
+    if(!session || !paths.length || paths.length!==roots.length || new Set(paths).size!==paths.length ||
+      Object.keys(inspect.errors).length)throw Error('无法检查工作树');
+    for(const [i,path] of paths.entries()){
+      const match=(row:any)=>row.path===path;
+      const tree=inventory.items.find(match), status=inspect.items.find(match);
+      if(tree?.origin!=='product'||tree.repo_root!==roots[i] || tree.path===tree.repo_root ||
+        status?.uncommitted_files!==0 || status.unpushed_commits!==0 || tree.branch!==status.branch ||
+        [tree,status].some(row=>!Array.isArray(row.sessions)||row.sessions.some((s:any)=>s.busy!==false||s.id!==session)) ||
+        (i===0 && !status.sessions.some((s:any)=>s.id===session)))throw Error('工作树仍在使用或存在未交付的改动');
+    }
+    for(const path of paths){
+      const result=await this.request(url+':remove',{path,delete_branch:false});
+      if(result?.removed!==true) throw Error('未确认工作树已移除');
+    }
+  }
   async checkWorktree(device: string, session: string, cwd: string) {
     const current = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session)));
     const tree = current?.worktree;
@@ -642,7 +661,7 @@ export class KimiClient {
     const ws = (options?.workspaceRoots || options?.workspaceName) && await this.workspace(device, cwd,
       options.workspaceRoots?.slice(1) || [], options.workspaceName && workspaceName(options.workspaceName), options.workspaceId);
     const session = await this.request(this.path(device, '/api/v1/sessions'), {
-      ...(ws && {workspace_id:ws}), metadata: { cwd }, ...(Object.keys(config).length && { agent_config: config }),
+      ...(ws && {workspace_id:ws}), metadata: { cwd, ...(options?.sharedSession && {agento_shared:true}) }, ...(Object.keys(config).length && { agent_config: config }),
     });
     if (ws && (session.workspace_id !== ws || (session.cwd || session.metadata?.cwd) !== cwd))
       throw Error('Kimi 未确认多项目工作区，未发送消息');
@@ -671,7 +690,7 @@ export class KimiClient {
     }
     return content;
   }
-  async send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
+  async send(device: string, session: string, text: string, promptId: string, options?: SendOptions & {disabledTools?:string[]}) {
     const content = await this.promptContent(device, text, options);
     let config = profileChange(options || {});
     if (Object.keys(config).length) {
@@ -693,6 +712,8 @@ export class KimiClient {
       } else if (options?.swarm != null || options?.tower != null ||
         ((options?.plan != null || options?.goal) && /^2\.(9|\d{2,})\./.test(api.info?.version || ''))) throw Error('当前 Kimi 版本未提供所选模式');
     }
+    if(options?.disabledTools?.length && (await this.schema(device).catch(()=>null))?.components?.schemas?.PostSessionsPromptsRequest?.properties?.disabled_tools)
+      Object.assign(config,{disabled_tools:options.disabledTools});
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...config, ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}) });
   }
   async quota(device: string) {

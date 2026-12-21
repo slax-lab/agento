@@ -1,5 +1,5 @@
 import { currentThreads, codexName, codexPlaceholder, inspectCodexThread, listedCodexThread } from './codex-index';
-import { newCheckout } from './codex-worktree';
+import { newCheckout, removeCheckout } from './codex-worktree';
 import { codexAccess, codexPermission, codexPermissions } from './codex-permissions';
 import { CodexDetails } from './codex-detail';
 import { DecodeClock } from './decode-clock';
@@ -548,7 +548,7 @@ export class CodexClient {
     return result;
   }
   private closeDevice(device: string) { const connection = this.connections.get(device); this.connections.delete(device); void connection?.then(stream => { stream.close(); this.liveStreams.delete(stream); }).catch(() => {}); }
-  onRemoteTool?: (device: string, thread: string, args: unknown) => Promise<unknown>;
+  onRemoteTool?: (device: string, thread: string, args: unknown, name?:string) => Promise<unknown>;
   onTitle?: (device: string, thread: string, title: string) => void;
   onReading?: (device: string, frame: Frame) => void;
   onUsage?: (device: string, frame: Frame) => void;
@@ -561,13 +561,13 @@ export class CodexClient {
     if (subscriptions) stream.subscribeClose(() => subscriptions.disconnected(stream));
     stream.subscribe(message => {
       const p = message.params;
-      if (!this.local && generation === this.connectionGeneration && message.method === 'item/tool/call' &&
-          message.id != null && p?.tool === remoteTool.name && typeof p.threadId === 'string' && this.onRemoteTool) {
+      if (generation === this.connectionGeneration && message.method === 'item/tool/call' &&
+          message.id != null && ((!this.local && p?.tool === remoteTool.name) || p?.tool === 'toagent_task') && typeof p.threadId === 'string' && this.onRemoteTool) {
         const reply = (success: boolean, text: string) => {
           if (!stream.isClosed && generation === this.connectionGeneration)
             stream.respond(message.id, { success, contentItems: [{ type: 'inputText', text }] });
         };
-        void this.onRemoteTool(device, p.threadId, p.arguments)
+        void this.onRemoteTool(device, p.threadId, p.arguments, p.tool)
           .then(result => reply(true, JSON.stringify(result)), error => reply(false, String(error))).catch(() => {});
       }
       if (generation === this.connectionGeneration && message.method === 'thread/name/updated' &&
@@ -598,6 +598,7 @@ export class CodexClient {
   private replyAutomatically(stream: AppStream) {
     stream.subscribe(message => {
       if (message.id == null || typeof message.method !== 'string' || codexInteractive.has(message.method)) return;
+      if(message.method==='item/tool/call' && message.params?.tool==='toagent_task' && this.onRemoteTool && typeof message.params.threadId==='string')return;
       const reply = codexAutomaticReply(message.method, message.params);
       this.io.trace?.('server_request', { method: message.method, handled: 'result' in reply });
       if ('result' in reply) stream.respond(message.id, reply.result);
@@ -813,6 +814,10 @@ export class CodexClient {
     const git = await stream.rpc('fs/getMetadata', {path:cwd + '/.git'});
     if (!dir.isDirectory || dir.isSymlink || !git.isFile || git.isSymlink) throw Error('附加 worktree 已变化');
   }
+  async releaseWorktree(device:string,cwd:string,path:string){
+    await this.checkExtraTree(device,path);
+    await removeCheckout(await this.stream(device),cwd,path);
+  }
   async newWorktree(device: string, cwd: string) {
     return newCheckout(await this.stream(device), cwd, this.io.uuid());
   }
@@ -893,7 +898,7 @@ export class CodexClient {
       cwd, ...(options?.model ? { model: options.model } : {}),
       ...this.threadConfig(options?.mcpServers),
       ...codexAccess(options?.permission, 'thread'),
-      ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
+      ...(options?.taskTool ? {dynamicTools:[options.taskTool]} : !this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
     if (roots || projectId) {

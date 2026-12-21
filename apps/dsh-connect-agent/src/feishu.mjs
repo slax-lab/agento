@@ -568,9 +568,8 @@ export async function send(b, cfg, item, invoke, user) {
   ]);
 }
 export class Feishu {
-  constructor(b, agent, personal = false, classify = undefined, shareId = '') {
+  constructor(b, agent, personal = false, shareId = '') {
     this.shareId = shareId;
-    this.classify = classify;
     this.personal = personal;
     this.agent = agent;
     this.b = b;
@@ -675,7 +674,6 @@ export class Feishu {
     if (!this.personal && (cfg.dm || cfg.groups.length)) {
       const accept = shareInbox(this.b, cfg, {
         agent: this.agent,
-        classify: this.classify,
         signal,
         invoke,
         check,

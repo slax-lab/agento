@@ -111,15 +111,16 @@ type ReplyCache = {
 };
 export class RelayWorkspace {
   private readers = new Map<string, Reader>();
-  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void, private cache?: ReplyCache, private prepare?: (key: string) => void) {}
+  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void, private cache?: ReplyCache, private prepare?: (key: string) => void, private project: (value:HubSnapshot)=>HubSnapshot = value=>value) {}
   readonly interactions = new InteractionState(key => {
     for (const [peer, r] of this.readers) if (r.key === key) this.publish(peer, r);
     this.changed?.(key);
   });
   hasReaders() { return this.readers.size > 0; }
-  join(peer: string) { this.leave(peer); this.readers.set(peer, { ready: false, codex: false, capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.hub.snapshot()); }
+  join(peer: string) { this.leave(peer); this.readers.set(peer, { ready: false, codex: false, capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.project(this.hub.snapshot())); }
   leave(peer: string) { const r = this.readers.get(peer); this.readers.delete(peer); if (r) { r.generation++; clearTimeout(r.timer); r.stop?.(); } }
   snapshot(snapshot: HubSnapshot) {
+    snapshot=this.project(snapshot);
     for (const [peer, r] of this.readers) {
       this.list(peer, r, snapshot);
       if (r.key && !snapshot.sessions.some(s => s.id === r.key)) this.select(peer, '');
@@ -303,7 +304,7 @@ export class RelayWorkspace {
     // No pass-through to the native command dispatcher. Pairing grants workspace
     // access, never account tokens, keychain operations or arbitrary native RPC.
     switch (method) {
-      case 'snapshot': return this.hub.snapshot();
+      case 'snapshot': return this.project(this.hub.snapshot());
       // Phones that understand patches opt in; `sync` also recovers from a missed base.
       case 'sync': {
         // join() already sent the full list on this ordered socket. Seed
@@ -313,7 +314,7 @@ export class RelayWorkspace {
           r.thin = p.thin === true;
           r.chat = new ChatSync(p.itemDelta === true);
         }
-        r.delta = true; r.list.reset(); const list = r.list.next(this.hub.snapshot());
+        r.delta = true; r.list.reset(); const list = r.list.next(this.project(this.hub.snapshot()));
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
       }

@@ -35,7 +35,7 @@ export class KimiCalls {
       for (const listener of this.listeners) listener();
     }
   }
-  async claim(device: string, args: unknown, timeout = 5000) {
+  async claim(device: string, args: unknown, timeout = 5000, tool = kimiTool) {
     const candidates = [...this.grants].filter(([,g]) => g.device === device);
     if (!candidates.length || this.listeners.size >= 16) throw Error('没有可用的 Kimi 调度请求');
     // HTTP and the session WebSocket can arrive in either order.
@@ -53,7 +53,7 @@ export class KimiCalls {
           const turn = this.conversation(key)?.turns.at(-1);
           if (turn?.turn_id !== g.turn || turn.status !== 'running') continue;
           for (const i of turn.items) {
-            if (i.type === 'tool_call' && i.name === kimiTool && i.stage === 'executing' &&
+            if (i.type === 'tool_call' && i.name === tool && i.stage === 'executing' &&
                 i.status === 'running' && i.item_id && g.live.has(i.item_id) && sameArgs(i.input, args))
               matches.push([key, g, i.item_id]);
           }

@@ -11,7 +11,7 @@ const permissions = {
   execute: '执行任务',
   check: '勾选检查项',
 };
-function Rights({ allow, change, worktree }) {
+function Rights({ allow, change }) {
   return (
     <div className="kb-perms">
       {Object.entries(permissions).map(([k, name]) => (
@@ -19,7 +19,6 @@ function Rights({ allow, change, worktree }) {
           <input
             type="checkbox"
             checked={allow.includes(k)}
-            disabled={k === 'execute' && !worktree && !allow.includes(k)}
             onChange={(e) => change(e.target.checked ? [...allow, k] : allow.filter((x) => x !== k))}
           />
           {name}
@@ -37,9 +36,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
     members: [],
     reaction: true,
     stream: true,
-    sessionOnly: !entry.config.account,
     defaults: entry.config.account ? [] : ['chat'],
-    semantic: !entry.config.account,
     groupMentions: !entry.config.account,
     enabled: true,
     ...entry.config,
@@ -67,7 +64,6 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
     (caps.skills.filter((s) => s.name === v.skill).length !== 1 ||
       !caps.skills.some((s) => s.name === v.skill && (s.path || '') === (v.path || '')))
   );
-  const execute = v.defaults.includes('execute') || v.members.some((m) => m.allow.includes('execute'));
   const legacy = agentProfile(device).share;
   const modes = caps?.permissions || [];
   const runtimePermission = v.runtimePermission ?? (fresh ? caps?.preferredPermission : '') ?? '';
@@ -126,7 +122,6 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
         ...v,
         shareId: entry.id,
         runtimePermission,
-        sessionOnly: !!caps?.sessionOnly && (!worktree || v.sessionOnly),
       });
       close();
     });
@@ -301,25 +296,20 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           {!deviceError && !error && !loading && !devices.length && (
             <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode 或 Claude Code。</small>
           )}
-          <small>每位成员的私聊和各群对话分别保存上下文。发送「新对话」可重新开始。</small>
-          {caps &&
-            (caps.sessionOnly ? (
-              worktree ? (
-                <Toggle
-                  label="聊天时使用独立工作目录"
-                  hint="默认读取所选目录。开启后，为每个项目分别创建独立 worktree。所有项目都需要是 Git 仓库。"
-                  value={!v.sessionOnly}
-                  onChange={(on) => patch({ sessionOnly: !on })}
-                />
-              ) : (
-                <small role={execute ? 'alert' : undefined}>
-                  在所选目录中独立聊天。设备未提供新建工作目录能力，
-                  {execute ? '请取消全局和个人例外中的执行权限。' : '仅执行任务不可用。'}
-                </small>
-              )
-            ) : (
-              !worktree && <small role="alert">更新 Agento 连接至 0.4.100 即可在当前目录独立聊天。</small>
-            ))}
+          <small>
+            同一飞书话题中的成员共用上下文。私聊和普通群消息按人隔离。每次发言都单独核验身份和权限。
+          </small>
+          <small>
+            聊天使用所选目录。仅审查、运行代码、改需求或创建 PR
+            使用临时工作树，结束后清理。未交付的改动会保留。
+          </small>
+          {!worktree && caps && <small>该设备暂不支持需要临时工作树的代码任务。</small>}
+          {agentProfile(device).protocol === 'kimi' && (
+            <small>
+              启用任务操作后，保存时复用这台主机的 Agento MCP，未配置时自动注册一次。其他 Kimi
+              窗口可能看到工具名，仅当前授权的飞书消息可调用。
+            </small>
+          )}
           <label className="kb-prompt">
             <span>
               提示词（可选）<small>{(v.prompt || '').length} / 6000</small>
@@ -344,7 +334,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                   ? '适用于所有可联系此机器人的人，个人例外除外。'
                   : '仅允许下方单独授权的成员使用。'}
               </small>
-              <Rights allow={v.defaults} change={(defaults) => patch({ defaults })} worktree={worktree} />
+              <Rights allow={v.defaults} change={(defaults) => patch({ defaults })} />
             </div>
           </div>
           <div className="kb-line kb-exceptions">
@@ -381,15 +371,16 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                       <Trash2 size={15} />
                     </button>
                   </div>
-                  <Rights allow={m.allow} change={(allow) => member(i, { allow })} worktree={worktree} />
+                  <Rights allow={m.allow} change={(allow) => member(i, { allow })} />
                   {!m.allow.length && <small>此人不可使用共享 Agent</small>}
                 </div>
               ))}
             </div>
           )}
           <small>
-            指派、执行还需你在对应任务中放行。执行任务始终另建 worktree。独立目录不限制 Agent
-            的系统权限。修改授权会停止跟踪旧对话。
+            指派、执行还需你在对应任务中放行。独立目录不限制 Agent
+            的系统权限。只有审查、运行代码、修改项目或提 PR
+            的任务使用临时工作树，结束后仅清理已确认安全的目录。
           </small>
           <details>
             <summary>消息与回执</summary>
@@ -411,13 +402,6 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                 value={v.stream}
                 onChange={(stream) => patch({ stream })}
                 hint="群聊和私聊在同一张回复卡片上逐步显示答案。需飞书「创建与更新卡片」权限。"
-              />
-
-              <Toggle
-                label="语义识别"
-                value={v.semantic}
-                onChange={(semantic) => patch({ semantic })}
-                hint="DSH 默认模型结合最近一轮问答识别委托。明确需求直接进收件箱，其他消息继续沟通。"
               />
 
               <Toggle
@@ -468,7 +452,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                 (!!runtimePermission && !mode) ||
                 (v.additionalDirs?.length > 0 && !caps.multiProject) ||
                 !caps.models.some((m) => m.id === v.model) ||
-                (!worktree && (execute || !caps.sessionOnly)) ||
+                !caps.sessionOnly ||
                 missingSkill ||
                 (!v.defaults.length && !v.members.some((m) => m.allow.length))))
           }

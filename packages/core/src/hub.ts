@@ -44,7 +44,7 @@ function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
     typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
 }
-export type HubSession = { layout?:Session["layout"]; forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { delegated?:boolean; layout?:Session["layout"]; forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -69,11 +69,16 @@ export function visiblePrompt(text?: string) {
 // for reconciliation, and a separate, cached ordering key for the sidebar.
 export const byUserMessage = (a: HubSession, b: HubSession) =>
   (b.userMessageAt || b.updatedAt).localeCompare(a.userMessageAt || a.updatedAt) || a.id.localeCompare(b.id);
+// Only match the opener of a new generated conversation. Continued Kanban
+// tasks include a suffix and must leave a user's existing thread visible.
+export function delegatedPrompt(text?:string){
+  return typeof text==='string' && /^(?:\/[\w.:-]+\s+)?\[(?:Agento [a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|Kanban K-\d+)\](?:\s|$)/i.test(text.trimStart());
+}
 // Archived metadata must use the same identity without joining the live/mobile pool.
 export function sessionMetadata(device: HubDevice, session: Session): HubSession {
   const id = identity(device.provider, device.remoteId, session.id);
   const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
-  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName,layout:session.layout}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
+  return { id, ...(session.metadata?.agento_shared || delegatedPrompt(prompt) || delegatedPrompt(title) ? {delegated:true}:{}), remoteId: session.id, deviceId: device.id, provider: device.provider, ...(device.provider === 'relay' && {sourceProvider:device.hostName,layout:session.layout}), title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none',
     ...(session.pending_interaction === 'question' || session.pending_interaction === 'approval'
       ? { pendingKind: session.pending_interaction } : {}), cached: false };
 }
@@ -456,6 +461,7 @@ export class AgentHub {
     const value = sessionMetadata(device, session);
     const id = value.id;
     const previous = this.sessions.get(id);
+    if (previous?.delegated)value.delegated=true;
     if (previous && agentProfile(device).protocol === 'codex' && value.title === codexPlaceholder && !value.preview) {
       // An empty start or an old list can arrive after the title notification.
       value.title = previous.title || value.title;

@@ -675,7 +675,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
     return {images,files,binaryFiles};
   }
   private errors=new Map<string,string>();
-  async send(device: string, id: string, text: string, messageId: string, options: SendOptions = {}) {
+  async send(device: string, id: string, text: string, messageId: string, options: SendOptions & {taskFormat?: object} = {}) {
     this.check(device);
     this.openHistory?.assertIdle(id);
     this.clawHistory?.assertIdle(id);
@@ -725,6 +725,7 @@ export class CloudAgent implements HubAdapter, ChatAgent {
         const cwd=this.paths.get(id), signal=this.lifetime.signal;
         if(this.openCommands.has(id))throw Error('请先等待当前技能执行完成');
         const input=openCodeInput(text,options);
+        if(options.taskFormat)Object.assign(input.body,{format:options.taskFormat});
         if(options.permission)await this.http(path,{permission:permissionRules(options.permission)},cwd,18000,'PATCH');
         signal.throwIfAborted();
         this.events.delete(id);

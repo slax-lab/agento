@@ -5,7 +5,7 @@ import { configure, previewRules } from './automation.mjs';
 import { inboxSettings, hasAccess, saveInbox, migrateInbox } from './inbox.mjs';
 import { BotSetup, profiles, verifyBot } from './bot.mjs';
 import { saveShare, removeShare, assertAvailable, invalidateBotReplies } from './shares.mjs';
-import { recoverShared, assignShared, bindShared, classifyDM, isolatedAgent } from './sharing.mjs';
+import { recoverShared, assignShared, bindShared, isolatedAgent } from './sharing.mjs';
 import { GitHub, githubIdentity, githubSettings, githubRead } from './github.mjs';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,7 @@ export function apply(ctx) {
     if(scope.agentConnect.registerBoard)scope.effect(()=>scope.agentConnect.registerBoard(input=>phoneBoard(ctx,b,input)));
   });
   migrateInbox(b);
-  const start = (id) => new Feishu(b, agent, false, (input, signal) => classifyDM(ctx, input, signal), id);
+  const start = (id) => new Feishu(b, agent, false, id);
   const bots = new Map(b.shares().map(({ id }) => [id, start(id)]));
   const fs = bots.get('');
   const personal = new Feishu(b, null, true);

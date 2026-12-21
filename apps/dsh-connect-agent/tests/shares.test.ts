@@ -12,11 +12,13 @@ function fixture(t: TestContext) {
   const requests: any[] = [];
   const agent = {
     isolatedChat: true,
+    setupTools: async () => {},
     sessionOnly: true,
     validate: async (cfg: any) => ({ device: { label: cfg.deviceId } }),
     ask: async (req: any) => {
       requests.push(req);
       req.created({ sessionId: req.previous || 's' + requests.length, cwd: req.config.cwd });
+      if(req.text.startsWith('创建任务 '))req.tool?.({action:'create_task',title:req.text.slice(5)});
       return 'ok';
     },
   };

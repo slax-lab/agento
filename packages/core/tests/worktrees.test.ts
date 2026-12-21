@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, readdir, rm, symlink } from 'node:fs/prom
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { createCheckouts, verifyCheckouts } from '../src/worktrees';
+import { createCheckouts, verifyCheckouts, removeCheckouts } from '../src/worktrees';
 
 test('multi-project checkouts bind to each original, roll back partial failures and preserve prior trees', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'agento-git-'));
@@ -46,4 +46,23 @@ test('multi-project checkouts bind to each original, roll back partial failures 
   assert.deepEqual(await readdir(base), files);
   assert.equal(git(roots[0], 'worktree', 'list', '--porcelain'), before);
   assert.equal(await readFile(join(trees[0], 'file'), 'utf8'), 'changed');
+  await assert.rejects(removeCheckouts(roots, trees, home));
+  const fresh = await createCheckouts(roots, home);
+  git(
+    fresh[1],
+    '-c',
+    'user.name=fixture',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--no-gpg-sign',
+    '--allow-empty',
+    '-qm',
+    'unpublished',
+  );
+  await assert.rejects(removeCheckouts(roots, fresh, home));
+  await verifyCheckouts(roots, fresh, home);
+  const clean = await createCheckouts(roots, home);
+  await removeCheckouts(roots, clean, home);
+  assert.ok(!git(roots[0], 'worktree', 'list', '--porcelain').includes(clean[0]));
 });

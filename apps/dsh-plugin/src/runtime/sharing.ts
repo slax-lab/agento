@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { requireWritable } from '@agento/core/presence';
 import type { HubDevice, HubSession } from '@agento/core/hub';
 import type { KimiClient } from '@agento/core/kimi';
@@ -5,12 +6,23 @@ import type { CodexClient } from '@agento/core/codex';
 import type { ClaudeClient } from '@agento/core/claude';
 import type { CloudAgent } from './cloud';
 import { confirmRoots, workspaceRoots } from '@agento/core/project-folders';
-import { createCheckouts, verifyCheckouts } from '@agento/core/worktrees';
+import { createCheckouts, verifyCheckouts, removeCheckouts } from '@agento/core/worktrees';
 import { agentProfile } from '@agento/core/agent-profiles';
-import { hub, clients, desktops, deviceModels, permissionsFor, savedProjectRoots } from './service';
+import {
+  hub,
+  clients,
+  desktops,
+  kimiTasksReady,
+  deviceModels,
+  permissionsFor,
+  savedProjectRoots,
+} from './service';
 
 type Params = {
   deviceId: string;
+  temporary?: boolean;
+  peer?: string;
+  lease?: string;
   cwd: string;
   additionalDirs?: string[];
   model?: string;
@@ -62,12 +74,25 @@ const kimiAdapter: Adapter = {
       roots.length > 1 || (await api.workspaceGit(device.remoteId))
         ? await api.createWorkspaceCheckouts(device.remoteId, roots, params.model, params.permission)
         : {
-            session: await api.createWorktreeSession(device.remoteId, params.cwd, reference(r), params.model, params.permission),
+            session: await api.createWorktreeSession(
+              device.remoteId,
+              params.cwd,
+              reference(r),
+              params.model,
+              params.permission,
+            ),
             additionalDirs: [],
           };
     if (hub.device(device.id).access !== 'ready') throw Error('设备已断开');
     const { session, additionalDirs } = result;
-    return { row: hub.upsert(device, session), cwd: session.cwd || session.metadata?.cwd, additionalDirs };
+    return {
+      row: hub.upsert(
+        device,
+        params.temporary ? { ...session, metadata: { ...session.metadata, agento_shared: true } } : session,
+      ),
+      cwd: session.cwd || session.metadata?.cwd,
+      additionalDirs,
+    };
   },
   async verify({ device, row, params, previous }) {
     if (!row) return;
@@ -98,8 +123,11 @@ const kimiAdapter: Adapter = {
 };
 
 const openCodeAdapter: Adapter = {
-  skills: ({ device, params }) => (clients[device.provider] as CloudAgent).workspaceSkills(device.remoteId, params.cwd),
+  skills: ({ device, params }) =>
+    (clients[device.provider] as CloudAgent).workspaceSkills(device.remoteId, params.cwd),
   async checkout({ device, params }) {
+    if (device.provider === 'opencode' && params.temporary)
+      return { cwd: (await createCheckouts([params.cwd]))[0] };
     return { cwd: await (clients[device.provider] as CloudAgent).newWorktree(device.remoteId, params.cwd) };
   },
   async verify({ row, params }) {
@@ -136,6 +164,47 @@ const adapters: Record<string, Adapter> = {
   hermes: { checkout: localCLI.checkout },
 };
 
+// Keep paths on the creating host. A peer can return its opaque handle once,
+// never request deletion of a path or reclaim another peer's worktree.
+const leases = new Map<string, { device: string; peer?: string; release: () => Promise<void> }>();
+async function temporary(adapter: Adapter, r: Request) {
+  const { device, roots, params } = r;
+  const result = await adapter.checkout(r);
+  if (!params.temporary || !result.cwd) return result;
+  const paths = [result.cwd, ...(result.additionalDirs || [])];
+  const lease = randomUUID();
+  leases.set(lease, {
+    device: device.id,
+    peer: params.peer,
+    release: async () => {
+      if (paths.length !== roots.length || paths.some((path) => roots.includes(path)))
+        throw Error('工作目录已改变');
+      if (adapter === kimiAdapter)
+        return kimi(device).releaseWorktrees(device.remoteId, roots, paths, result.row!.remoteId);
+      if (adapter === codexAdapter) {
+        for (const [i, path] of paths.entries())
+          await codex(device).releaseWorktree(device.remoteId, roots[i], path);
+        return;
+      }
+      if (adapter === localCLI || device.provider === 'opencode') return removeCheckouts(roots, paths);
+      throw Error('远端未提供安全清理接口');
+    },
+  });
+  setTimeout(() => leases.delete(lease), 7200000).unref();
+  return { ...result, lease };
+}
+export async function releaseWorktree(params: Params) {
+  const device = hub.device(params.deviceId);
+  requireWritable(device);
+  const lease = params.lease;
+  if (!lease) throw Error('缺少临时工作树凭据');
+  if (device.provider === 'relay') return desktops.call(device.remoteId, 'releaseWorktree', { lease });
+  const handle = leases.get(lease);
+  if (!handle || handle.device !== device.id || handle.peer !== params.peer) throw Error('工作树记录不匹配');
+  leases.delete(lease);
+  await handle.release();
+  return true;
+}
 // Resolve the transport before choosing an adapter. Only the host may open its own local paths.
 export async function sharing(method: 'sharingOptions' | 'newWorktree', params: Params) {
   const device = hub.device(params.deviceId);
@@ -148,6 +217,7 @@ export async function sharing(method: 'sharingOptions' | 'newWorktree', params: 
   if (device.provider === 'relay') {
     const result = await desktops.call(device.remoteId, method, {
       cwd: params.cwd,
+      ...(params.temporary && { temporary: true }),
       model: params.model,
       permission: params.permission,
       includeSkills: params.includeSkills,
@@ -165,7 +235,7 @@ export async function sharing(method: 'sharingOptions' | 'newWorktree', params: 
     throw Error('该 Agent 未支持共享');
   if (roots.length > 1 && profile.checkout === 'single') throw Error('该 Agent 一次仅支持一个工作树');
   const request = { device, params, roots, row, previous };
-  if (method === 'newWorktree') return adapter.checkout(request);
+  if (method === 'newWorktree') return temporary(adapter, request);
   await adapter.verify?.(request);
   const [models, permissions, list, live] = await Promise.all([
     deviceModels(device.id),
@@ -176,6 +246,7 @@ export async function sharing(method: 'sharingOptions' | 'newWorktree', params: 
   return {
     models,
     permissions,
+    taskToolsReady: profile.protocol !== 'kimi' || kimiTasksReady(device.id),
     worktree: true,
     multiProject: !!profile.projects,
     multiWorktree: profile.checkout === 'multiple',

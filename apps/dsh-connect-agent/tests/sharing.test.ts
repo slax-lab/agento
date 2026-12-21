@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { groupRouter } from '../src/mentions.mjs';
 import { receive, send as sendReply } from '../src/feishu.mjs';
 import { Board } from '../src/store.mjs';
-import { configure, shareInbox, assignShared, recoverShared, classifyDM } from '../src/sharing.mjs';
+import { configure, shareInbox, assignShared, recoverShared } from '../src/sharing.mjs';
 
 const fs = { enabled: true, dm: true, profile: 'a', account: 'acct' };
 const full = ['chat', 'create', 'assign', 'execute', 'check'];
@@ -19,7 +19,7 @@ const cfg = {
     { id: 'ou_b', allow: ['chat', 'create'] },
   ],
 };
-async function setup(t: TestContext, changes = {}, classify: any = undefined) {
+async function setup(t: TestContext, changes = {}) {
   const b = new Board(':memory:');
   t.after(() => b.db.close());
   b.set('feishu', fs);
@@ -27,14 +27,34 @@ async function setup(t: TestContext, changes = {}, classify: any = undefined) {
     requests: any[] = [];
   const agent = {
     isolatedChat: true,
+    setupTools: async () => {},
     sessionOnly: true,
     validate: async () => ({ device: { label: 'agent' } }),
     ask: async (req: any) => {
       requests.push(req);
       req.created({
         sessionId: req.previous || 'sid' + requests.length,
-        cwd: req.previousCwd || '/checkout-' + requests.length,
+        cwd: req.worktree ? '/checkout-' + requests.length : req.config.cwd,
       });
+      // Simulate the selected Agent's typed calls. No production code parses commands.
+      const input = req.text.split('\n')[0];
+      const match = /^(指派|执行|勾选) K-(\d+)(?: (\d+))?$/.exec(input);
+      if (match)
+        req.tool?.({
+          action: match[1] === '指派' ? 'assign' : match[1] === '执行' ? 'execute' : 'check',
+          taskId: match[2],
+          item: match[3],
+          kind: 'review',
+        });
+      if (input.startsWith('创建任务'))
+        req.tool?.({
+          action: 'create_task',
+          title: input.slice(4).trim() || '首页改版',
+          ...(!input.slice(4) && {
+            checks: '确认布局',
+            description: requests.at(-2)?.text.includes('首页报错') ? '首页报错' : '',
+          }),
+        });
       return 'reply ' + requests.length;
     },
   };
@@ -43,7 +63,6 @@ async function setup(t: TestContext, changes = {}, classify: any = undefined) {
   const life = new AbortController();
   const accept = shareInbox(b, fs, {
     agent: () => agent,
-    classify,
     check: async () => {},
     invoke: async (a: string[]) => a[0] === 'im' && replies.push(a.at(-1)!),
     signal: life.signal,
@@ -77,7 +96,7 @@ test('one DM context per sender, no implicit card, create, assign, check, run an
   assert.equal(b.card(1).assignment, undefined);
   b.edit({ ...b.card(1), allowDelegation: true });
   await send('执行 K-1');
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 6);
   await send('指派 K-1');
   assert.equal(b.card(1).stage, 'todo');
   assert.match(JSON.stringify(b.history(1)), /飞书成员指派给/);
@@ -85,17 +104,17 @@ test('one DM context per sender, no implicit card, create, assign, check, run an
   assert.equal(b.card(1).checks[0].done, true);
   await send('执行 K-1');
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(requests.length, 4);
-  assert.equal(requests[3].execute, true);
+  assert.equal(requests.filter((r) => r.execute).length, 1);
+  const execution = requests.find((r) => r.execute);
   assert.doesNotMatch(b.card(1).description, /确认布局/);
-  assert.match(requests[3].text, /- \[x\] 确认布局/);
-  assert.equal(requests[3].previous, undefined);
-  assert.equal(b.card(1).run.sessionId, 'sid4');
+  assert.match(execution.text, /- \[x\] 确认布局/);
+  assert.equal(execution.previous, undefined);
+  assert.equal(b.card(1).run.sessionId, 'sid' + (requests.indexOf(execution) + 1));
   assert.equal(b.card(1).stage, 'review');
   assert.match(replies.at(-1)!, /验收/);
   await send('执行 K-1');
   await send('验收 K-1');
-  assert.equal(requests.length, 4);
+  assert.equal(requests.filter((r) => r.execute).length, 1);
   b.move(b.card(1), 'done', true);
   assert.equal(b.card(1).stage, 'review');
   b.move(b.card(1), 'done', false, new Set([2]));
@@ -104,7 +123,7 @@ test('one DM context per sender, no implicit card, create, assign, check, run an
   assert.equal(b.card(1).stage, 'done');
   await send('新对话');
   await send('next');
-  assert.equal(requests[4].previous, undefined);
+  assert.equal(requests.at(-1).previous, undefined);
 });
 test('rejects spoofed events, cross-user IDs, replay and missing grants', async (t) => {
   const { b, send, replies, requests } = await setup(t);
@@ -123,7 +142,10 @@ test('rejects spoofed events, cross-user IDs, replay and missing grants', async 
   assignShared(b, b.card(1));
   assert.match(JSON.stringify(b.history(1)), /负责人指派给/);
   await send('执行 K-1', 'ou_b');
-  assert.equal(requests.length, 0);
+  assert.equal(
+    requests.some((r) => r.execute),
+    false,
+  );
   assert.equal(b.card(1).stage, 'todo');
 });
 test('account, grant and session changes invalidate pending replies', async (t) => {
@@ -144,7 +166,9 @@ test('interrupted execution never restarts or marks complete', async (t) => {
   await send('创建任务 独立工作区');
   b.edit({ ...b.card(1), allowDelegation: true });
   await send('指派 K-1');
+  const original = agent.ask;
   agent.ask = async (req) => {
+    if (!req.execute) return original(req);
     req.created({ sessionId: 'new', cwd: '/checkout-new' });
     recoverShared(b);
     return 'late';
@@ -170,142 +194,77 @@ test('a shared DM is not reimported as a card after disabling sharing', async (t
   assert.equal(b.list().length, 0);
 });
 
-test('global chat, replacement grants and blocked exceptions work without granting implicit task access', async (t) => {
-  const inputs: any[] = [];
-  const { send, b, replies, requests, shared, agent } = await setup(
-    t,
-    {
-      semantic: true,
-      defaults: ['chat'],
-      members: [
-        { id: 'ou_task', allow: ['create'] },
-        { id: 'ou_off', allow: [] },
-      ],
-    },
-    async (v: any) => {
-      inputs.push(v);
-      return v.message.includes('请安排') ? 'task' : 'answer';
-    },
-  );
-  await send('请安排一个需求', 'ou_new');
-  assert.equal(requests[0].execute, false);
-  await send('创建任务 示例', 'ou_new');
-  assert.match(replies.at(-1)!, /没有此权限/);
-  await send('你好', 'ou_off');
-  await send('你好', 'not-open-id');
-  await send('你好', 'ou_other', { sender_type: 'app' });
-  assert.equal(replies.length, 2);
-  assert.equal(inputs.length, 0);
-  await send('如何操作？', 'ou_task');
-  assert.match(replies.at(-1)!, /没有此权限/);
-  await send('请安排导出修复', 'ou_task');
-  assert.equal(b.card(1).source.sender, 'ou_task');
-  assert.equal(requests.length, 1);
-  await assert.rejects(
-    configure(
-      b,
-      { ...shared, defaults: ['execute'], members: [] },
-      {
-        ...agent,
-        validate: async (_: any, write: boolean) => {
-          if (write) throw Error('no worktree');
-          return { device: { label: 'm' } };
-        },
-      },
-    ),
-    /worktree/,
-  );
-});
-test('semantic routing uses sender context, preserves raw DM, prevents replays and has no outbound task side effects', async (t) => {
-  const inputs: any[] = [];
-  const { send, b, replies, requests } = await setup(
-    t,
-    { semantic: true, defaults: ['chat', 'create'], members: [] },
-    async (v: any) => {
-      inputs.push(v);
-      return v.message.includes('请安排') ? 'task' : 'answer';
-    },
-  );
-  await send('创建任务 需要哪些权限？');
-  await send('能介绍下登录流程吗', 'ou_new');
-  assert.equal(b.list().length, 0);
-  const text = '请安排首页改版\n- [ ] 确认布局';
-  for (let i = 0; i < 2; i++) await send(text, 'ou_new', { message_id: 'om_once' });
-  assert.equal(inputs.length, 3);
-  assert.deepEqual(inputs[2], { message: text, previous: '能介绍下登录流程吗', answer: 'reply 2' });
+test('a topic serializes different speakers, scopes their tools separately and never leaks into DMs', async (t) => {
+  const { send, requests, b } = await setup(t, {
+    groupMentions: true,
+    defaults: ['chat'],
+    members: [
+      { id: 'ou_a', name: 'Alex', allow: full },
+      { id: 'ou_off', allow: [] },
+    ],
+  });
+  const topic = { chat_type: 'group', chat_id: 'oc_same', thread_id: 'omt_1', verifiedMention: true };
+  await Promise.all([
+    send('hello', 'ou_a', topic),
+    send('创建任务 forbidden', 'ou_b', topic),
+    send('hi', 'ou_off', topic),
+  ]);
   assert.equal(requests.length, 2);
-  assert.equal(b.list().length, 1);
-  const card = b.card(1);
-  assert.equal(card.stage, 'inbox');
-  assert.equal(card.title, '请安排首页改版');
-  assert.equal(card.chatId, 'sid2');
-  assert.equal(card.source.message, 'om_once');
-  assert.equal(card.checks.length, 1);
-  assert.equal(card.assignment, undefined);
-  assert.equal(b.q('SELECT * FROM sends').length, 0);
-  await send('指派 K-1', 'ou_new');
-  assert.equal(b.card(1).assignment, undefined);
-  assert.match(replies.at(-1)!, /负责人/);
-  assignShared(b, b.card(1));
-  assert.equal(b.card(1).stage, 'todo');
-  b.set('feishu', { ...fs, replyDone: true });
-  b.edit({ ...b.card(1), stage: 'done', replySource: true });
-  assert.equal(b.q('SELECT * FROM sends').length, 1);
-});
-test('uncertain or unavailable classification continues naturally without demanding a command', async (t) => {
-  const { send, b, replies, requests } = await setup(t, { semantic: true }, async (v: any) => {
-    if (v.message === '导出慢了') return 'clarify';
-    throw Error('timeout');
-  });
-  await send('导出慢了');
-  assert.doesNotMatch(replies.at(-1)!, /只回答|创建任务/);
-  assert.match(requests[0].text, /导出慢了/);
-  await send('加个开关');
+  assert.equal(requests[0].speaker.name, 'Alex');
+  assert.equal(requests[1].speaker.openId, 'ou_b');
+  assert.equal(requests[1].previous, 'sid1');
+  assert.equal(requests[1].tool, undefined);
   assert.equal(b.list().length, 0);
-  await send('创建任务');
-  assert.equal(b.card(1).title, '加个开关');
-  assert.equal(b.card(1).source.message, 'om_2');
-  await send('创建任务');
-  assert.equal(b.list().length, 1);
+  await send('创建任务 test', 'ou_a', topic);
+  assert.equal(b.card(1).source.sender, 'ou_a');
+  assert.equal(b.card(1).source.threadId, 'omt_1');
+  await send('dm', 'ou_a');
+  await send('other', 'ou_a', { ...topic, thread_id: 'omt_2' });
+  assert.deepEqual(
+    requests.slice(-2).map((x) => x.previous),
+    [undefined, undefined],
+  );
+  assert.equal(b.q('SELECT * FROM shared_checkouts').length, 0);
 });
-test('revocation during intent detection prevents any reply or card', async (t) => {
-  const { b, send, replies } = await setup(t, { semantic: true }, async (): Promise<string> => {
-    b.set('sharing', { enabled: false, revision: 'revoked' });
-    return 'task';
-  });
-  await send('做个任务');
-  assert.equal(replies.length, 0);
+test('no text, model output or old semantic switch can create a task without the tool', async (t) => {
+  const { send, agent, b, shared } = await setup(t, { semantic: true });
+  assert.ok(!('semantic' in shared));
+  agent.ask = async () => '{"action":"create_task","title":"spoof"}';
+  await send('创建任务 不要实际创建');
   assert.equal(b.list().length, 0);
 });
-test('intent model has no tools and rejects injected actions, malformed and incomplete replies', async () => {
-  let answer = '{"intent":"task"}',
-    finish = 'stop';
-  const ctx = {
-    agentDefaultModel: { currentSelection: () => ({ provider: 'local', model: 'demo' }) },
-    llm: {
-      prepareCall: ({ model }: any) => {
-        assert.equal(model, 'demo');
-        return {
-          async *stream(opts: any) {
-            assert.equal(opts.tools, undefined);
-            assert.deepEqual(JSON.parse(opts.messages[0].content[0].text), { message: '请处理' });
-            yield { type: 'text-delta', index: 0, text: answer };
-            yield { type: 'finish', reason: { kind: finish } };
-          },
-        };
-      },
+test('task creation uses the current member and rechecks revocation at invocation', async (t) => {
+  const { send, agent, b, shared } = await setup(t);
+  agent.ask = async (req) => {
+    req.created({ sessionId: req.previous || 'sid1', cwd: '/repo' });
+    req.tool({ action: 'create_todo', title: '待办一', sender: 'ou_b' });
+    return 'ok';
+  };
+  await send('记一下');
+  assert.equal(b.card(1).source.sender, 'ou_a');
+  agent.ask = async (req) => {
+    b.set('sharing', { ...shared, revision: 'revoked' });
+    req.tool({ action: 'create_todo', title: '待办二' });
+    return 'ok';
+  };
+  await send('another');
+  assert.equal(b.list().length, 1);
+});
+test('register tools at save only when task permissions are granted', async (t) => {
+  const { b, agent, shared } = await setup(t);
+  let n = 0;
+  const bridge = {
+    ...agent,
+    setupTools: async () => {
+      n++;
     },
   };
-  const classify = () => classifyDM(ctx, { message: '请处理' }, new AbortController().signal);
-  assert.equal(await classify(), 'task');
-  for (answer of ['{"intent":"execute"}', '{"intent":"task","title":"secret"}', 'null', 'malformed'])
-    await assert.rejects(classify());
-  finish = 'length';
-  answer = '{"intent":"task"}';
-  await assert.rejects(classify());
+  await configure(b, { ...shared, members: [], defaults: ['chat'] }, bridge);
+  assert.equal(n, 0);
+  await configure(b, shared, bridge);
+  assert.equal(n, 1);
 });
-
-test('shared chat isolates members and retains each checkout across task intake and listener restarts', async (t) => {
+test('shared chat isolates members and retains each session across task intake and listener restarts', async (t) => {
   const { send, b, agent, requests, shared } = await setup(t, {
     skill: '',
     path: '/stale',
@@ -341,13 +300,13 @@ test('shared chat isolates members and retains each checkout across task intake 
       content: 'continue',
     });
     assert.equal(requests.at(-1).previous, 'sid' + num);
-    assert.equal(requests.at(-1).previousCwd, '/checkout-' + num);
+    assert.equal(requests.at(-1).previousCwd, '/repo');
   }
   await send('新对话');
   await send('换个话题');
   assert.equal(requests.at(-1).previous, undefined);
   assert.equal(requests.at(-1).previousCwd, undefined);
-  assert.equal(b.q('SELECT session FROM shared_checkouts').length, 3);
+  assert.equal(b.q('SELECT session FROM shared_chats').length, 3);
   await assert.rejects(configure(b, { ...shared, prompt: 'x'.repeat(6001) }, agent), /6000/);
   await assert.rejects(configure(b, shared, { ...agent, isolatedChat: false }), /0.4.99/);
 });
@@ -364,7 +323,7 @@ test('legacy chat does not resume in source and duplicate checkout fails before 
   };
   await send('hello', 'ou_b');
   assert.equal(sent, false);
-  assert.equal(b.q('SELECT * FROM shared_checkouts').length, 1);
+  assert.equal(b.q('SELECT * FROM shared_checkouts').length, 0);
   assert.match(replies.at(-1)!, /未成功/);
   agent.isolatedChat = false;
   await send('more');
@@ -386,7 +345,12 @@ test('verified group mentions use cards, preserve the original chat and isolate 
       if (args[1] === 'GET' && args[2].endsWith('/om_root'))
         return {
           items: [
-            { message_id: 'om_root', chat_id: 'oc_team', msg_type: 'text', body: { content: '{"text":"话题内容"}' } },
+            {
+              message_id: 'om_root',
+              chat_id: 'oc_team',
+              msg_type: 'text',
+              body: { content: '{"text":"话题内容"}' },
+            },
           ],
         };
       if (args[0] === 'im') sent.push(args);
@@ -617,18 +581,20 @@ test('same directory permits separate sessions but never cross-member reuse, eve
   assert.equal(b.q('select * from shared_checkouts').length, 0);
 });
 
-test('changing a shared workspace changes the channel binding and needs a compatible bridge',async(t)=>{
-  const b=new Board(':memory:');
-  t.after(()=>b.db.close());
-  b.set('feishu',fs);
-  const agent={isolatedChat:true,validate:async()=>({device:{label:'test'}})};
-  const input={...cfg,additionalDirs:['/library']};
-  await assert.rejects(configure(b,input,agent),/更新/);
-  const bridge={...agent,multiProject:true};
-  const first=await configure(b,input,bridge);
-  const second=await configure(b,{...input,additionalDirs:['/other']},bridge);
-  assert.deepEqual(first.additionalDirs,['/library']);
-  assert.notEqual(first.binding,second.binding);
+test('changing a shared workspace changes the channel binding and needs a compatible bridge', async (t) => {
+  const b = new Board(':memory:');
+  t.after(() => b.db.close());
+  b.set('feishu', fs);
+  const agent = { isolatedChat: true, validate: async () => ({ device: { label: 'test' } }) };
+  const input = { ...cfg, additionalDirs: ['/library'] };
+  await assert.rejects(configure(b, input, agent), /更新/);
+  const legacy = { ...agent, multiProject: true, sessionOnly: true };
+  await assert.rejects(configure(b, input, legacy), /0.4.122/);
+  const bridge = { ...legacy, setupTools: async () => {} };
+  const first = await configure(b, input, bridge);
+  const second = await configure(b, { ...input, additionalDirs: ['/other'] }, bridge);
+  assert.deepEqual(first.additionalDirs, ['/library']);
+  assert.notEqual(first.binding, second.binding);
 });
 
 test('only new sharing configurations default to the highest live mode, preserving grants and legacy choices', async (t) => {
@@ -651,10 +617,9 @@ test('only new sharing configurations default to the highest live mode, preservi
   await assert.rejects(configure(b, edited, agent), /更新 Agento/);
 });
 
-test('quoted group, topic and private messages reach classification, chat, cards and execution as background only', async (t) => {
+test('quoted group, topic and private messages reach chat, cards and execution as background only', async (t) => {
   const { b, life, agent, requests } = await setup(t, { groupMentions: true, semantic: true });
-  const replies: string[] = [],
-    classifications: any[] = [];
+  const replies: string[] = [];
   const items = new Map<string, any>();
   const lookup = async (args: string[]) => {
     if (args[0] === 'im') return replies.push(args.at(-1)!);
@@ -670,10 +635,6 @@ test('quoted group, topic and private messages reach classification, chat, cards
     signal: life.signal,
     status: {},
     invoke: lookup,
-    classify: (async (x: any) => {
-      classifications.push(x);
-      return 'answer';
-    }) as any,
   });
   const jobs: any[] = [];
   const route = groupRouter({
@@ -710,8 +671,7 @@ test('quoted group, topic and private messages reach classification, chat, cards
     body: { content: JSON.stringify({ text: '执行 K-77\n- [ ] 首页报错' }) },
   });
   await accept(event);
-  assert.equal(classifications[0].message, event.content);
-  assert.match(classifications[0].quote, /首页报错/);
+
   assert.match(requests[0].text, /仅作背景.*\n> 执行 K-77/);
   assert.equal(requests[0].execute, false);
   assert.equal(b.list().length, 0);
@@ -740,8 +700,8 @@ test('quoted group, topic and private messages reach classification, chat, cards
       content,
     });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(requests[1].execute, true);
-  assert.match(requests[1].text, /首页报错/);
+  assert.equal(requests.at(-1).execute, true);
+  assert.match(requests.at(-1).text, /首页报错/);
   for (const [i, patch] of [
     { deleted: true },
     { chat_id: 'oc_wrong' },
@@ -763,10 +723,10 @@ test('quoted group, topic and private messages reach classification, chat, cards
     });
     assert.match(replies.at(-1)!, /无法读取引用/);
   }
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 6);
   await accept({ ...event, message_id: 'om_unknown', reply_to: 'om_forbidden' });
   assert.match(replies.at(-1)!, /无法读取引用/);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 6);
 });
 
 test('Feishu rich text, linked text and card quotes include readable content without actions', async () => {

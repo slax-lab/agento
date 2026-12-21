@@ -71,6 +71,11 @@ export function transcript(messages: unknown, busy: boolean) {
           ...(when && { created_at: timestamp(when) }) });
       }
     }
+    if(raw.info && role==='assistant' && !m.error && typeof m.structured?.requestId==='string'){
+      items.push({type:'tool_call',name:'StructuredOutput',item_id:id+':structured',status:'ended',outcome:'completed',...toolInput(m.structured)});
+      if(m.structured.action==='answer' && typeof m.structured.answer==='string')
+        items.push({type:'assistant_message',item_id:id+':answer',text:m.structured.answer});
+    }
     if(Array.isArray(m.summary?.diffs)){
       const changes=m.summary.diffs.filter((d:any)=>typeof d?.file==='string'&&typeof d.after==='string'&&typeof d.before==='string'&&!items.some(i=>i.acpDiffs?.some((x:any)=>x.path===d.file)));
       if(changes.length)items.push({type:'file_change',item_id:id+':diff',status:'ended',outcome:'completed',acpDiffs:changes.map((d:any)=>({path:d.file,oldText:d.status==='added'?null:d.before,newText:d.after}))});

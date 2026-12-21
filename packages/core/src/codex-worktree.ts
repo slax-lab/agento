@@ -43,3 +43,43 @@ export async function newCheckout(stream: AppStream, cwd: string, nonce: string)
   if (!file.isFile || file.isSymlink) throw Error('无法确认新 worktree');
   return path;
 }
+
+export async function removeCheckout(stream: AppStream, cwd: string, path: string) {
+  const base = cwd.slice(0, cwd.lastIndexOf('/')) + '/agento-';
+  if (!path.startsWith(base) || !/^[a-f\d-]{36}\/checkout$/i.test(path.slice(base.length)))
+    throw Error('工作树路径已变化');
+  const parent = path.slice(0, -9);
+  for (const dir of [parent, path, cwd + '/.git']) {
+    const meta = await stream.rpc('fs/getMetadata', { path: dir });
+    if (!meta.isDirectory || meta.isSymlink) throw Error('工作树目录已变化');
+  }
+  const git = async (...args: string[]) => {
+    const result = await stream.rpc(
+      'command/exec',
+      {
+        command: ['git', '-c', 'core.hooksPath=/dev/null', ...args],
+        cwd,
+        timeoutMs: 60000,
+        outputBytesCap: 4096,
+        sandboxPolicy: {
+          type: 'workspaceWrite',
+          networkAccess: false,
+          excludeTmpdirEnvVar: true,
+          excludeSlashTmp: true,
+          writableRoots: [parent, cwd + '/.git/worktrees'],
+        },
+      },
+      65000,
+    );
+    if (result.exitCode !== 0 || typeof result.stdout !== 'string') throw Error('无法确认工作树');
+    return result.stdout.trim();
+  };
+  if (
+    (await git('-C', path, 'status', '--porcelain', '--ignored', '--untracked-files=all')) ||
+    (await git('-C', path, 'rev-list', '-1', 'HEAD', '--not', '--branches', '--remotes'))
+  )
+    throw Error('临时工作树仍有改动');
+  await git('worktree', 'remove', path);
+  // Remove only the empty container, never recursively.
+  await stream.rpc('fs/remove', { path: parent, recursive: false, force: false }).catch(() => {});
+}

@@ -56,7 +56,7 @@ export async function quotedMessage(m, invoke, signal) {
     const item = await read(id);
     if (item && (!m.thread_id || !item.thread_id || item.thread_id === m.thread_id)) {
       const text = render(item);
-      if (text) return text;
+      if (text) return /^ou_[\w-]+$/.test(item.sender?.id) ? '引用发言人 '+item.sender.id+'\n'+text : text;
     }
   } catch {
     signal.throwIfAborted();

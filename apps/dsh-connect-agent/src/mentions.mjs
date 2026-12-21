@@ -78,7 +78,7 @@ export function groupRouter({ resolveBot, invoke, signal, status, accept, collec
     )
       return collect(m);
     // Preserve the ordering of follow-ups without blocking on generation.
-    const key = m.sender_id;
+    const key = m.chat_id;
     const job = (pending.get(key) || Promise.resolve())
       .then(() => {
         signal.throwIfAborted();

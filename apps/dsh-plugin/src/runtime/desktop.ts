@@ -71,6 +71,7 @@ const session = (row: HubSession): Session => ({
   cwd: row.cwd,
   updated_at: row.updatedAt,
   last_prompt: row.preview,
+  ...(row.delegated && {metadata:{agento_shared:true}}),
   activity: row.isRunning ? 'turn' : 'idle',
   user_message_at: row.userMessageAt,
   pending_interaction: row.pendingKind,
@@ -474,6 +475,9 @@ export class DesktopHost {
       };
     }
     if (write) {
+      if(op==='setupTaskTools' && !native){
+        return this.command('setupTaskTools',{deviceId:d.id,verifyOnly:!rights.manage});
+      }
       if (op === 'workspaces' && api.namedWorkspaces) return api.namedWorkspaces(d.remoteId);
       if (op === 'folders') {
         if (!native && !isLocal(d.provider)) {
@@ -506,6 +510,7 @@ export class DesktopHost {
         return session(
           await this.command('create', {
             forwarded: true,
+            sharedTool: p.sharedTool===true,delegated:p.delegated===true,
             dispatch: p.dispatch === true,
             deviceId: d.id,
             cwd: !p.cwd && agentProfile(d).projectOptional ? '' : projectPath(p.cwd),
@@ -516,6 +521,7 @@ export class DesktopHost {
             model: p.model,
           }),
         );
+      if (op==='releaseWorktree' && this.sharing && !native)return this.sharing(op,{peer,deviceId:d.id,lease:p.lease});
       if ((op === 'sharingOptions' || op === 'newWorktree') && this.sharing && !native) {
         const resume = p.resume && this.hub.session(JSON.stringify([d.provider, d.remoteId, p.resume.id]));
         if (p.resume && (!resume || resume.deviceId !== d.id || resume.cwd !== p.resume.cwd))
@@ -530,6 +536,7 @@ export class DesktopHost {
           permission: p.permission,
           additionalDirs: p.additionalDirs,
           includeSkills: p.includeSkills === true,
+          temporary:p.temporary===true,peer,
         });
         return result.row ? { ...result, row: session(result.row) } : result;
       }
@@ -554,9 +561,12 @@ export class DesktopHost {
       throw Error('共享权限已变更');
     if (row.deviceId !== d.id || row.remoteId !== p.id) throw Error('会话与配对设备不匹配');
     const id = row.remoteId;
+    if(write && !native && (op==='finishTaskTool'||op==='resumeTaskTools'))
+      return this.command(op,{key:row.id,messageId:p.messageId,sharedPeer:peer});
     if (p.sessionWrite === 1) {
       if (!write || native || !this.writeSession || !isSessionWrite(op)) throw Error('未开放该会话操作');
       const args = hostWrite(op, row.id, p.input, p.lead === true, dispatch);
+      if(op==='send' && p.input?.sharedRights)Object.assign(args,{sharedRights:p.input.sharedRights,sharedPeer:peer});
       const result = await this.writeSession(op, args, () => {
         if (JSON.stringify(this.relay.scope(peer)) !== JSON.stringify(scope)) throw Error('共享权限已变更');
         this.target(d.id);
@@ -1290,6 +1300,8 @@ export class DesktopAgent implements ChatAgent {
       workspaceId: options.workspaceId,
       additionalDirs: options.workspaceRoots?.slice(1),
       dispatch: options.remoteTools === true,
+      ...(options.taskTool && {sharedTool:true}),
+      ...(options.sharedSession && {delegated:true}),
     });
   }
   namedWorkspaces(device: string) {

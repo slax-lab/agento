@@ -11,7 +11,7 @@ export type SendOptions = { lead?: boolean; workspaceName?: string; workspaceId?
 export type SessionAction = 'archive' | 'delete' | 'fork' | 'rename';
 export type ReviewTarget = { type: 'uncommittedChanges' } | { type: 'baseBranch'; branch: string } | { type: 'commit'; sha: string; title?: string } | { type: 'custom'; instructions: string };
 export type MCPServer = { name: string; type: 'http'; url: string; headers: { name: string; value: string }[] };
-export type CreateOptions = { workspaceName?: string; workspaceId?: string; workspaceRoots?: string[]; permission?: string; model?: string; remoteTools?: boolean; mcpServers?: MCPServer[] };
+export type CreateOptions = { workspaceName?: string; workspaceId?: string; workspaceRoots?: string[]; permission?: string; model?: string; remoteTools?: boolean; sharedSession?:boolean; taskTool?: {name:string; description:string; inputSchema:object}; mcpServers?: MCPServer[] };
 export type DeviceOptions = { selectProject?: boolean; goal?: boolean; namedWorkspaces?: boolean; multiProject?: boolean; permissions?: AgentCapabilities['permissions']; actions: SessionAction[]; models: ModelOption[]; defaults?: { model?: string; effort?: string; permission?: string }; workspace: boolean; dispatch: boolean; note?: string };
 export const dispatchInstructions = 'You are the lead Agent. Only on an explicit user @Agent or named agent mention, use the agent-connect MCP agent_connect tool. Discover targets, request one task per job using its exact device and project, and wait for the result or report background status. Never forward secrets or unrelated messages.';
 export interface ChatAgent {

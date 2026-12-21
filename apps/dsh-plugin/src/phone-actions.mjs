@@ -94,7 +94,7 @@ export async function phoneAction(source, method, input) {
       source.invalidateGroups();
     }
   }
-  const keys = (ids) => ids.map((k) => source.rows.get(k)?.row.id).filter(Boolean);
+  const keys = (ids) => ids.filter(id=>!source.hidden?.(id)).map((k) => source.rows.get(k)?.row.id).filter(Boolean);
   const { prefs, pins } = sharedLayout(source);
   const folders = (visibleView(prefs).folders || []).map((f) => ({
     workspaceId: folderPrefix + f.id,

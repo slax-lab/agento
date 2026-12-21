@@ -272,7 +272,7 @@ test('chat-only shares can create and resume separate Codex or Kimi sessions wit
     assert.equal(created.length, 1);
     assert.equal(created[0].cwd, cfg.cwd);
     assert.equal(created[0].permission, provider === 'kimi' ? 'manual' : 'read-only');
-    await assert.rejects(ask({ config: cfg, execute: true }), /执行权限/);
+    await assert.rejects(ask({ config: cfg, execute: true }), /临时工作树/);
     await assert.rejects(ask({ config: cfg, previous: sessionId('new'), previousCwd: '/other' }));
     assert.equal(sent.length, 2);
   }
@@ -333,65 +333,91 @@ test('shared picker tracks Codex discovery and never offers a cached project bef
 
 test('multi-project execution uses only fresh checkouts and fails closed on partial results', async () => {
   for (const extra of ['/tmp/new-b', '/tmp/b', undefined]) {
-    const {ask,source,sent,created} = setup();
+    const { ask, source, sent, created } = setup();
     const call = source.call;
-    source.call = async (op,p) => {
-      if(op==='newWorktree') {
-        assert.deepEqual(p.additionalDirs,['/tmp/b']);
-        return {cwd:'/tmp/new',additionalDirs:extra?[extra]:[]};
+    source.call = async (op, p) => {
+      if (op === 'newWorktree') {
+        assert.deepEqual(p.additionalDirs, ['/tmp/b']);
+        return { cwd: '/tmp/new', additionalDirs: extra ? [extra] : [] };
       }
-      const result=await call(op,p);
-      if(op==='sharingOptions') result.multiProject=true;
+      const result = await call(op, p);
+      if (op === 'sharingOptions') result.multiProject = true;
       return result;
     };
-    const result=ask({config:{...config,additionalDirs:['/tmp/b']},execute:true});
-    if(extra==='/tmp/new-b'){
+    const result = ask({ config: { ...config, additionalDirs: ['/tmp/b'] }, execute: true });
+    if (extra === '/tmp/new-b') {
       await result;
-      assert.deepEqual(created[0].additionalDirs,[extra]);
-      assert.deepEqual(sent[0].options.workspaceRoots,['/tmp/new',extra]);
+      assert.deepEqual(created[0].additionalDirs, [extra]);
+      assert.deepEqual(sent[0].options.workspaceRoots, ['/tmp/new', extra]);
     } else {
-      await assert.rejects(result,/worktree/);
-      assert.equal(sent.length,0);
-      assert.equal(created.length,0);
+      await assert.rejects(result, /worktree/);
+      assert.equal(sent.length, 0);
+      assert.equal(created.length, 0);
     }
   }
 });
 
 test('multi-project read only shares cannot silently downgrade or resume with different directories', async () => {
-  const {ask,source,sent,created}=setup();
-  const cfg={...config,additionalDirs:['/tmp/docs'],sessionOnly:true};
-  await assert.rejects(ask({config:cfg}),/多项目/);
-  const call=source.call;
-  source.call=async(op,p)=>{
-    const result=await call(op,p);
-    if(op==='sharingOptions') result.multiProject=true;
+  const { ask, source, sent, created } = setup();
+  const cfg = { ...config, additionalDirs: ['/tmp/docs'], sessionOnly: true };
+  await assert.rejects(ask({ config: cfg }), /多项目/);
+  const call = source.call;
+  source.call = async (op, p) => {
+    const result = await call(op, p);
+    if (op === 'sharingOptions') result.multiProject = true;
     return result;
   };
-  await ask({config:cfg});
-  assert.deepEqual(created[0].additionalDirs,cfg.additionalDirs);
-  await assert.rejects(ask({config:cfg,previous:sessionId('new'),previousCwd:cfg.cwd,previousAdditionalDirs:['/tmp/b']}),/变化/);
-  assert.equal(sent.length,1);
+  await ask({ config: cfg });
+  assert.deepEqual(created[0].additionalDirs, cfg.additionalDirs);
+  await assert.rejects(
+    ask({
+      config: cfg,
+      previous: sessionId('new'),
+      previousCwd: cfg.cwd,
+      previousAdditionalDirs: ['/tmp/b'],
+    }),
+    /变化/,
+  );
+  assert.equal(sent.length, 1);
 });
 
 test('Kanban separates projects and dispatch targets from a multi-agent desktop pair', async () => {
-  const {source} = setup();
-  const devices = ['kimi-local','codex-local','opencode','claude','hermes-local'].map(hostName => ({
-    provider:'relay', hostName, id:'relay/'+hostName, remoteId:'peer:'+hostName,
-    name:'Studio', status:'online', access:'ready', browseOnly:false
+  const { source } = setup();
+  const devices = ['kimi-local', 'codex-local', 'opencode', 'claude', 'hermes-local'].map((hostName) => ({
+    provider: 'relay',
+    hostName,
+    id: 'relay/' + hostName,
+    remoteId: 'peer:' + hostName,
+    name: 'Studio',
+    status: 'online',
+    access: 'ready',
+    browseOnly: false,
   }));
-  source.updateIndex({devices,sessions:devices.map(d=>({
-    id:d.id+'/demo', remoteId:'demo', deviceId:d.id, cwd:'/project/'+d.hostName
-  }))});
+  source.updateIndex({
+    devices,
+    sessions: devices.map((d) => ({
+      id: d.id + '/demo',
+      remoteId: 'demo',
+      deviceId: d.id,
+      cwd: '/project/' + d.hostName,
+    })),
+  });
   const shared = sharedAgent(source);
   const targets = await shared.devices();
-  assert.deepEqual(targets.map((d:{agent:string})=>d.agent),['Kimi Code','Codex','OpenCode','Claude Code']);
+  assert.deepEqual(
+    targets.map((d: { agent: string }) => d.agent),
+    ['Kimi Code', 'Codex', 'OpenCode', 'Claude Code'],
+  );
   for (const d of targets) {
-    assert.deepEqual(d.projects,['/project/'+d.sourceProvider]);
-    assert.equal((await shared.options({deviceId:d.id,cwd:d.projects[0]})).device.id,d.id);
+    assert.deepEqual(d.projects, ['/project/' + d.sourceProvider]);
+    assert.equal((await shared.options({ deviceId: d.id, cwd: d.projects[0] })).device.id, d.id);
   }
-  devices[1].browseOnly=true;
-  await assert.rejects(shared.options({deviceId:devices[1].id,cwd:'/project/codex-local'}),/连接/);
-  assert.deepEqual((await shared.devices()).map((d:{agent:string})=>d.agent),['Kimi Code','OpenCode','Claude Code']);
+  devices[1].browseOnly = true;
+  await assert.rejects(shared.options({ deviceId: devices[1].id, cwd: '/project/codex-local' }), /连接/);
+  assert.deepEqual(
+    (await shared.devices()).map((d: { agent: string }) => d.agent),
+    ['Kimi Code', 'OpenCode', 'Claude Code'],
+  );
 });
 
 for (const provider of ['claude']) {
@@ -419,26 +445,36 @@ test('shared OpenCode recognizes its expanded skill arguments and refuses unrela
   const { ask, device, source } = setup();
   device.provider = 'opencode';
   const saved = source.call;
-  const prefix = 'skill instructions\n\nBase directory for this skill: /tmp/new/.opencode/skills/ui\nRelative paths in this skill (e.g., scripts/, references/) are relative to this base directory.\n\n';
-  let failed=false;
-  source.call = async (op,p) => {
-    const result = await saved(op,p);
-    if(op==='send'){
+  const prefix =
+    'skill instructions\n\nBase directory for this skill: /tmp/new/.opencode/skills/ui\nRelative paths in this skill (e.g., scripts/, references/) are relative to this base directory.\n\n';
+  let failed = false;
+  source.call = async (op, p) => {
+    const result = await saved(op, p);
+    if (op === 'send') {
       const state = source.acquire('new').thread.history.conversation;
-      state.turns = transcript([
-        {info:{id:'msg_1',role:'user'},parts:[{type:'text',text:prefix+p.text}]},
-        {info:{id:'msg_2',role:'assistant',...(failed&&{error:{name:'APIError'}})},parts:[{type:'text',text:'skill answer'}]},
-      ],false);
+      state.turns = transcript(
+        [
+          { info: { id: 'msg_1', role: 'user' }, parts: [{ type: 'text', text: prefix + p.text }] },
+          {
+            info: { id: 'msg_2', role: 'assistant', ...(failed && { error: { name: 'APIError' } }) },
+            parts: [{ type: 'text', text: 'skill answer' }],
+          },
+        ],
+        false,
+      );
     }
     return result;
   };
   assert.equal(await ask(), 'skill answer');
-  const other='unrelated\n\n[Agento fake]';
-  assert.equal(sharedPrompt(device,'ui',other),other);
-  assert.equal(sharedPrompt({provider:'relay',sourceProvider:'opencode'},'ui',prefix+'test'),'test');
-  source.acquire('new').thread.history.conversation.turns=[];
-  failed=true;
-  await assert.rejects(ask(),/未成功结束/);
+  const other = 'unrelated\n\n[Agento fake]';
+  assert.equal(sharedPrompt(device, 'ui', other), other);
+  assert.equal(
+    sharedPrompt({ provider: 'relay', sourceProvider: 'opencode' }, 'ui', prefix + 'test'),
+    'test',
+  );
+  source.acquire('new').thread.history.conversation.turns = [];
+  failed = true;
+  await assert.rejects(ask(), /未成功结束/);
 });
 
 test('native workspace permissions apply to creation, follow-ups and task checkouts on direct and forwarded shares', async () => {
@@ -492,4 +528,70 @@ test('unsupported saved modes fail before sending and never fall back to a diffe
   await assert.rejects(ask({ config: { ...config, runtimePermission: 'full-access' } }), /权限/);
   assert.equal(created.length, 0);
   assert.equal(sent.length, 0);
+});
+
+test('shared topic sends only current speaker rights and returns a tool request once', async () => {
+  const { ask, source, created, sent } = setup();
+  const call = source.call;
+  const seen: any[] = [];
+  source.call = async (op, p) => {
+    if (op === 'finishTaskTool') {
+      assert.equal(p.messageId, sent[0].messageId);
+      return { action: 'create_todo', title: 'Review' };
+    }
+    return call(op, p);
+  };
+  await ask({
+    config: { ...config, sessionOnly: true, defaults: ['create'] },
+    speaker: { openId: 'ou_a', permissions: ['create'] },
+    tool: (args: any) => seen.push(args),
+  });
+  assert.deepEqual(seen, [{ action: 'create_todo', title: 'Review' }]);
+  assert.equal(created[0].sharedTool, true);
+  assert.equal(created[0].cwd, config.cwd);
+  assert.match(sent[0].text, /ou_a/);
+  assert.deepEqual(sent[0].sharedRights, ['create']);
+});
+
+test('the previous Kimi host without MCP can still chat and cannot submit a task', async () => {
+  const { ask, source, device, sent } = setup();
+  device.provider = 'kimi';
+  const call = source.call;
+  source.call = async (op, p) =>
+    op === 'sharingOptions' ? { ...(await call(op, p)), taskToolsReady: false } : call(op, p);
+  assert.equal(
+    await ask({
+      config: { ...config, sessionOnly: true, defaults: ['create'] },
+      speaker: { openId: 'ou_a', permissions: ['create'] },
+      tool: () => assert.fail(),
+    }),
+    'answer',
+  );
+  assert.match(sent[0].text, /重新保存/);
+  assert.equal(sent[0].sharedRights, undefined);
+});
+
+test('only code execution checks out a worktree and hands its lease back on completion', async () => {
+  for (const worktree of [true, false]) {
+    const { ask, source, created } = setup();
+    const call = source.call;
+    const records: string[] = [];
+    source.call = async (op, p) => {
+      if (op === 'newWorktree') {
+        assert.equal(p.temporary, true);
+        return { cwd: '/tmp/new', lease: 'temporary' };
+      }
+      if (op === 'releaseWorktree') {
+        assert.deepEqual(p, { deviceId: 'd', lease: 'temporary' });
+        return;
+      }
+      return call(op, p);
+    };
+    assert.equal(
+      await ask({ worktree, execute: true, cleaned: (msg: string) => records.push(msg) }),
+      'answer',
+    );
+    assert.equal(created[0].cwd, worktree ? '/tmp/new' : config.cwd);
+    assert.deepEqual(records, worktree ? ['已清理临时工作树'] : []);
+  }
 });

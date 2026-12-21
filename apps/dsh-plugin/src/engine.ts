@@ -1,7 +1,7 @@
 import { isSessionWrite, sessionWrites } from './runtime/desktop-actions';
 import { requireWritable } from '@agento/core/presence';
 import { NativeDesktop } from './runtime/desktop-dsh';
-import { sharing } from './runtime/sharing';
+import { sharing, releaseWorktree } from './runtime/sharing';
 import { recentWork } from './agent-activity.mjs';
 import { desktopActivity, activityRequest } from './runtime/desktop-activity';
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
@@ -401,6 +401,7 @@ async function dispatch(method: string, params: any, recheck?: () => void) {
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   // Host-only operation. Never expose this as a renderer studio action.
+  if(method==='releaseWorktree')return releaseWorktree(params);
   if (method === 'sharingOptions' || method === 'newWorktree') return sharing(method, params);
   if (method === 'codexFile') {
     const row = hub.session(params.key), device = hub.device(row.deviceId);
@@ -707,8 +708,9 @@ const commands = new Set([
   'desktopAutomation',
   'phoneState', 'pairedComputers',
   'codexFile',
+  'setupTaskTools','finishTaskTool','resumeTaskTools',
   'sharingOptions',
-  'newWorktree',
+  'newWorktree','releaseWorktree',
   'kimiAttachment', 'dshAttachment',
   'mapModel',
   'codexAccounts',
@@ -752,7 +754,7 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
         }
         if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
         if (method === 'mapModel') return env.usage.map(p);
-        if (method === 'phoneGroups') return phoneBridge.refresh();
+        if (method === 'phoneGroups') return phoneBridge.refresh(p);
         if(method==='remoteSchedule'){
           const d=hub.device(p.deviceId);
           if(agentProfile(d).protocol!=='dsh'||d.status!=='online'||d.access!=='ready')throw Error('远程 DSH 未连接');

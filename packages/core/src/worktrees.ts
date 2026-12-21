@@ -1,7 +1,7 @@
 // Host-only Git adapter, used by the native DSH runner and local CLI providers.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { realpath, mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { realpath, mkdtemp, mkdir, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, basename, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -69,5 +69,22 @@ export async function createCheckouts(originals: string[], home = homedir()) {
       await rm(dirname(path), { recursive: true, force: true }).catch(() => {});
     }
     throw e;
+  }
+}
+
+// Never force removal. A detached commit must be reachable outside this
+// checkout, and even ignored files count as user data.
+export async function removeCheckouts(roots: string[], trees: string[], home = homedir()) {
+  await verifyCheckouts(roots, trees, home);
+  for (const path of trees) {
+    if (
+      (await git(path, 'status', '--porcelain', '--ignored', '--untracked-files=all')) ||
+      (await git(path, 'rev-list', '-1', 'HEAD', '--not', '--branches', '--remotes'))
+    )
+      throw Error('临时工作树仍有改动');
+  }
+  for (const [i, path] of trees.entries()) {
+    await git(roots[i], 'worktree', 'remove', path);
+    await rmdir(dirname(path)).catch(() => {});
   }
 }

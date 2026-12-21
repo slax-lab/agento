@@ -36,7 +36,7 @@ export class CodexAccounts {
       ...this.io, load: () => this.store.load(key), save: value => this.store.save(key, value),
     });
     client.useOnDemandThreads();
-    client.onRemoteTool = (env, thread, args) => this.onRemoteTool?.(this.deviceId(id, env), thread, args) ?? Promise.reject(Error('协作工具未启用'));
+    client.onRemoteTool = (env, thread, args, name) => this.onRemoteTool?.(this.deviceId(id, env), thread, args,name) ?? Promise.reject(Error('协作工具未启用'));
     client.onTitle = (env, thread, title) => this.onTitle?.(this.deviceId(id, env), thread, title);
     client.onReading = (env, frame) => this.onReading?.(this.deviceId(id, env), frame);
     client.onUsage = (env, frame) => this.onUsage?.(this.deviceId(id, env), frame);
@@ -213,6 +213,8 @@ export class CodexAccounts {
   lastCompletedTurn = this.route(c => c.lastCompletedTurn);
   sessionAction = this.route(c => c.sessionAction);
   checkWorktree = this.route(c => c.checkWorktree);
+  releaseWorktree = this.route(c => c.releaseWorktree);
+  checkExtraTree = this.route(c => c.checkExtraTree);
   newWorktree = this.route(c => c.newWorktree);
   workspaceSkills = this.route(c => c.workspaceSkills);
   createSession = this.route(c => c.createSession);

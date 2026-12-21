@@ -17,7 +17,7 @@ import { installMentions } from './native-mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { deviceOnline, requireWritable } from '@agento/core/presence';
-import { visiblePrompt } from '@agento/core/hub';
+import { visiblePrompt, delegatedPrompt } from '@agento/core/hub';
 import { originOf } from './origin.mjs';
 import { folderRoutes } from './folder-routes.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
@@ -177,7 +177,7 @@ export class SessionSource {
     if (!this.runtime || this.disposed || this.groupSync) return;
     this.groupSync = setTimeout(() => {
       this.groupSync = null;
-      if (!this.disposed) void this.runtime?.call('phoneGroups').catch(() => {});
+      if (!this.disposed) void this.runtime?.call('phoneGroups',{hidden:[...this.rows].filter(([id])=>this.hidden(id)).map(([,v])=>v.row.id),hideDelegated:enabled(this.preferences?.state,'hideDelegated')}).catch(() => {});
     }, 250).unref();
   }
   invalidateGroups() {
@@ -619,6 +619,7 @@ export class SessionSource {
   }
   updateIndex(snapshot) {
     this.index = snapshot;
+    this.recordDelegated(snapshot.sessions.filter(row=>row.delegated||delegatedPrompt(row.preview)||delegatedPrompt(row.title)).map(row=>this.rowIds.get(row.id)??sessionId(row.id)));
     const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
     const next = new Map(), changes = new Map();
     let changed = false;
