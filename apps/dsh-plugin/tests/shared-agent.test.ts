@@ -17,7 +17,7 @@ function setup() {
   const created: any[] = [],
     sent: any[] = [],
     released: string[] = [];
-  const conversation = { turns: [] as any[] };
+  const conversation = { turns: [] as any[], tasks: [] as any[] };
   let cwd = config.cwd;
   const source = {
     index: { devices: [device], sessions: [] },
@@ -78,7 +78,7 @@ function setup() {
       previous: undefined,
       ...p,
     });
-  return { ask, source, sent, created, released, device };
+  return { ask, source, sent, created, released, device, conversation };
 }
 test('shared dispatch binds native skill, scope and exact turn and releases reader', async () => {
   const { ask, sent, created, released } = setup();
@@ -194,6 +194,47 @@ test('Kimi binds the checkout session returned by the host, without creating a s
   assert.equal(sent[0].key, 'ki');
   assert.deepEqual(sent[0].options, { model: 'm', permission: 'manual' });
   assert.doesNotMatch(sent[0].text, /Skill|undefined/);
+});
+test('Kimi waits for turns resumed by background task notices before replying', async () => {
+  const { ask, source, device, conversation } = setup();
+  device.provider = 'kimi';
+  const invoke = source.call;
+  const notice = (id: string, text: string, status = 'ended') => ({
+    status,
+    outcome: status === 'ended' ? 'completed' : undefined,
+    turn_id: id,
+    items: [
+      { type: 'user_message', origin: { kind: 'task' }, text: '<notification>' },
+      { type: 'assistant_message', text },
+    ],
+  });
+  source.call = async (method, p) => {
+    if (method === 'newWorktree')
+      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
+    if (method !== 'send') {
+      const x = await invoke(method, p);
+      if (method === 'studio') x.cwd = '/tmp/kimi';
+      return x;
+    }
+    conversation.turns.push({
+      status: 'ended',
+      outcome: 'completed',
+      turn_id: '0',
+      items: [
+        { type: 'user_message', text: p.text },
+        { type: 'assistant_message', text: '正在复盘差异' },
+      ],
+    });
+    conversation.tasks = [{ task_id: 'bash-1', status: 'running' }];
+    setTimeout(() => conversation.turns.push(notice('1', '继续检查', 'running')), 50);
+    setTimeout(() => {
+      conversation.turns[1] = notice('1', '审查结论：无阻塞问题');
+      conversation.tasks = [];
+    }, 900);
+    return {};
+  };
+  const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
+  assert.equal(answer, '审查结论：无阻塞问题');
 });
 test('missing isolation, source checkout or unconfirmed Kimi session never triggers a chat', async () => {
   for (const scenario of ['unsupported', 'root', 'missing', 'mismatch']) {

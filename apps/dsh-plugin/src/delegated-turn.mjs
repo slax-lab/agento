@@ -26,10 +26,36 @@ function streamTurn(turns, start) {
   };
 }
 
-export function delegatedTurn(device, turns, matches) {
+// Kimi ends a turn while background tasks run, then resumes the same request
+// in turns opened by task notices. The request is done only when that chain
+// is idle and no main-agent task remains.
+export const prompt = (i) => user(i) && (!i.origin || ['user', 'skill', 'plugin_command'].includes(i.origin.kind));
+function kimiChain(turns, start, tasks) {
+  const chain = [turns[start]];
+  for (let i = start + 1; i < turns.length; i++) {
+    if (turns[i].items.some(prompt)) break;
+    chain.push(turns[i]);
+  }
+  const last = chain.at(-1);
+  const busy =
+    chain.some((t) => t.status === 'running') ||
+    (tasks || []).some((t) => (t.agent_id || 'main') === 'main' && t.status !== 'ended');
+  const failed = chain.find((t) => t.error || (t.outcome && t.outcome !== 'completed'));
+  return {
+    ...last,
+    ...(busy && { status: 'running' }),
+    ...(failed && { error: failed.error, outcome: failed.outcome }),
+    steps: chain.flatMap((t) => t.steps || []),
+    items: [...turns[start].items.filter(user), ...chain.flatMap((t) => t.items.filter((i) => !user(i)))],
+  };
+}
+
+export function delegatedTurn(device, turns, matches, tasks = undefined) {
   const start = turns.findIndex(matches);
   if (start < 0) return;
-  if (agentProfile(device).messageTurns) return streamTurn(turns, start);
+  const profile = agentProfile(device);
+  if (profile.messageTurns) return streamTurn(turns, start);
+  if (profile.protocol === 'kimi') return kimiChain(turns, start, tasks);
   return turns[start];
 }
 
@@ -49,9 +75,9 @@ export function messageProgress(source, sessionId, marker) {
   if (!thread.live || thread.closed) return { result: { status: '连接中断' } };
   const state = history.conversation;
   const matches = (t) => t.items.some((i) => user(i) && i.text?.startsWith(marker));
-  const turn = delegatedTurn(history.row, state.turns, matches);
+  const turn = delegatedTurn(history.row, state.turns, matches, state.tasks);
   if (!turn) return { result: null };
-  const ownTurn = matches(state.turns.findLast((t) => t.items.some(user)));
+  const ownTurn = matches(state.turns.findLast((t) => t.items.some(prompt)));
   if (turn.error || (turn.outcome && turn.outcome !== 'completed'))
     return { ownTurn, result: { status: '执行失败', stage: 'todo' } };
   if (turn.status === 'running')

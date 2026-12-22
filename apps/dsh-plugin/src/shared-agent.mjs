@@ -1,4 +1,4 @@
-import { sharedPrompt, delegatedTurn, finalReply as reply } from './delegated-turn.mjs';
+import { sharedPrompt, delegatedTurn, finalReply as reply, prompt } from './delegated-turn.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -241,7 +241,7 @@ export function sharedAgent(source) {
         if (
           conversation().turns.some((t) =>
             t.items.some(
-              (i) => i.type === 'user_message' && (!resume || !/^\[Agento [a-f0-9-]{36}\]/.test(body(i))),
+              (i) => prompt(i) && (!resume || !/^\[Agento [a-f0-9-]{36}\]/.test(body(i))),
             ),
           )
         )
@@ -318,6 +318,7 @@ export function sharedAgent(source) {
                   i.type === 'user_message' && (body(i).startsWith(marker) || i.prompt_ids?.includes(key)),
               ) ||
               (agentProfile(device).protocol === 'codex' && result?.origin && t.turn_id === result.origin),
+            state.tasks,
           );
           if (partial && !pending && turn?.status === 'running' && !turn.error) {
             const item = turn.items.at(-1);
