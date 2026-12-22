@@ -236,6 +236,48 @@ test('Kimi waits for turns resumed by background task notices before replying', 
   const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
   assert.equal(answer, '审查结论：无阻塞问题');
 });
+test('Kimi keeps waiting while an ended turn reports a pending continuation, even with no task listed', async () => {
+  const { ask, source, device, conversation } = setup();
+  device.provider = 'kimi';
+  const invoke = source.call;
+  source.call = async (method, p) => {
+    if (method === 'newWorktree')
+      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
+    if (method !== 'send') {
+      const x = await invoke(method, p);
+      if (method === 'studio') x.cwd = '/tmp/kimi';
+      return x;
+    }
+    conversation.turns.push({
+      status: 'ended',
+      outcome: 'completed',
+      continuation: 'turn',
+      turn_id: '0',
+      items: [
+        { type: 'user_message', text: p.text },
+        { type: 'assistant_message', text: '正在跑测试' },
+      ],
+    });
+    conversation.tasks = [];
+    setTimeout(
+      () =>
+        conversation.turns.push({
+          status: 'ended',
+          outcome: 'completed',
+          continuation: 'none',
+          turn_id: '1',
+          items: [
+            { type: 'user_message', text: '<notification>' },
+            { type: 'assistant_message', text: '审查结论：修改后再审' },
+          ],
+        }),
+      900,
+    );
+    return {};
+  };
+  const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
+  assert.equal(answer, '审查结论：修改后再审');
+});
 test('missing isolation, source checkout or unconfirmed Kimi session never triggers a chat', async () => {
   for (const scenario of ['unsupported', 'root', 'missing', 'mismatch']) {
     const { ask, source, sent, created, device } = setup();

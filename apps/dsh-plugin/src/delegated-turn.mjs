@@ -27,19 +27,25 @@ function streamTurn(turns, start) {
 }
 
 // Kimi ends a turn while background tasks run, then resumes the same request
-// in turns opened by task notices. The request is done only when that chain
-// is idle and no main-agent task remains.
+// in turns opened by task notices. An ended turn reports what follows in
+// `continuation`: "turn" or "background" means this request is not done.
+// Hosts that omit it fall back to the task list.
 export const prompt = (i) => user(i) && (!i.origin || ['user', 'skill', 'plugin_command'].includes(i.origin.kind));
+const pending = (t) => t.status === 'ended' && ['turn', 'background'].includes(t.continuation);
+const marked = (t) => t.items.some((i) => user(i) && /^\[Agento [a-f0-9-]{36}\]/.test(i.text || ''));
 function kimiChain(turns, start, tasks) {
   const chain = [turns[start]];
   for (let i = start + 1; i < turns.length; i++) {
-    if (turns[i].items.some(prompt)) break;
+    const prev = chain.at(-1);
+    if (marked(turns[i]) || (prev.continuation ? !pending(prev) : turns[i].items.some(prompt))) break;
     chain.push(turns[i]);
   }
   const last = chain.at(-1);
   const busy =
     chain.some((t) => t.status === 'running') ||
-    (tasks || []).some((t) => (t.agent_id || 'main') === 'main' && t.status !== 'ended');
+    pending(last) ||
+    (!last.continuation &&
+      (tasks || []).some((t) => (t.agent_id || 'main') === 'main' && t.status !== 'ended'));
   const failed = chain.find((t) => t.error || (t.outcome && t.outcome !== 'completed'));
   return {
     ...last,
