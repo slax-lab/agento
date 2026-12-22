@@ -377,9 +377,25 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
               ))}
             </div>
           )}
+          <fieldset disabled={!worktree}>
+            <Toggle
+              label="成员直接执行"
+              value={!!v.directRun}
+              onChange={(directRun) => patch({ directRun })}
+              hint={
+                worktree
+                  ? '有「执行」权限的成员发消息后，Agent 直接在此对话专属的工作树里审查、排查或修改，无需建卡、指派和放行。同一话题里仅能对话的成员使用另一段上下文。工作树不限制系统权限，请只把执行权授予可信成员。'
+                  : caps
+                    ? '该设备不支持独立工作树，无法直接执行。'
+                    : '选择设备和工作区后可开启。'
+              }
+            />
+          </fieldset>
           <small>
-            指派、执行还需你在对应任务中放行。独立目录不限制 Agent
-            的系统权限。只有审查、运行代码、修改项目或提 PR
+            {v.directRun
+              ? '看板任务的指派、执行仍需你在对应任务中放行。'
+              : '指派、执行还需你在对应任务中放行。'}
+            独立目录不限制 Agent 的系统权限。只有审查、运行代码、修改项目或提 PR
             的任务使用临时工作树，结束后仅清理已确认安全的目录。
           </small>
           <details>

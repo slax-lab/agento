@@ -80,6 +80,7 @@ export async function configure(b, input, agent, fs = b.bot(), id = '') {
     stream: input.stream !== false,
     reaction: input.reaction !== false,
     groupMentions: input.groupMentions === true,
+    directRun: input.directRun === true,
     sessionOnly: true,
     deviceId: clean(input.deviceId, 512),
     cwd: clean(input.cwd, 4096),
@@ -184,12 +185,16 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
   const scope = createHash('sha256')
     .update(JSON.stringify([cfg.id, cfg.binding, cfg.prompt, toolsEnabled]))
     .digest('hex');
-  const channelFor = (m) =>
+  // Members who may run work talk in their own checkout, apart from chat-only
+  // members of the same topic.
+  const direct = (member) => !!cfg.directRun && member.allow.includes('execute');
+  const channelFor = (m, run) =>
     'shared/v2/' +
     JSON.stringify([
       scope,
       m.chat_id,
       ...(m.chat_type === 'group' && m.thread_id ? ['topic', m.thread_id] : [m.chat_type, m.sender_id]),
+      ...(run ? ['run'] : []),
     ]);
   async function handle(m, member, output, channel) {
     const allowed = (k) => member.allow.includes(k);
@@ -216,12 +221,13 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
       return [
         ...(thread ? ['本话题共用一段对话，权限按发言人分别判断。'] : []),
         '我的任务 / 查看 K-编号',
+        ...(direct(member) ? ['直接说明要审查、排查或修改的内容，在独立工作树中处理'] : []),
         ...member.allow.map((k) => usage[k]),
         '负责人在看板中最终验收。',
       ].join('\n');
     if (input === '新对话') {
       if (!allowed('chat')) return denied;
-      b.tx(() => b.set(channel, {}));
+      b.tx(() => [false, true].forEach((run) => b.set(channelFor(m, run), {})));
       return thread ? '本话题已重置，所有成员将共用新对话。' : '下次提问将使用新的独立对话。';
     }
     if (input === '我的任务')
@@ -346,17 +352,26 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
     const view = /^查看\s*[Kk]-?(\d{1,10})$/.exec(input);
     if (view) return operate(view);
     if (!member.allow.some((k) => grants.includes(k))) return denied;
+    const run = direct(member);
     const history = b.setting(channel);
     const prior =
       history.sessionId &&
-      history.cwd === cfg.cwd &&
-      b.q(
-        'SELECT 1 FROM shared_chats WHERE device=? AND cwd=? AND session=? AND channel=?',
-        cfg.deviceId,
-        history.cwd,
-        history.sessionId,
-        channel,
-      ).length
+      (run
+        ? history.cwd !== cfg.cwd &&
+          b.q(
+            'SELECT 1 FROM shared_checkouts WHERE device=? AND cwd=? AND session=?',
+            cfg.deviceId,
+            history.cwd,
+            history.sessionId,
+          ).length
+        : history.cwd === cfg.cwd &&
+          b.q(
+            'SELECT 1 FROM shared_chats WHERE device=? AND cwd=? AND session=? AND channel=?',
+            cfg.deviceId,
+            history.cwd,
+            history.sessionId,
+            channel,
+          ).length)
         ? history
         : undefined;
     const quote = await quotedMessage(m, invoke, signal);
@@ -422,7 +437,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
       previousCwd: prior?.cwd,
       previousAdditionalDirs: prior?.additionalDirs,
       execute: false,
-      worktree: false,
+      worktree: run,
       speaker,
       tool: member.allow.some((k) => k !== 'chat')
         ? (args) => {
@@ -431,11 +446,11 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
         : undefined,
       text: withQuote(input, quote),
       partial: allowed('chat') ? output.partial : undefined,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(run ? 3600000 : 600000)]),
       created: ({ sessionId, cwd, additionalDirs }) => {
         current();
         b.tx(() => {
-          reserve(b, { ...cfg, sessionOnly: true }, { sessionId, cwd }, prior, channel);
+          reserve(b, { ...cfg, sessionOnly: !run }, { sessionId, cwd }, prior, run ? undefined : channel);
           b.set(channel, { sessionId, cwd, additionalDirs });
         });
       },
@@ -465,7 +480,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
     )
       return true;
     const output = botReply({ m, cfg, invoke, check, current, status });
-    const channel = channelFor(m);
+    const channel = channelFor(m, direct(member));
     const job = (queues.get(channel) || Promise.resolve())
       .then(async () => {
         await check();

@@ -34,7 +34,7 @@ async function setup(t: TestContext, changes = {}) {
       requests.push(req);
       req.created({
         sessionId: req.previous || 'sid' + requests.length,
-        cwd: req.worktree ? '/checkout-' + requests.length : req.config.cwd,
+        cwd: req.previousCwd || (req.worktree ? '/checkout-' + requests.length : req.config.cwd),
       });
       // Simulate the selected Agent's typed calls. No production code parses commands.
       const input = req.text.split('\n')[0];
@@ -225,6 +225,49 @@ test('a topic serializes different speakers, scopes their tools separately and n
     [undefined, undefined],
   );
   assert.equal(b.q('SELECT * FROM shared_checkouts').length, 0);
+});
+test('direct run lets executors work in their own checkout while chat-only members stay in chat', async (t) => {
+  const plain = await setup(t, { groupMentions: true });
+  assert.equal(plain.shared.directRun, false);
+  await plain.send('审查 PR');
+  assert.equal(plain.requests[0].worktree, false);
+
+  const { send, requests, b, replies, shared } = await setup(t, {
+    groupMentions: true,
+    directRun: true,
+    defaults: ['chat'],
+    members: [{ id: 'ou_a', name: 'Alex', allow: full }],
+  });
+  assert.equal(shared.directRun, true);
+  const topic = { chat_type: 'group', chat_id: 'oc_team', thread_id: 'omt_1', verifiedMention: true };
+  await send('审查 https://github.com/o/r/pull/1', 'ou_a', topic);
+  assert.equal(requests[0].worktree, true);
+  assert.equal(requests[0].execute, false);
+  assert.equal(b.list().length, 0);
+  assert.deepEqual(
+    b.q('SELECT cwd, session FROM shared_checkouts').map((r: any) => [r.cwd, r.session]),
+    [['/checkout-1', 'sid1']],
+  );
+  await send('继续跑测试', 'ou_a', topic);
+  assert.equal(requests[1].previous, 'sid1');
+  assert.equal(requests[1].previousCwd, '/checkout-1');
+  assert.equal(requests[1].worktree, true);
+  await send('这个 PR 是做什么的', 'ou_b', topic);
+  assert.equal(requests[2].worktree, false);
+  assert.equal(requests[2].previous, undefined);
+  await send('帮助', 'ou_a', topic);
+  assert.match(replies.at(-1)!, /独立工作树/);
+  await send('新对话', 'ou_b', topic);
+  await send('重新审查', 'ou_a', topic);
+  await send('再问一下', 'ou_b', topic);
+  assert.deepEqual(
+    requests.slice(-2).map((x) => [x.previous, x.worktree]),
+    [
+      [undefined, true],
+      [undefined, false],
+    ],
+  );
+  assert.equal(b.q('SELECT * FROM shared_checkouts').length, 2);
 });
 test('no text, model output or old semantic switch can create a task without the tool', async (t) => {
   const { send, agent, b, shared } = await setup(t, { semantic: true });
