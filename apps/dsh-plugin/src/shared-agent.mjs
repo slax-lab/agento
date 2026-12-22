@@ -38,7 +38,11 @@ function skillFor(caps, config, cwd) {
 }
 
 // Host-only. There is no renderer route to resume arbitrary conversations or run commands.
-export function sharedAgent(source) {
+// A Kimi host that omits `continuation` on ended turns gives no signal that
+// task notices will resume the request. Finish only after the chain has
+// stayed idle this long; Kimi opens the next turn within about a second.
+const kimiSettleMs = 8000;
+export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
   async function devices(refresh = false) {
     await source.start();
     if (refresh) await source.call('resumeConnections');
@@ -298,6 +302,21 @@ export function sharedAgent(source) {
           },
         });
         if (result?.key) throw Error('会话已变更');
+        let idle;
+        const settled = (turn, state) => {
+          // Only tool calls can start background work that resumes the request.
+          if (
+            agentProfile(device).protocol !== 'kimi' ||
+            turn.continuation ||
+            turn.error ||
+            settleMs <= 0 ||
+            !turn.items.some((i) => i.type === 'tool_call')
+          )
+            return true;
+          const mark = JSON.stringify([state.turns.length, state.turns.at(-1)?.turn_id, state.turns.at(-1)?.status]);
+          if (idle?.mark !== mark) idle = { mark, at: Date.now() };
+          return Date.now() - idle.at >= settleMs;
+        };
         let waiting = false;
         let snapshot = '';
         while (!thread.closed) {
@@ -334,7 +353,8 @@ export function sharedAgent(source) {
           if (
             turn &&
             turn.status !== 'running' &&
-            ['ended', 'completed', 'failed', 'interrupted'].includes(turn.status)
+            ['ended', 'completed', 'failed', 'interrupted'].includes(turn.status) &&
+            settled(turn, state)
           ) {
             running = false;
             if (

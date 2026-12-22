@@ -12,7 +12,7 @@ const config = {
   skill: 'ui',
   path: '/tmp/repo/.agents/skills/ui/SKILL.md',
 };
-function setup() {
+function setup(settleMs = 0) {
   const device = { id: 'd', provider: 'codex', status: 'online', access: 'ready' };
   const created: any[] = [],
     sent: any[] = [],
@@ -69,7 +69,7 @@ function setup() {
     },
   };
   const ask = (p = {}) =>
-    sharedAgent(source).ask({
+    sharedAgent(source, { settleMs }).ask({
       config,
       signal: AbortSignal.timeout(2000),
       created: () => {},
@@ -277,6 +277,46 @@ test('Kimi keeps waiting while an ended turn reports a pending continuation, eve
   };
   const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
   assert.equal(answer, '审查结论：修改后再审');
+});
+test('Kimi without continuation waits for the chain to stay idle before replying', async () => {
+  const { ask, source, device, conversation } = setup(400);
+  device.provider = 'kimi';
+  const invoke = source.call;
+  source.call = async (method, p) => {
+    if (method === 'newWorktree')
+      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
+    if (method !== 'send') {
+      const x = await invoke(method, p);
+      if (method === 'studio') x.cwd = '/tmp/kimi';
+      return x;
+    }
+    conversation.turns.push({
+      status: 'ended',
+      outcome: 'completed',
+      turn_id: '0',
+      items: [
+        { type: 'user_message', text: p.text },
+        { type: 'tool_call', name: 'Bash', outcome: 'completed' },
+        { type: 'assistant_message', text: '下一步验证疑点' },
+      ],
+    });
+    setTimeout(
+      () =>
+        conversation.turns.push({
+          status: 'ended',
+          outcome: 'completed',
+          turn_id: '1',
+          items: [
+            { type: 'notification', text: 'task done' },
+            { type: 'assistant_message', text: '修改后再审' },
+          ],
+        }),
+      200,
+    );
+    return {};
+  };
+  const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
+  assert.equal(answer, '修改后再审');
 });
 test('missing isolation, source checkout or unconfirmed Kimi session never triggers a chat', async () => {
   for (const scenario of ['unsupported', 'root', 'missing', 'mismatch']) {
