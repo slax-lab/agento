@@ -65,7 +65,8 @@ test('explicit desktop mentions are read at submission only, with confirmation, 
   const path = dir + '/sample space.mobileprovision';
   await writeFile(path, bytes);
   const text = '@"' + path + '" 请打包';
-  assert.equal(localMentions(text, dir).length, 0);
+  assert.equal(localMentions(text, dir)[0].inCwd, true);
+  assert.equal(localMentions(text, '/work')[0].inCwd, false);
   assert.equal(localMentions('普通路径 /tmp/plain @src/main.ts https://example.org', '/work').length, 0);
   assert.equal(
     localMentions('@/Volumes/EXT/User/test.mobileprovision app', '/work')[0].path,

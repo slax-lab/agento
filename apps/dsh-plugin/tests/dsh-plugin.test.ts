@@ -435,6 +435,39 @@ test('desktop uploads bind verified UTF-8 bytes to the session and support a ret
   await assert.rejects(uploads.stage('a', { ...f, files: false }, file('hello')), /不支持/);
 });
 
+test('a remote home or project path that names a file on this computer is still offered as an attachment', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const dir = await mkdtemp('/tmp/agento-mention-');
+  try {
+    await writeFile(dir + '/local.json', '{"a":1}');
+    const uploads = new Uploads({
+      async saveFile(input: any) {
+        return { attachmentId: 'h', name: input.name, bytes: input.data.length };
+      },
+    });
+    const device = { name: 'Mac', remoteId: 'remote', provider: 'relay' };
+    const asked: string[][] = [];
+    const resolved = { attachments: [] as any[], blocks: [] as any[] };
+    const text = await uploads.includeLocal(
+      '导入 @' + dir + '/local.json 并看 @' + dir + '/remote-only.ts',
+      device,
+      dir,
+      resolved,
+      async (_: unknown, paths: string[]) => {
+        asked.push(paths);
+        return true;
+      },
+    );
+    assert.deepEqual(asked, [[dir + '/local.json']]);
+    assert.equal(resolved.attachments[0].name, 'local.json');
+    assert.equal(resolved.attachments[0].text, '{"a":1}');
+    assert.match(text, /remote-only\.ts/);
+    assert.doesNotMatch(text, /local\.json/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a decision can only use scopes and permissions issued by the pending remote Agent', () => {
   const item = {
     kind: 'approval',

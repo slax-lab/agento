@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -48,6 +48,7 @@ function fileBody(name, data, provider, audio) {
 
 // Only explicit mentions in a new submission can become uploads. Never scan
 // history, remote tool results or ordinary absolute paths for local files.
+// `inCwd` marks a path that may name a file in the remote project instead.
 export function localMentions(text, cwd) {
   const matches = [];
   const pattern =
@@ -61,14 +62,10 @@ export function localMentions(text, cwd) {
         continue;
       }
     }
-    if (
-      !/^\/(Users|Volumes|private|var\/folders|tmp)\//.test(path) ||
-      /[\x00-\x1f]/.test(path) ||
-      path.length > 4096 ||
-      (cwd && (path === cwd || path.startsWith(cwd + '/')))
-    )
+    if (!/^\/(Users|Volumes|private|var\/folders|tmp)\//.test(path) || /[\x00-\x1f]/.test(path) || path.length > 4096)
       continue;
-    matches.push({ path, start: m.index + m[0].indexOf('@'), end: m.index + m[0].length });
+    const inCwd = !!cwd && (path === cwd || path.startsWith(cwd + '/'));
+    matches.push({ path, start: m.index + m[0].indexOf('@'), end: m.index + m[0].length, inCwd });
   }
   return matches;
 }
@@ -200,7 +197,13 @@ export class Uploads {
   }
   async includeLocal(text, device, cwd, resolved, approve = approveLocal) {
     if (!device || device.remoteId === 'localhost' || !portable(device.provider)) return text;
-    const mentions = localMentions(text, cwd);
+    // Two computers can share a username, so a remote home or project
+    // directory can contain the same path as a file on this one. Offer such
+    // a path only when it is a regular file here; the dialog still lets the
+    // sender send the path alone.
+    const mentions = [];
+    for (const m of localMentions(text, cwd))
+      if (!m.inCwd || (await stat(m.path).then((s) => s.isFile(), () => false))) mentions.push(m);
     const paths = [...new Set(mentions.map((m) => m.path))];
     if (!paths.length) return text;
     if (paths.length + resolved.attachments.length > 8) throw Error('最多添加 8 个附件');
