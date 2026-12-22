@@ -36,7 +36,8 @@ export class TaskTools {
   begin(key: string, message: string, peer: string, rights: string[]) {
     if (!Array.isArray(rights) || !message || this.grants.has(key))
       throw Error('当前会话已提交任务请求或参数无效');
-    const timer = setTimeout(() => this.grants.delete(key), 610000);
+    // Outlive the longest shared request (one hour) so a late finish still settles.
+    const timer = setTimeout(() => this.grants.delete(key), 3610000);
     timer.unref();
     this.grants.set(key, { message, peer, rights, timer });
   }

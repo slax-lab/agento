@@ -364,7 +364,10 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
             )
               throw Error('任务未成功结束');
             if (pendingTool) {
-              const op = await source.call('finishTaskTool', { key: row.id, messageId: key });
+              // An expired grant means no operation can be pending.
+              const op = await source
+                .call('finishTaskTool', { key: row.id, messageId: key })
+                .catch(() => null);
               pendingTool = undefined;
               check();
               if (op) {
@@ -372,6 +375,7 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
                 return '操作已提交看板。';
               }
             }
+            if (turn.replies?.length) return turn.replies.join('\n\n');
             const answer = turn.items.findLast(reply);
             if (!answer) throw Error('没有可转发的最终回复');
             return answer.text.trim();

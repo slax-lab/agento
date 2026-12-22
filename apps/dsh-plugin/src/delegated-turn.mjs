@@ -47,8 +47,19 @@ function kimiChain(turns, start, tasks) {
     (!last.continuation &&
       (tasks || []).some((t) => (t.agent_id || 'main') === 'main' && t.status !== 'ended'));
   const failed = chain.find((t) => t.error || (t.outcome && t.outcome !== 'completed'));
+  // A turn that ended with no more foreground work ("background" or "none")
+  // carries a reply for the user; turns ended with "turn" carry progress notes.
+  const replies = [
+    ...new Set(
+      chain
+        .filter((t) => t.status === 'ended' && ['background', 'none'].includes(t.continuation))
+        .map((t) => t.items.findLast(finalReply)?.text?.trim())
+        .filter(Boolean),
+    ),
+  ];
   return {
     ...last,
+    ...(replies.length && { replies }),
     ...(busy && { status: 'running' }),
     ...(failed && { error: failed.error, outcome: failed.outcome }),
     steps: chain.flatMap((t) => t.steps || []),
@@ -88,7 +99,7 @@ export function messageProgress(source, sessionId, marker) {
     return { ownTurn, result: { status: '执行失败', stage: 'todo' } };
   if (turn.status === 'running')
     return { ownTurn, result: { status: state.interactions?.length ? '待回答' : '执行中' } };
-  const answer = turn.items.findLast(finalReply)?.text?.trim().slice(0, 12000);
+  const answer = (turn.replies?.join('\n\n') || turn.items.findLast(finalReply)?.text?.trim())?.slice(0, 12000);
   return { ownTurn, result: { status: '等待验收', stage: 'review', ...(answer && { answer }) } };
 }
 

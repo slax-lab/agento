@@ -318,6 +318,39 @@ test('Kimi without continuation waits for the chain to stay idle before replying
   const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
   assert.equal(answer, '修改后再审');
 });
+test('Kimi keeps the review written before a late background notice and survives an expired task grant', async () => {
+  const { ask, source, device, conversation } = setup();
+  device.provider = 'kimi';
+  const invoke = source.call;
+  source.call = async (method, p) => {
+    if (method === 'newWorktree')
+      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
+    if (method === 'finishTaskTool') throw Error('任务请求已过期或来源不符');
+    if (method !== 'send') {
+      const x = await invoke(method, p);
+      if (method === 'studio') x.cwd = '/tmp/kimi';
+      return x;
+    }
+    const turn = (id: string, continuation: string, text: string, first: any) => ({
+      status: 'ended',
+      outcome: 'completed',
+      continuation,
+      turn_id: id,
+      items: [first, { type: 'assistant_message', text }],
+    });
+    conversation.turns.push(turn('0', 'turn', '正在复现', { type: 'user_message', text: p.text }));
+    conversation.turns.push(turn('1', 'background', '修改后再审：嵌套列表未翻译', { type: 'notification' }));
+    setTimeout(() => conversation.turns.push(turn('2', 'none', '辅助命令超时，不影响结论', { type: 'notification' })), 300);
+    return {};
+  };
+  const answer = await ask({
+    config: { ...config, skill: undefined, path: undefined },
+    execute: true,
+    tool: () => {},
+    speaker: { openId: 'ou_a', permissions: ['chat', 'execute'] },
+  });
+  assert.equal(answer, '修改后再审：嵌套列表未翻译\n\n辅助命令超时，不影响结论');
+});
 test('missing isolation, source checkout or unconfirmed Kimi session never triggers a chat', async () => {
   for (const scenario of ['unsupported', 'root', 'missing', 'mismatch']) {
     const { ask, source, sent, created, device } = setup();
