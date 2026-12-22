@@ -160,9 +160,10 @@ export function describe(source, id, f) {
     }),
     canLead: f.canLead === true,
     ...(f.prediction && f.online && !f.reconnecting && !f.readOnly && !f.approvals.length && { prediction: f.prediction }),
-    ...((f.permissions?.length || f.goal || /^(codex|kimi)(-local)?$/.test(underlying)) && { access: {
+    ...((f.permissions?.length || f.goal || f.compact || /^(codex|kimi)(-local)?$/.test(underlying)) && { access: {
       provider: underlying, deviceId: row?.deviceId, cwd: row?.cwd,
       ...(f.goal != null && {goal:f.goal}),
+      ...(f.compact && !f.readOnly && {compact:true, compacting:!!f.compacting}),
       permissions: f.permissions,
       permission: source.controls?.get(id)?.permission ?? f.permission,
       disabled: !f.online || !!f.readOnly || !!f.reconnecting,

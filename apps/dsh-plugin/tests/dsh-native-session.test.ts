@@ -320,3 +320,37 @@ test('forwarded Codex keeps running prompts in the DSH queue for steering',()=>{
   source.remoteRunning=()=>false;
   assert.equal(mirror.canQueue(prompt),true);
 });
+
+test('compact only once after a live completed turn with high, measured context',async t=>{
+  const {observeCompaction} = await import('../src/auto-compact.mjs');
+  const {source,history,thread}=mock();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const calls:unknown[]=[];
+  source.call=async (_:string,p:any)=>calls.push(p);
+  source.rewinding=new Set();
+  const step=(status:string,used:number,reset=false,estimated=false)=>{
+    const old=history.conversation.context;
+    history.conversation.context={used,total:100,estimated};
+    history.conversation.turns=[{turn_id:'t',status,outcome:status==='ended'?'completed':undefined}];
+    observeCompaction(source,id,thread,{features:{compact:true},patch:{reset}},old);
+  };
+  step('ended',90,true);
+  step('ended',91);
+  t.mock.timers.tick(1500);
+  step('running',93,false,true);
+  step('ended',95,false,true);
+  t.mock.timers.tick(1500);
+  step('running',80);
+  step('ended',89);
+  source.queues.set(id,{items:[{}]});
+  t.mock.timers.tick(1500);
+  source.queues.clear();
+  assert.equal(calls.length,0);
+  step('running',82);
+  step('ended',85);
+  step('ended',86);
+  t.mock.timers.tick(1500);
+  step('ended',87);
+  t.mock.timers.tick(1500);
+  assert.deepEqual(calls,[{key:'row',action:'compact',afterTurn:'t'}]);
+});

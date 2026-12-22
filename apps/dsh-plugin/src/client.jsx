@@ -335,6 +335,16 @@ export function apply(ctx) {
       questions,
       access,
       codexQueue,
+      async compact() {
+        try {
+          const result = await rpc('tools', {action:'compact', sessionId:id}, life.signal);
+          if (!life.signal.aborted) ctx.conversation.input.for(binding.ctx).notify('info',
+            result?.queued ? '压缩已排队' : '已向 Agent 请求压缩上下文');
+          await refresh();
+        } catch (error) {
+          if (!life.signal.aborted) ctx.conversation.input.for(binding.ctx).notify('error', error.message);
+        }
+      },
       async startQueued(itemId) {
         try {
           await rpc('tools', {action:'native', sessionId:id, op:'queueChange', change:'start', id:itemId, confirm:itemId}, life.signal);

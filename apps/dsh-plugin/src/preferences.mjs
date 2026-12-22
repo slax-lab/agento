@@ -10,7 +10,9 @@ async function setFeature(source, input) {
   await source.preferences.feature(input.key, input.enabled);
   if (input.key === 'hideDelegated') {
     const changes = new Map();
-    for (const id of source.delegated) if (source.rows.has(id) || source.archives.rows.has(id)) changes.set(id, undefined);
+    source.revealed.clear();
+    for (const [id, entry] of source.listed(true))
+      if (source.delegated.has(id) || entry.row.layout?.hidden) changes.set(id, undefined);
     source.announceRows(changes);
   }
   if (['folders', 'grouping','hideDelegated'].includes(input.key)) source.invalidateGroups();

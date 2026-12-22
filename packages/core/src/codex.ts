@@ -88,7 +88,7 @@ export function codexItem(item: any): Item {
   }
   if (item.type === 'enteredReviewMode' || item.type === 'exitedReviewMode') return { ...base, type:'system', name:item.type==='enteredReviewMode'?'开始审查':'审查结束', output:item.review };
   if (item.type === 'webSearch') return { ...base, type:'tool_call', name:'网页搜索', input_text:item.query || '', output: item.action ? JSON.stringify(item.action) : '' };
-  if (item.type === 'contextCompaction') return { ...base, type:'system', name:'上下文已压缩', input_text:'' };
+  if (item.type === 'contextCompaction') return { ...base, type:'system', name:base.status === 'running' ? '正在压缩上下文' : '上下文已压缩', input_text:'', compaction:true };
   if (item.type === 'imageView') {
     const images = embeddedImages(item);
     return { ...base, type:'tool_call', name:'查看图片', input_text:item.path, ...(images.length && { images }),
@@ -1159,7 +1159,7 @@ export class CodexClient {
       // Keep discovery off the history and first-send path. The DSH controls
       // and skill catalog request the full snapshot on demand.
       return { ...this.attachmentCapabilities, permissions: codexPermissions(), skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
-        plan: false, goal: false, workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
+        plan: false, goal: false, compact: !this.unsupported.get(device)?.has('thread/compact/start'), workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
     return this.controls(device, session, cwd);
   }
@@ -1527,7 +1527,13 @@ export class CodexClient {
             latestTurn = this.activeTurns.get(key) || p.turn.id;
             onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn });
           }
-          if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(method === 'item/started' && p.item.type === 'imageView' ? { ...p.item, status: 'inProgress' } : p.item) });
+          if (method === 'item/started' || method === 'item/completed') {
+            const started = method === 'item/started';
+            if (p.item.type === 'contextCompaction') onFrame({ ...base, type:'agent', compacting:started });
+            const pending = started && ['imageView','contextCompaction'].includes(p.item.type);
+            onFrame({ ...base, type: started ? 'item.started' : 'item.ended', turn_id: p.turnId,
+              item: codexItem(pending ? { ...p.item, status: 'inProgress' } : p.item) });
+          }
           if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
           if (message.id != null && codexInteractive.has(method)) {
             const id = String(message.id); this.approvals.set(this.approvalKey(device, session, id), { device, stream, id: message.id, method, params: p });

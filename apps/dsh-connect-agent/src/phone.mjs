@@ -56,7 +56,7 @@ export function phoneBoard(ctx, b, input) {
       pending: !!c.automation?.pending,
       error: c.automation?.error,
       label: c.automation?.label,
-      sessionId: c.run?.sessionId || c.target?.sessionId,
+      sessionId: c.run?.sessionId || c.target?.sessionId || c.chatId,
       summary: (c.run?.draft || c.run?.result)?.slice(0, 500),
       choices:
         !c.target?.sessionId && !c.automation?.pending

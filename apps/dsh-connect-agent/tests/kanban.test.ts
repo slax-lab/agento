@@ -330,3 +330,25 @@ test('legacy bot settings split into independent DM and group subscriptions and 
   assert.equal(b.q('SELECT * FROM sends WHERE card=2').length, 0);
   assert.equal(botSettings(groupsOnly, group).enabled, false);
 });
+
+test('task links distinguish intake and execution, refresh a hidden reference before opening', async () => {
+  const {taskChats, openTaskChat} = await import('../src/visibility.mjs');
+  const card = {id:1, chatId:'intake', run:{sessionId:'run'}, target:{sessionId:'run'}};
+  assert.deepEqual(taskChats(card), [{id:'run',label:'执行对话'}, {id:'intake', label:'需求对话'}]);
+  assert.deepEqual(taskChats({id:2}), []);
+  const events:string[] = [];
+  const byId:Record<string,boolean> = {};
+  const ctx = {
+    sessions:{
+      list:{getSnapshot:()=>({byId})},
+      async refresh(){events.push('refresh');byId.intake=true;},
+      async using(id:string,_:unknown,fn:()=>void){events.push('ready '+id); fn();},
+    },
+    uiWorkspace:{openSession(id:string){events.push('open '+id);}},
+  };
+  const rpc = async (op:string, p:any) => events.push(op+' '+p.sessionId);
+  await openTaskChat(ctx,rpc,card,'intake');
+  assert.deepEqual(events,['revealChat intake','refresh','ready intake','open intake']);
+  await assert.rejects(openTaskChat(ctx,rpc,card,'run'),/未找到/);
+  assert.equal(events.filter(x=>x.startsWith('open')).length,1);
+});

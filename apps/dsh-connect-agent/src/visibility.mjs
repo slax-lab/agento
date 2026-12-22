@@ -28,3 +28,30 @@ export function mergeSaved(cards, saved) {
   if (current.rev >= saved.rev) return cards;
   return cards.map((card) => card.id === saved.id ? saved : card);
 }
+
+// The intake thread and the execution thread can be the same (continue).
+export function taskChats(card) {
+  const seen = new Set();
+  return [
+    [card?.run?.sessionId, '执行对话'],
+    [card?.chatId, '需求对话'],
+    [card?.target?.sessionId, '关联对话'],
+  ].flatMap(([id, label]) => {
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, label }];
+  });
+}
+
+export async function openTaskChat(ctx, rpc, card, sessionId) {
+  const { sessions, uiWorkspace } = ctx;
+  const listed = () => !!sessions.list.getSnapshot().byId[sessionId];
+  if (!listed()) {
+    await rpc('revealChat', { id: card?.id, sessionId });
+    await sessions.refresh();
+    if (!listed()) throw Error('未找到这条对话，请检查来源设备的连接和会话是否已删除');
+  }
+  await sessions.using(sessionId, {
+    source: 'workspaceOperation', facets: { conversation: true }, signal: AbortSignal.timeout(15000),
+  }, () => uiWorkspace.openSession(sessionId));
+}

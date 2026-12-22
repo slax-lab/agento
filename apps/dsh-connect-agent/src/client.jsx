@@ -6,7 +6,7 @@ import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
-import { matchesSource, matchesSearch, mergeSaved } from './visibility.mjs';
+import { openTaskChat, matchesSource, matchesSearch, mergeSaved } from './visibility.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { Suggestions, Continue, Analysis } from './recommend.jsx';
 import { BotSetup } from './bot.jsx';
@@ -32,6 +32,7 @@ import {
   X,
   Send,
   ListFilter,
+  MessagesSquare,
   LayoutGrid,
   Rows3,
   Database,
@@ -40,8 +41,8 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { Sharing } from './sharing.jsx';
-import { BoardView, Origin } from './board.jsx';
-export const inject = ['slots', 'uiWorkspace'];
+import { BoardView, ChatLinks, Origin } from './board.jsx';
+export const inject = ['slots', 'uiWorkspace', 'sessions'];
 const badStatus = (x) =>
   /需要授权|请重新授权|失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
 const icons = {
@@ -940,7 +941,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data,initia
     </>
   );
 }
-function Detail({ initial, data, run, ctx, close, saved, settings: openSettings }) {
+function Detail({ initial, data, run, ctx, close, openChat, saved, settings: openSettings }) {
   const [v, set] = useState(initial),
     [logs, update] = useState([]),
     [assign, show] = useState(false);
@@ -1031,6 +1032,7 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
           {v.id && <small>K-{v.id}</small>}
         </h2>
       </Analysis>
+      <ChatLinks c={c} openChat={openChat} />
       {s && (
         <div className="kb-line">
           <Origin card={c} />
@@ -1277,16 +1279,6 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
               {x.done ? '☑' : '☐'} {x.title}
             </small>
           ))}
-          {c.chatId && (
-            <button
-              onClick={() => {
-                ctx.uiWorkspace.openSession(c.chatId);
-                close();
-              }}
-            >
-              查看需求对话
-            </button>
-          )}
           {!changed && !c.run && !c.assignment && c.stage !== 'done' && sharedSource(sharing, s) && (
             <button
               disabled={invalid || v.stage === 'done'}
@@ -1341,16 +1333,6 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
           )}
           <small>{[c.run.model, c.run.cwd].filter(Boolean).join(' · ')}</small>
           <div className="kb-line">
-            {c.run.sessionId && (
-              <button
-                onClick={() => {
-                  ctx.uiWorkspace.openSession(c.run.sessionId);
-                  close();
-                }}
-              >
-                打开对话 <Icon name="link" />
-              </button>
-            )}
             {c.run.live && (
               <button
                 onClick={() =>
@@ -1367,7 +1349,7 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
         </div>
       )}
       {!c?.run?.live && !changed && (
-        <Suggestions rpc={rpc} v={v} patch={patch} openChat={(id) => ctx.uiWorkspace.openSession(id)} />
+        <Suggestions rpc={rpc} v={v} patch={patch} openChat={(id) => openChat(c, id)} />
       )}
       <details className="kb-flow" ref={flow} open>
         <summary>
@@ -1478,6 +1460,31 @@ function Detail({ initial, data, run, ctx, close, saved, settings: openSettings 
     </>
   );
 }
+function TaskChats({ openChat }) {
+  const [query, search] = useState('');
+  const [rows, show] = useState();
+  const [error, warn] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    rpc('taskChats', {}, 'connect-kanban', controller.signal).then(show).catch(e => {
+      if (!controller.signal.aborted) warn(e.message);
+    });
+    return () => controller.abort();
+  }, []);
+  const matches = rows?.filter(row => [row.number, row.title, row.label].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  return <>
+    <h2><MessagesSquare size={18} />任务对话</h2>
+    <input type="search" placeholder="搜索任务编号、标题或设备" aria-label="搜索任务对话" value={query} onChange={e => search(e.target.value)} />
+    <div className="kb-task-chats">
+      {error || (!rows ? '正在查找对话…' : !matches.length ? '未找到任务对话' : matches.map(row =>
+        <button key={row.id} onClick={() => openChat(null, row.id)}>
+          <span>{row.number}　{row.title}</span>
+          <small>{row.label}{row.running && ' · 进行中'}</small>
+        </button>))}
+    </div>
+  </>;
+}
+
 function Panel({ ctx }) {
   const [data, set] = useState({ cards: [], settings: {}, status: {}, failures: [] }),
     [detail, open] = useState(null),
@@ -1576,6 +1583,10 @@ function Panel({ ctx }) {
     open(draft.current);
     draft.current = null;
   };
+  const openChat = (card, id) => run(async () => {
+    await openTaskChat(ctx, rpc, card, id);
+    if (detail) close();
+  });
   const openDetail = (value) => {
     notify(null);
     open(value);
@@ -1685,6 +1696,7 @@ function Panel({ ctx }) {
             </button>
           )}
         </div>
+        <button className="kb-connect" onClick={() => open('chats')}><MessagesSquare size={15} />任务对话</button>
         <label className="kb-filter">
           <ListFilter size={16} />
           <select aria-label="筛选来源" value={filter} onChange={(e) => { source(e.target.value); foldSearch([]); }}>
@@ -1768,7 +1780,7 @@ function Panel({ ctx }) {
         </div>
       ) : (
         <BoardView
-          {...{ shown, view, grid, searching, move, add, busy }}
+          {...{ shown, view, grid, searching, move, add, busy, openChat }}
           open={openDetail}
           collapsed={searching ? searchCollapsed : collapsed}
           fold={searching ? foldSearch : fold}
@@ -1778,7 +1790,7 @@ function Panel({ ctx }) {
       {detail && (
         <dialog
           ref={dialog}
-          aria-label={detail === 'rules' ? '自动处理' : typeof detail === 'string' ? '数据源' : '任务'}
+          aria-label={detail === 'chats' ? '任务对话' : detail === 'rules' ? '自动处理' : typeof detail === 'string' ? '数据源' : '任务'}
           onCancel={(e) => {
             e.preventDefault();
             if (!busy) close();
@@ -1801,7 +1813,9 @@ function Panel({ ctx }) {
           </button>
           {banner}
           <fieldset disabled={busy}>
-            {detail === 'rules' ? (
+            {detail === 'chats' ? (
+              <TaskChats openChat={openChat} />
+            ) : detail === 'rules' ? (
               <Automation {...{ctx,data,run,rpc,Rules}} />
             ) : typeof detail === 'string' ? (
               <Settings ctx={ctx} initial={detail === 'settings' ? '' : detail} {...{ data, run, close }} />
@@ -1813,6 +1827,7 @@ function Panel({ ctx }) {
                 }}
                 saved={saved}
                 initial={detail}
+                openChat={openChat}
                 {...{ data, run, ctx, close }}
               />
             )}

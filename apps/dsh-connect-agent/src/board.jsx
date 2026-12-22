@@ -1,3 +1,4 @@
+import { taskChats } from './visibility.mjs';
 import { ContextBadge } from './context.jsx';
 import React, { useState, useRef, useEffect } from 'react';
 import {
@@ -127,7 +128,19 @@ function Face({ c, now }) {
     </>
   );
 }
-function Card({ c, open, move, busy, now }) {
+export function ChatLinks({ c, openChat, busy }) {
+  const chats = taskChats(c);
+  if (!chats.length && !c?.run?.live) return null;
+  return <div className="kb-chat-links">
+    {chats.map(({ id, label }) => (
+      <button key={id} disabled={busy} onClick={() => openChat(c, id)}>
+        <MessagesSquare size={14} />{label}
+      </button>
+    ))}
+    {c.run?.live && !c.run.sessionId && <small>正在创建执行对话…</small>}
+  </div>;
+}
+function Card({ c, open, move, busy, now, openChat }) {
   const locked = busy || !!c.run?.live;
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, isDragging } = useDraggable({
     id: c.id,
@@ -144,6 +157,7 @@ function Card({ c, open, move, busy, now }) {
       >
         <Face now={now} c={c} />
       </button>
+      <ChatLinks {...{ c, openChat, busy }} />
       {!locked && (
         <div className="kb-actions">
           <button

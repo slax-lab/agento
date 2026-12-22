@@ -6,6 +6,7 @@ export const sections = [
     ['codexPrediction', 'Codex 输入建议', '本机和远程 Codex。按 Tab 填入，Esc 忽略。主机未提供预测时不显示建议，不额外调用模型。关闭后 Agento 不再请求预测。'],
     ['kimiPrediction', 'Kimi Code 输入建议', '按 Tab 填入，Esc 忽略。关闭后 Agento 不再请求预测。在「Agento 连接」中还可调整 Kimi 主机的预测设置。'],
     ['claudePrediction', 'Claude Code 输入建议', '接收本机 Claude Code 返回的下一句建议，按 Tab 填入。开关从下一次发送生效。'],
+    ['autoCompact', '自动压缩上下文', '在打开的对话中，Agent 报告上下文使用达到 85% 后，等当前轮完成再请求原生压缩。关闭后仍可手动压缩。'],
     ['stats', '对话用量与速度', '显示 Agent 返回的用量、上下文和生成速度。'],
     ['timeline', '任务树与定时报告', '显示计划、子 Agent 与后台任务，按 DSH 时间线的报告间隔汇总已有回复，不额外调用模型。'],
     ['activity', '执行进度与后台任务', '在输入框和会话面板显示进度、子 Agent 与后台任务。'],

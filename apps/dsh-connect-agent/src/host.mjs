@@ -1,3 +1,4 @@
+import { taskChats } from './visibility.mjs';
 import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
 import { boardAutomation, registerBoardConfig } from './config.mjs';
 import {phoneBoard} from './phone.mjs';
@@ -70,6 +71,18 @@ export function apply(ctx) {
       config, automation:(action,p)=>boardAutomation(b,v=>command(v,life.signal),action,p),
     }));
   });
+  async function conversations(signal) {
+    // Task numbers are local to a board. Only deduplicate by session identity.
+    const chats = new Map();
+    for (const c of b.list()) {
+      for (const {id, label} of taskChats(c)) {
+        if (!chats.has(id)) chats.set(id, { id, label, title:c.title, number:'K-' + c.id, running:!!(c.run?.live && c.run.sessionId === id) });
+      }
+    }
+    for (const row of await ctx.get('agentConnect')?.taskSessions?.(signal) || [])
+      if (!chats.has(row.id)) chats.set(row.id, row);
+    return [...chats.values()];
+  }
   async function command(v, signal) {
     switch (v.action) {
       case 'manageAutomation': {
@@ -99,6 +112,14 @@ export function apply(ctx) {
       case 'edit': {
         const id = await editWithTarget(ctx, b, v, v.bindShared ? (c) => bindShared(b, c) : undefined);
         return v.returnCard ? b.card(id) : id;
+      }
+      case 'taskChats':
+        return conversations(signal);
+      case 'revealChat': {
+        const linked = v.id ? taskChats(b.card(v.id)) : await conversations(signal);
+        if (!linked.some(chat => chat.id === v.sessionId)) throw Error('对话关联已变化，请刷新任务');
+        await ctx.get('agentConnect')?.revealSession?.(v.sessionId, signal);
+        return true;
       }
       case 'destinations':
         return destinations(ctx, b, AbortSignal.any([life.signal, AbortSignal.timeout(8000)]));

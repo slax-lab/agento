@@ -823,6 +823,7 @@ async function createConversation(p: any) {
       }
       return item;
 }
+const compacting = new WeakSet<object>();
 const writes = new Set(['send', 'steer', 'answer', 'review', 'compact', 'rollback', 'sessionAction']);
 async function command(method: string, p: any, recheck?: () => void) {
   if (writes.has(method)) requireWritable(hub.device(hub.session(p.key).deviceId));
@@ -1282,7 +1283,16 @@ async function command(method: string, p: any, recheck?: () => void) {
       if (e.capabilities.readOnly) throw Error(e.capabilities.readOnly);
       if (!e.capabilities.compact && e.client.controls) await pool.controls(e);
       if (!e.client.compact || !e.capabilities.compact || e.capabilities.readOnly) throw new Error('该 Agent 不支持压缩上下文');
-      await e.client.compact(e.device, e.session, typeof p.instruction === 'string' ? p.instruction.slice(0, 4000) : undefined); return null;
+      if (e.conversation.compacting || compacting.has(e)) throw Error('正在压缩上下文');
+      if (p.afterTurn && (e.conversation.turns.at(-1)?.turn_id !== p.afterTurn ||
+          e.conversation.turns.at(-1)?.outcome !== 'completed' || e.conversation.interactions.length ||
+          e.conversation.turns.some(t => t.status === 'running'))) throw Error('对话状态已变化');
+      compacting.add(e);
+      try {
+        const result = await e.client.compact(e.device, e.session, typeof p.instruction === 'string' ? p.instruction.slice(0, 4000) : undefined);
+        const ack = result as { accepted_as?: string; queued?: boolean } | undefined;
+        return { queued: ack?.accepted_as === 'queue' || ack?.queued === true };
+      } finally { compacting.delete(e); }
     }
     case 'workspaceDiff': {
       const s = hub.session(p.key), d = hub.device(s.deviceId), client = clients[s.provider];

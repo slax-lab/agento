@@ -1879,3 +1879,37 @@
 .kb .kb-tasklist button {
   color:var(--accent);
 }
+
+.kb .kb-chat-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+.kb article .kb-chat-links {
+  margin: 0 14px 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+.kb .kb-chat-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+}
+.kb .kb-chat-links button:hover { text-decoration: underline; }
+.kb .kb-task-chats { display: grid; gap: 3px; margin-top: 12px; }
+.kb .kb-task-chats button {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.kb .kb-task-chats button:hover { background: var(--hover); }

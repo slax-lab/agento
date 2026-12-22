@@ -112,7 +112,19 @@ export function AgentAccess({ draft, chat, ctx, binding }) {
   const toggle = value?.deviceId && (draft?.catalog?.choices?.goal ?? value.goal ?? agentProfile(draft?.device || value).goal) &&
     <GoalToggle key={value.deviceId} target={draft || binding} deviceId={value.deviceId}
       disabled={value.sending || value.disabled} ctx={ctx} binding={binding} />;
-  if (!draft) return value && <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} /></>;
+  const [requesting, setRequesting] = useState(false);
+  if (!draft) return value && <>{toggle}
+    {value.compact && <button type="button" className="ac-seat" title="压缩当前对话的上下文 · /compact"
+      disabled={value.disabled || requesting || value.compacting}
+      onClick={async () => {
+        setRequesting(true);
+        try { await chat.compact(); } finally { setRequesting(false); }
+      }}>
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+        <path d="M2 8h12M8 1v4m-3-3 3 3 3-3M8 15v-4m-3 3 3-3 3 3"/>
+      </svg>{value.compacting ? '压缩中' : requesting ? '请求中' : '压缩'}
+    </button>}
+    <AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.disabled])} {...value} select={chat.selectPermission} /></>;
   if (!value.deviceId) return null;
   const { choices } = draft.catalog || {};
   return <>{toggle}<AccessMenu key={JSON.stringify([value.deviceId, value.cwd, value.sending])}

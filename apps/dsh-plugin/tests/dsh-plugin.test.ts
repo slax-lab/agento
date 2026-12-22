@@ -1629,3 +1629,29 @@ test('ACP additions surface only after confirmation and within the workspace', (
   assert.deepEqual(writes.map((r:any)=>JSON.parse(r.data.arguments).file_path),['/work/a.md','/work/b.md']);
   assert.equal(h.records.filter((r:any)=>r.type==='workspace/changes').length,1);
 });
+
+test('explicit task links reveal only the selected session, even across a forwarded catalog refresh', async () => {
+  const s:any=new SessionSource({emit(){}});
+  const device={id:'d',provider:'kimi',access:'ready',status:'online',name:'test'};
+  const sessions=['a','b'].map(id=>({id, title:'[Kanban K-48] '+id, cwd:'/app', deviceId:'d',provider:'kimi',layout:{hidden:true}}));
+  s.updateIndex({devices:[device],sessions});
+  assert.equal([...s.listed()].length,0);
+  assert.deepEqual(s.taskSessions().map((r:any)=>r.title),['a','b']);
+  assert.equal(s.rows.get(sessionId('a')).summary.projections.values.title, 'K-48 · a');
+  await s.revealSession(sessionId('a'));
+  s.updateIndex({devices:[device],sessions});
+  assert.deepEqual([...s.listed()].map(([id])=>id),[sessionId('a')]);
+  s.preferences={state:{features:{hideDelegated:false}}};
+  assert.equal([...s.listed()].length,2);
+});
+
+test('composer /compact bypasses chat delivery and deduplicates a retried request',async()=>{
+  const calls:any[]=[];
+  const source:any=new SessionSource({emit(){}});
+  source.updateIndex(snapshot);
+  source.call=async(method:string,p:any)=>{calls.push([method,p]);return {queued:true};};
+  const request={sessionId:sessionId(row.id),requestId:'compress',content:[{type:'text',text:'/compact keep names'}]};
+  await Promise.all([source.write('prompt',request),source.write('prompt',request)]);
+  assert.deepEqual(calls,[['studio',{key:row.id,action:'compact',text:'keep names'}]]);
+  await assert.rejects(source.write('prompt',{...request,requestId:'bad',content:[...request.content,{type:'image'}]}),/附件/);
+});

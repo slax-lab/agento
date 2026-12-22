@@ -59,6 +59,8 @@ function features(key: string) {
   const models = sessionCatalog || caps?.models.length ? caps?.models || [] : early || cached?.models || [];
   return {
     provider: row.provider,
+    compact: !!(entry?.client.compact && caps?.compact && !device.browseOnly && !caps.readOnly),
+    compacting: !!entry?.conversation.compacting,
     prediction: watches.get(key)?.prediction.value,
     canLead: !caps?.readOnly && (caps?.canLead || dshSettings(key).bound) && device.access === 'ready' && device.status === 'online' && !device.reconnecting,
     online: device.status === 'online',
@@ -385,7 +387,7 @@ async function studio(p: any): Promise<any> {
     return command(action, { key, path: p.path });
   }
   if (action === 'review') return command(action, { key, target: p.target });
-  if (action === 'compact') return command(action, { key, instruction: p.text });
+  if (action === 'compact') return command(action, { key, instruction: p.text, afterTurn:p.afterTurn });
   if (action === 'rollback' && typeof p.turn === 'string' && typeof p.tail === 'string')
     return command(action, { key, turn: p.turn, tail: p.tail });
   if (action === 'delete' || action === 'archive' || action === 'fork')

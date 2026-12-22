@@ -76,10 +76,11 @@ export async function commandAction(source, id, name, line, attachments) {
   ];
   if (name === 'list') return available;
   const [, action, arg] = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(line.trim()) || [];
-  if (!available.some((c) => c.name === action)) return undefined;
+  if (action !== 'compact' && !available.some((c) => c.name === action)) return undefined;
   const commandId = randomUUID();
   try {
     if (attachments?.length) throw Error('此命令不接受附件');
+    if (action === 'compact' && !f.compact) throw Error('该 Agent 不支持压缩上下文');
     if (action === 'goal') {
       goalText(line);
       await source.write('prompt', {sessionId:id, requestId:commandId, content:[{type:'text',text:line}]});
