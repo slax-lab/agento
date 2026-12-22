@@ -37,8 +37,11 @@ test('Kimi downloads project files using the session-scoped download action and 
   await client.restore();
   await client.readFile('mac','session','/work/docs/中 文.md','/work');
   assert.ok(urls[0].endsWith('/devices/mac/api/v1/sessions/session/fs/docs/%E4%B8%AD%20%E6%96%87.md:download?allow_external_symlinks=false'));
+  await client.readFile('mac','session','/monitor/agent/a b.md','/work');
+  assert.ok(urls[1].endsWith('/sessions/session/fs//monitor/agent/a%20b.md:download?allow_external_symlinks=false'));
   await assert.rejects(client.readFile('mac','session','/work/../secret','/work'));
-  assert.equal(urls.length,1);
+  await assert.rejects(client.readFile('mac','session','docs/a.md','/work'));
+  assert.equal(urls.length,2);
 });
 
 test('snapshot after reconnect replaces partial deltas; final item is authoritative', () => {

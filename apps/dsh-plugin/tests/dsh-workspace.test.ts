@@ -107,6 +107,19 @@ test('workspace routing never falls back to a local path after unpair, cancellat
   assert.equal(paths.length, 0);
 });
 
+test('remote Kimi files in additional project directories go to the host, which checks its own roots', async () => {
+  const { call, paths, row, device } = setup();
+  row.provider = device.provider = 'kimi';
+  assert.equal((await call('read', '/monitor/agent/a.md', {})).text, '一\n二\n三');
+  assert.equal(paths.at(-1), '/monitor/agent/a.md');
+  await call('readBytes', 'img/b.png', { baseFile: '/monitor/page.html' });
+  assert.equal(paths.at(-1), '/monitor/img/b.png');
+  for (const path of ['/', 'file:///foo', '//host', 'a\0b']) assert.throws(() => call('read', path, {}));
+  assert.throws(() => call('list', '/monitor'), /项目目录/);
+  row.provider = device.provider = 'codex';
+  assert.throws(() => call('read', '/monitor/agent/a.md', {}), /项目目录/);
+});
+
 test('workspace list and search return only safe relative children and close their observation on cancel', async () => {
   const { call, abort } = setup();
   assert.deepEqual((await call('list', '')).entries, [{ name: '文 件.md', type: 'file' }]);

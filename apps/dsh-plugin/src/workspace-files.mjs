@@ -16,7 +16,9 @@ function scopeOf(source, id) {
   return { root, row, local: localProviders.has(row.provider) && device.remoteId === 'localhost' };
 }
 
-function locate(root, path, base = root) {
+// Remote Kimi checks the session's main and additional directories itself.
+const hostScoped = (row, local) => !local && row.provider === 'kimi';
+function locate(root, path, base = root, outside = false) {
   if (
     typeof path !== 'string' ||
     path.length > 8192 ||
@@ -25,7 +27,8 @@ function locate(root, path, base = root) {
   )
     throw Error('无效的项目文件路径');
   const value = posix.resolve(base, path);
-  if (value !== root && !value.startsWith(root + '/')) throw Error('只能访问当前项目目录内的文件');
+  if (value === '/' || (!outside && value !== root && !value.startsWith(root + '/')))
+    throw Error('只能访问当前项目目录内的文件');
   return value;
 }
 
@@ -167,9 +170,10 @@ export function workspaceCall(source, original, method, id, ...args) {
       return result;
     });
   }
+  const outside = hostScoped(row, local) && ['read', 'readBytes', 'stat', 'changes'].includes(method);
   const base =
-    method === 'readBytes' && args[1]?.baseFile ? posix.dirname(locate(root, args[1].baseFile)) : root;
-  const path = method === 'search' ? root : locate(root, args[0], base);
+    method === 'readBytes' && args[1]?.baseFile ? posix.dirname(locate(root, args[1].baseFile, root, outside)) : root;
+  const path = method === 'search' ? root : locate(root, args[0], base, outside);
   const scope = { sessionId: id, workspaceRoot: root };
   if (local) {
     if (method === 'changes' || method === 'search' || method === 'list')

@@ -1043,7 +1043,7 @@ async function command(method: string, p: any, recheck?: () => void) {
       const via = artifactRoute(s);
       const api = clients[s.provider];
       if (!via || (via === 'agent' && !api.readFile)) throw new Error('该远程服务未提供项目文件预览');
-      const path = artifactPath(s.cwd, p.path);
+      const path = artifactPath(s.cwd, p.path, via === 'agent' && s.provider === 'kimi');
       const value = via === 'agent'
         ? await api.readFile!(d.remoteId, s.remoteId, path, s.cwd)
         : await platformCall('localArtifact', { path, cwd: s.cwd });

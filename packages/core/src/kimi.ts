@@ -771,10 +771,12 @@ export class KimiClient {
     return this.download(REMOTE + this.path(device, '/api/v1/files/' + id));
   }
   async readFile(device: string, session: string, path: string, cwd: string) {
-    if (!cwd.startsWith('/') || cwd === '/' || !path.startsWith(cwd + '/') || path.split('/').includes('..')) throw Error('文件不在项目内');
-    // Resolve against the session on the server, including final symlinks.
-    const relative = path.slice(cwd.length + 1).split('/').map(encodeURIComponent).join('/');
-    const url = REMOTE + this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/fs/' + relative + ':download?allow_external_symlinks=false');
+    if (!cwd.startsWith('/') || cwd === '/' || !path.startsWith('/') || path.split('/').includes('..')) throw Error('文件不在项目内');
+    // The host resolves the path against the session's main and additional
+    // directories, including final symlinks, and rejects anything outside.
+    // Paths outside the main directory go as absolute paths, as Kimi Web does.
+    const tail = path.startsWith(cwd + '/') ? path.slice(cwd.length + 1) : path;
+    const url = REMOTE + this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/fs/' + tail.split('/').map(encodeURIComponent).join('/') + ':download?allow_external_symlinks=false');
     return this.download(url);
   }
   private async download(url: string) {

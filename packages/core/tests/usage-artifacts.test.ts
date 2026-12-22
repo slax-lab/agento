@@ -84,6 +84,8 @@ test('Artifact reads stay in their conversation workspace and reject network URL
   assert.equal(artifactPath('/work/project/', 'sandbox:/work/project/report.svg:12'), '/work/project/report.svg');
   for (const path of ['../../.ssh/id_rsa', '/work/project-other/a', 'https://example.com/a', 'file:///etc/passwd', '//example/a', '/work/project\0/a']) assert.throws(() => artifactPath('/work/project', path));
   assert.throws(() => artifactPath('/', '/etc/passwd'));
+  assert.equal(artifactPath('/work/project', '/work/monitor/a.md', true), '/work/monitor/a.md');
+  for (const path of ['/', '../../..', 'https://example.com/a']) assert.throws(() => artifactPath('/work/project', path, true));
   assert.throws(() => checkedArtifact({ dataBase64: 'a'.repeat(Math.ceil(artifactLimit / 3) * 4 + 1) }));
 });
 test('Codex light resume keeps replayed context while recent history loads separately', async () => {
