@@ -108,7 +108,9 @@ export function markdown(text) {
     .replace(/\]\(\s*(?:javascript|file|data|vbscript|lark|feishu):/gi, '](blocked-');
 }
 
-export function replyCard(text, title = 'Agento', streaming = false) {
+// A streaming card always carries the status line so later updates can
+// replace it in place. A static card shows it only when there is one.
+export function replyCard(text, title = 'Agento', streaming = false, note = '') {
   return {
     schema: '2.0',
     config: {
@@ -117,10 +119,22 @@ export function replyCard(text, title = 'Agento', streaming = false) {
     },
     header: { template: 'blue', title: { tag: 'plain_text', content: title } },
     body: {
-      elements: [{ tag: 'markdown', content: markdown(text), ...(streaming && { element_id: 'answer' }) }],
+      elements: [
+        { tag: 'markdown', content: markdown(text), ...(streaming && { element_id: 'answer' }) },
+        ...(streaming || note
+          ? [
+              {
+                tag: 'markdown',
+                content: markdown(note || '已接收'),
+                text_size: 'notation',
+                ...(streaming && { element_id: 'status' }),
+              },
+            ]
+          : []),
+      ],
     },
   };
 }
-export function groupCard(text, title) {
-  return ['--msg-type', 'interactive', '--content', JSON.stringify(replyCard(text, title))];
+export function groupCard(text, title, note = '') {
+  return ['--msg-type', 'interactive', '--content', JSON.stringify(replyCard(text, title, false, note))];
 }

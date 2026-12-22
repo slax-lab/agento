@@ -374,9 +374,10 @@ test('legacy chat does not resume in source and duplicate checkout fails before 
   assert.match(replies.at(-1)!, /更新/);
 });
 
-test('verified group mentions use cards, preserve the original chat and isolate each sender and DM', async (t) => {
+test('verified group mentions open a topic per request, keep the original chat and isolate each sender and DM', async (t) => {
   const { b, agent, requests, send, life, shared, replies } = await setup(t, { groupMentions: true });
-  const sent: string[][] = [],
+  const patched: string[][] = [],
+    sent: string[][] = [],
     collected: string[] = [],
     jobs: any[] = [];
   const status: any = {};
@@ -396,7 +397,10 @@ test('verified group mentions use cards, preserve the original chat and isolate 
             },
           ],
         };
-      if (args[0] === 'im') sent.push(args);
+      const own = /\/(om_reply\d+)$/.exec(args[2] || '');
+      if (args[1] === 'GET' && own) return { items: [{ message_id: own[1], thread_id: 'omt_' + own[1] }] };
+      if (args[1] === 'PATCH') patched.push(args);
+      if (args[0] === 'im') return { message_id: 'om_reply' + sent.push(args) };
     },
     signal: life.signal,
   });
@@ -454,11 +458,13 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(sent.length, 1);
   assert.ok(sent[0].includes('interactive'));
   assert.ok(sent[0].includes(first.message_id));
-  const card = JSON.parse(sent[0].at(-1)!);
+  assert.ok(sent[0].includes('--reply-in-thread'));
+  assert.match(sent[0].at(-1)!, /正在处理/);
+  const card = JSON.parse(JSON.parse(patched.at(-1)!.at(-1)!).content);
   assert.deepEqual(card.body.elements[0], { tag: 'markdown', content: 'reply 2' });
   assert.equal(requests[1].previous, undefined);
   assert.equal(requests[1].text, '你好');
-  await post('继续');
+  await post('继续', 'oc_team', 'ou_a', 'ou_bot', { thread_id: 'omt_om_reply1' });
   assert.equal(requests[2].previous, 'sid2');
   await post('另一群', 'oc_2');
   await post('另一人', 'oc_team', 'ou_b');
@@ -466,7 +472,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   assert.equal(requests[4].previous, undefined);
   await send('私聊继续');
   assert.equal(requests[5].previous, 'sid1');
-  assert.ok(sent.every((args) => !args.includes('--reply-in-thread')));
+  assert.ok(sent.every((args) => args.includes('--reply-in-thread')));
   const topic = { updated: true, thread_id: 'omt_topic', root_id: 'om_root' };
   const groupHelp = await post('帮助', 'oc_team', 'ou_a', 'ou_bot', { updated: true });
   const topicHelp = await post('帮助', 'oc_team', 'ou_a', 'ou_bot', {
@@ -477,7 +483,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   await Promise.all(jobs);
   assert.equal(sent.filter((args) => args.includes(topicHelp.message_id)).length, 1);
   assert.ok(sent.at(-2)?.includes(groupHelp.message_id));
-  assert.ok(!sent.at(-2)?.includes('--reply-in-thread'));
+  assert.ok(sent.at(-2)?.includes('--reply-in-thread'));
   assert.ok(sent.at(-1)?.includes('--reply-in-thread'));
   assert.match(sent.at(-1)!.at(-1)!, /我的任务/);
   assert.equal(b.list().length, 0);
@@ -488,7 +494,7 @@ test('verified group mentions use cards, preserve the original chat and isolate 
   await post('群里继续');
   assert.deepEqual(
     requests.slice(6).map((req) => req.previous),
-    [undefined, 'sid7', undefined, 'sid2'],
+    [undefined, 'sid7', undefined, undefined],
   );
   const task = await post('创建任务 需求', 'oc_team', 'ou_a', 'ou_bot', topic);
   const cfg = { ...fs, replyDone: true, groups: [{ id: 'oc_team', name: '群', words: '需求' }] };

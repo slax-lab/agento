@@ -10,7 +10,7 @@ On macOS 14 or later, the same prebuilt plugin works on Apple Silicon and Intel.
 
 1. Open **Plugins → Add plugin → Install a third-party plugin**.
 2. Paste the name below into **Package name or address**. DSH also has an **Install guide and examples** section.
-3. Review the package and confirm installation. Restart only if DSH asks.
+3. Review the package and confirm installation. After installing or updating, restart DSH (for the web profile, restart `dsh web`). The host keeps running the previous version until it restarts.
 
 ```text
 dsh-agent-connect

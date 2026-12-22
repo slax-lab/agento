@@ -297,6 +297,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
               });
             },
             partial: (text) => output.partial('K-' + c.id + ' · ' + text),
+            status: output.status,
             signal: AbortSignal.any([signal, AbortSignal.timeout(3600000)]),
             text: 'K-' + c.id + ' ' + taskText(c, { external: true }).replaceAll('@', '＠'),
             progress: (status) => {
@@ -446,6 +447,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
         : undefined,
       text: withQuote(input, quote),
       partial: allowed('chat') ? output.partial : undefined,
+      status: allowed('chat') ? output.status : undefined,
       signal: AbortSignal.any([signal, AbortSignal.timeout(run ? 3600000 : 600000)]),
       created: ({ sessionId, cwd, additionalDirs }) => {
         current();
@@ -480,15 +482,24 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
     )
       return true;
     const output = botReply({ m, cfg, invoke, check, current, status });
-    const channel = channelFor(m, direct(member));
-    const job = (queues.get(channel) || Promise.resolve())
+    const keys = [channelFor(m, direct(member))];
+    const job = (queues.get(keys[0]) || Promise.resolve())
       .then(async () => {
         await check();
         current();
         await output.start();
         let answer;
         try {
-          answer = await handle(m, member, output, channel);
+          // A mention outside a topic opens one. That topic keeps this
+          // conversation, so a follow-up there queues behind this request.
+          const thread = await output.open().catch(() => undefined);
+          current();
+          const msg = thread ? { ...m, thread_id: thread } : m;
+          if (thread) {
+            keys.push(channelFor(msg, direct(member)));
+            queues.set(keys[1], job);
+          }
+          answer = await handle(msg, member, output, keys.at(-1));
         } catch {
           current();
           answer = !agent()?.isolatedChat
@@ -509,9 +520,9 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
         if (!signal.aborted) status.sharing = '共享响应失败，请核对配置';
       })
       .finally(() => {
-        if (queues.get(channel) === job) queues.delete(channel);
+        for (const k of keys) if (queues.get(k) === job) queues.delete(k);
       });
-    queues.set(channel, job);
+    queues.set(keys[0], job);
     return job;
   };
 }

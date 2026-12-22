@@ -76,6 +76,43 @@ export function delegatedTurn(device, turns, matches, tasks = undefined) {
   return turns[start];
 }
 
+// One short line for the requester while the Agent works. Prefer what the
+// Agent says it is doing (progress title, current todo) over raw tool input.
+const input = (item) => {
+  if (item.input && typeof item.input === 'object') return item.input;
+  try {
+    return JSON.parse(item.input_text || '');
+  } catch {
+    return {};
+  }
+};
+const brief = (v) =>
+  typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+export function turnPhase(turn) {
+  if (!turn || turn.status !== 'running') return;
+  let tool;
+  let note;
+  for (const item of turn.items) {
+    if (item.type !== 'tool_call') continue;
+    const args = input(item);
+    if (item.name === 'NotifyUser' && brief(args.title)) note = brief(args.title);
+    else if (['TodoList', 'SetTodoList', 'update_plan'].includes(item.name)) {
+      const list = args.todos || args.plan || [];
+      const now = Array.isArray(list) && list.find((t) => ['in_progress', 'in-progress'].includes(t?.status));
+      if (now) note = brief(now.title || now.step || now.content);
+    }
+    tool = item;
+  }
+  const last = turn.items.at(-1);
+  const running = tool && tool === last && tool.status === 'running';
+  const detail = running
+    ? brief(tool.name) + (brief(input(tool).description || input(tool).command) ? ' · ' + brief(input(tool).description || input(tool).command) : '')
+    : last?.type === 'reasoning'
+      ? '思考中'
+      : '';
+  return [note, detail].filter(Boolean).join(' · ') || '执行中';
+}
+
 export const finalReply = (item) =>
   item?.type === 'assistant_message' &&
   !item.questions?.length &&

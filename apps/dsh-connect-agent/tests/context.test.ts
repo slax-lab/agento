@@ -184,7 +184,8 @@ test('both chat types fall back to one editable card without CardKit and remove 
     assert.match(calls[3].at(-1)!, /完整回答/);
     const payload = JSON.parse(calls[3].at(-1)!);
     const content = JSON.parse(payload.content);
-    assert.deepEqual(content.body.elements, [{ tag: 'markdown', content: '完整回答' }]);
+    assert.deepEqual(content.body.elements[0], { tag: 'markdown', content: '完整回答' });
+    assert.match(content.body.elements[1].content, /^已完成 · 用时 \d+ 秒$/);
     assert.match(calls[4][2], /om_request\/reactions\/ack$/);
   }
 });
@@ -268,20 +269,23 @@ test('CardKit uses one card per chat, serializes snapshots and closes even if th
     const payload = (i: number) => JSON.parse(calls[i].at(-1)!);
     assert.deepEqual(
       calls.map((c) => c[1]),
-      ['POST', '+messages-reply', 'PUT', 'PATCH'],
+      ['POST', '+messages-reply', 'PUT', 'PUT', 'PATCH'],
     );
     assert.equal(calls[0][2], '/open-apis/cardkit/v1/cards');
     const card = JSON.parse(payload(0).data);
     assert.equal(card.header.title.content, '值班助手');
     assert.equal(card.config.streaming_mode, true);
     assert.equal(card.body.elements[0].element_id, 'answer');
+    assert.equal(card.body.elements[1].element_id, 'status');
     assert.deepEqual(payload(1), { type: 'card', data: { card_id: '7382333444455566677' } });
     assert.match(calls[2][2], /7382333444455566677\/elements\/answer\/content$/);
     assert.equal(payload(2).content, '开头 **进展**');
     assert.equal(payload(2).sequence, 1);
-    assert.match(calls[3][2], /7382333444455566677\/settings$/);
-    assert.equal(payload(3).sequence, 2);
-    assert.equal(JSON.parse(payload(3).settings).config.streaming_mode, false);
+    assert.match(calls[3][2], /elements\/status\/content$/);
+    assert.match(payload(3).content, /^已完成 · 用时/);
+    assert.match(calls[4][2], /7382333444455566677\/settings$/);
+    assert.equal(payload(4).sequence, 3);
+    assert.equal(JSON.parse(payload(4).settings).config.streaming_mode, false);
   }
 });
 test('disabled streaming never creates an entity and still sends an interactive private reply', async () => {

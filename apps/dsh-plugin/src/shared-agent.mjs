@@ -1,4 +1,4 @@
-import { sharedPrompt, delegatedTurn, finalReply as reply, prompt } from './delegated-turn.mjs';
+import { sharedPrompt, delegatedTurn, finalReply as reply, prompt, turnPhase } from './delegated-turn.mjs';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -38,11 +38,7 @@ function skillFor(caps, config, cwd) {
 }
 
 // Host-only. There is no renderer route to resume arbitrary conversations or run commands.
-// A Kimi host that omits `continuation` on ended turns gives no signal that
-// task notices will resume the request. Finish only after the chain has
-// stayed idle this long; Kimi opens the next turn within about a second.
-const kimiSettleMs = 8000;
-export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
+export function sharedAgent(source) {
   async function devices(refresh = false) {
     await source.start();
     if (refresh) await source.call('resumeConnections');
@@ -125,6 +121,7 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
     created,
     progress = undefined,
     partial = undefined,
+    status = undefined,
     worktree = execute || !config.sessionOnly,
     tool = undefined,
     speaker = undefined,
@@ -302,21 +299,6 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
           },
         });
         if (result?.key) throw Error('会话已变更');
-        let idle;
-        const settled = (turn, state) => {
-          // Only tool calls can start background work that resumes the request.
-          if (
-            agentProfile(device).protocol !== 'kimi' ||
-            turn.continuation ||
-            turn.error ||
-            settleMs <= 0 ||
-            !turn.items.some((i) => i.type === 'tool_call')
-          )
-            return true;
-          const mark = JSON.stringify([state.turns.length, state.turns.at(-1)?.turn_id, state.turns.at(-1)?.status]);
-          if (idle?.mark !== mark) idle = { mark, at: Date.now() };
-          return Date.now() - idle.at >= settleMs;
-        };
         let waiting = false;
         let snapshot = '';
         while (!thread.closed) {
@@ -339,6 +321,7 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
               (agentProfile(device).protocol === 'codex' && result?.origin && t.turn_id === result.origin),
             state.tasks,
           );
+          if (status && turn?.status === 'running' && !turn.error) status(pending ? '等待负责人处理' : turnPhase(turn));
           if (partial && !pending && turn?.status === 'running' && !turn.error) {
             const item = turn.items.at(-1);
             if (
@@ -353,8 +336,7 @@ export function sharedAgent(source, { settleMs = kimiSettleMs } = {}) {
           if (
             turn &&
             turn.status !== 'running' &&
-            ['ended', 'completed', 'failed', 'interrupted'].includes(turn.status) &&
-            settled(turn, state)
+            ['ended', 'completed', 'failed', 'interrupted'].includes(turn.status)
           ) {
             running = false;
             if (

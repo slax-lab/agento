@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sessionId } from '../src/history.mjs';
 import { sharedAgent } from '../src/shared-agent.mjs';
+import { turnPhase } from '../src/delegated-turn.mjs';
 import { CodexClient } from '@agento/core/codex';
 import { KimiClient } from '@agento/core/kimi';
 import { newCheckout } from '../../../packages/core/src/codex-worktree';
@@ -12,7 +13,7 @@ const config = {
   skill: 'ui',
   path: '/tmp/repo/.agents/skills/ui/SKILL.md',
 };
-function setup(settleMs = 0) {
+function setup() {
   const device = { id: 'd', provider: 'codex', status: 'online', access: 'ready' };
   const created: any[] = [],
     sent: any[] = [],
@@ -69,7 +70,7 @@ function setup(settleMs = 0) {
     },
   };
   const ask = (p = {}) =>
-    sharedAgent(source, { settleMs }).ask({
+    sharedAgent(source).ask({
       config,
       signal: AbortSignal.timeout(2000),
       created: () => {},
@@ -277,46 +278,6 @@ test('Kimi keeps waiting while an ended turn reports a pending continuation, eve
   };
   const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
   assert.equal(answer, '审查结论：修改后再审');
-});
-test('Kimi without continuation waits for the chain to stay idle before replying', async () => {
-  const { ask, source, device, conversation } = setup(400);
-  device.provider = 'kimi';
-  const invoke = source.call;
-  source.call = async (method, p) => {
-    if (method === 'newWorktree')
-      return { cwd: '/tmp/kimi', row: { cwd: '/tmp/kimi', deviceId: 'd', id: 'ki', provider: 'kimi' } };
-    if (method !== 'send') {
-      const x = await invoke(method, p);
-      if (method === 'studio') x.cwd = '/tmp/kimi';
-      return x;
-    }
-    conversation.turns.push({
-      status: 'ended',
-      outcome: 'completed',
-      turn_id: '0',
-      items: [
-        { type: 'user_message', text: p.text },
-        { type: 'tool_call', name: 'Bash', outcome: 'completed' },
-        { type: 'assistant_message', text: '下一步验证疑点' },
-      ],
-    });
-    setTimeout(
-      () =>
-        conversation.turns.push({
-          status: 'ended',
-          outcome: 'completed',
-          turn_id: '1',
-          items: [
-            { type: 'notification', text: 'task done' },
-            { type: 'assistant_message', text: '修改后再审' },
-          ],
-        }),
-      200,
-    );
-    return {};
-  };
-  const answer = await ask({ config: { ...config, skill: undefined, path: undefined }, execute: true });
-  assert.equal(answer, '修改后再审');
 });
 test('Kimi keeps the review written before a late background notice and survives an expired task grant', async () => {
   const { ask, source, device, conversation } = setup();
@@ -750,4 +711,31 @@ test('only code execution checks out a worktree and hands its lease back on comp
     assert.equal(created[0].cwd, worktree ? '/tmp/new' : config.cwd);
     assert.deepEqual(records, worktree ? ['已清理临时工作树'] : []);
   }
+});
+
+test('the requester sees what the Agent says it is doing, then the running tool', () => {
+  const turn = (items: any[]) => ({ status: 'running', items });
+  const call = (name: string, input: any, status = 'ended') => ({
+    type: 'tool_call',
+    name,
+    input_text: JSON.stringify(input),
+    status,
+  });
+  assert.equal(turnPhase({ status: 'ended', items: [] }), undefined);
+  assert.equal(turnPhase(turn([{ type: 'user_message', text: 'x' }])), '执行中');
+  assert.equal(turnPhase(turn([{ type: 'reasoning', text: 'x' }])), '思考中');
+  const todo = call('TodoList', {
+    todos: [
+      { title: '读 diff', status: 'done' },
+      { title: '写最小用例复现', status: 'in_progress' },
+    ],
+  });
+  assert.equal(
+    turnPhase(turn([todo, call('Bash', { command: 'npx vitest run  a.test.ts' }, 'running')])),
+    '写最小用例复现 · Bash · npx vitest run a.test.ts',
+  );
+  assert.equal(
+    turnPhase(turn([todo, call('NotifyUser', { title: '静态扫描完成', message: '…' })])),
+    '静态扫描完成',
+  );
 });

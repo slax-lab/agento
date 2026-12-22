@@ -23,7 +23,7 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
       m.message_id,
       '--idempotency-key',
       nonce,
-      ...(m.chat_type === 'group' && m.thread_id ? ['--reply-in-thread'] : []),
+      ...(m.chat_type === 'group' ? ['--reply-in-thread'] : []),
       ...args,
     ]);
   const reactions = messages + m.message_id + '/reactions';
@@ -37,7 +37,16 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
     queued,
     timer,
     at = 0,
-    closed = false;
+    closed = false,
+    phase = '已接收',
+    shown = '',
+    ticker;
+  const began = Date.now();
+  const elapsed = () => {
+    const s = Math.round((Date.now() - began) / 1000);
+    return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  };
+  const note = (done = false) => (done ? '已完成' : phase) + ' · 用时 ' + elapsed();
   const authorized = async () => {
     current();
     await check();
@@ -76,11 +85,11 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
     await authorized();
     if (!sent) {
       let args = groupCard(body, title);
-      if (!final) {
+      if (!final && cfg.stream !== false) {
         try {
           const created = await api('POST', cards, {
             type: 'card_json',
-            data: JSON.stringify(replyCard(body, title, true)),
+            data: JSON.stringify(replyCard(body, title, true, note())),
           });
           if (typeof created?.card_id !== 'string' || !/^\d{1,20}$/.test(created.card_id))
             throw Error('卡片 ID 不可用');
@@ -105,6 +114,12 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
         )
           throw Error('未确认回复 ID');
         sent = r.message_id;
+        if (card && !ticker) {
+          ticker = setInterval(() => {
+            if (!closed && !disabled && !inflight) void showStatus().catch(() => {});
+          }, 15000);
+          ticker.unref?.();
+        }
       }
     } else if (card) {
       try {
@@ -117,12 +132,20 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
         await stopStream().catch(() => {});
         card = null;
         current();
-        await api('PATCH', messages + sent, { content: JSON.stringify(replyCard(body, title)) });
+        await api('PATCH', messages + sent, { content: JSON.stringify(replyCard(body, title, false, note(final))) });
       }
     } else {
-      await api('PATCH', messages + sent, { content: JSON.stringify(replyCard(body, title)) });
+      await api('PATCH', messages + sent, { content: JSON.stringify(replyCard(body, title, false, note(final))) });
     }
     last = body;
+  }
+  // The status line only exists on a native streaming card.
+  async function showStatus(done = false) {
+    const text = note(done);
+    if (!card || text === shown) return;
+    await authorized();
+    await api('PUT', cards + '/' + card + '/elements/status/content', { content: markdown(text), ...step() });
+    shown = text;
   }
   let disabled = false,
     placeholder;
@@ -150,6 +173,29 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
         flush();
       });
   }
+  function status_(text) {
+    const value = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    if (!value || value === phase || closed) return;
+    phase = value;
+    if (cfg.stream === false || disabled || inflight || !card) return;
+    inflight = showStatus()
+      .catch(() => {})
+      .finally(() => {
+        inflight = null;
+        flush();
+      });
+  }
+  // A group request opens its own topic right away. The reply's thread ID
+  // keys the conversation, so follow-ups in that topic continue it.
+  async function open() {
+    if (m.chat_type !== 'group' || m.thread_id) return;
+    clearTimeout(placeholder);
+    await write('正在处理…', false);
+    const r = await api('GET', messages + sent);
+    current();
+    const thread = r?.items?.find((x) => x.message_id === sent)?.thread_id;
+    return typeof thread === 'string' && /^omt_[\w-]+$/.test(thread) ? thread : undefined;
+  }
   function partial(text) {
     if (cfg.stream === false || disabled || closed || !text?.trim()) return;
     clearTimeout(placeholder);
@@ -160,6 +206,7 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
     closed = true;
     clearTimeout(placeholder);
     clearTimeout(timer);
+    clearInterval(ticker);
     queued = null;
     try {
       await inflight;
@@ -173,6 +220,7 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
     } finally {
       if (card) {
         try {
+          await showStatus(true).catch(() => {});
           await authorized();
           await stopStream();
         } catch {
@@ -194,5 +242,5 @@ export function botReply({ m, cfg, invoke, check, current, status }) {
     placeholder = setTimeout(() => partial('正在思考…'), 1000);
     placeholder.unref?.();
   }
-  return { start, partial, finish, thinking };
+  return { start, open, partial, status: status_, finish, thinking };
 }
