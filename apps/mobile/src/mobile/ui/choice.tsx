@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { FlatList, KeyboardAvoidingView, Modal, Pressable, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from '../icon';
 import { color } from '../theme';
@@ -18,7 +18,7 @@ export function ChoiceSheet({ title, rows, selected, onSelect, close }: Props) {
     return terms.every(term => text.includes(term));
   }) : rows;
   return <Modal transparent animationType="fade" onRequestClose={close}>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0005' }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0005' }}>
       <Pressable onPress={close} accessibilityLabel="取消" style={{ position: 'absolute', inset: 0 }} />
       <View style={{ maxHeight: '85%', width: '100%', maxWidth: 580, alignSelf: 'center', paddingBottom: Math.max(insets.bottom, 16), borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: color.background }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', padding: 18 }}>

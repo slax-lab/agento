@@ -1,7 +1,7 @@
 import { sourceAgent, projectOptions } from '@agento/core/agent-profiles';
 import {workspaceRoots} from '@agento/core/project-folders';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { DeviceOptions } from '@agento/core/agent';
@@ -152,7 +152,7 @@ export default function NewConversation() {
     <Select label={title} value={rows.find(r => r.id === selected)?.label || fallback} onPress={() => setMenu({ title, rows, selected, onSelect })} />;
   const label = selectedName || (id ? '设备离线，重新选择' : '选择在线设备');
   const card = { backgroundColor: color.surface, borderRadius: 16 };
-  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
     <Stack.Screen options={{ title: '新对话', gestureEnabled: !busy,
       headerLeft: () => <Pressable disabled={busy} hitSlop={10} onPress={() => router.back()}><Text style={{ color: color.tint, fontSize: 16 }}>取消</Text></Pressable>,
       headerRight: () => <Pressable accessibilityRole="button" disabled={!allowed} hitSlop={8} onPress={() => void create()}><Text style={{ color: allowed ? color.tint : color.tertiary, fontWeight: '600', fontSize: 16 }}>{busy ? '请稍候' : '创建'}</Text></Pressable> }} />

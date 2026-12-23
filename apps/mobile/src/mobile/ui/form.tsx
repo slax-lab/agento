@@ -1,11 +1,13 @@
 import type { PropsWithChildren } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { color } from '../theme';
 
 export function Sheet({ children }: PropsWithChildren) {
   const insets = useSafeAreaInsets();
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 24 }}>{children}</ScrollView>;
+  const list = <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 28, gap: 24 }}>{children}</ScrollView>;
+  // Android apps are edge-to-edge, so the window no longer resizes for the keyboard.
+  return Platform.OS === 'android' ? <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>{list}</KeyboardAvoidingView> : list;
 }
 export function Group({ title, footer, children }: PropsWithChildren<{ title?: string; footer?: string }>) {
   return <View style={{ gap: 6 }}>

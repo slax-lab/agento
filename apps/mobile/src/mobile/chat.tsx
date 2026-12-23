@@ -105,7 +105,7 @@ function Chat({ chat }: { chat: string }) {
       <Stack.Toolbar.Button icon="info.circle" accessibilityLabel="对话信息" disabled={!session} onPress={() => router.push({ pathname: '/info/[key]', params: { key: chat } })} />
     </Stack.Toolbar>}
     <SafeAreaView edges={['bottom', 'left', 'right']} style={{ flex: 1 }}>
-    <KeyboardAvoidingView keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: color.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: color.background }} behavior="padding">
       <Transcript chat={chat} provider={provider} connected={connected} writable={writable} subtitle={subtitle} empty={empty} reuse={reuse} scroll={scroll} />
       {!!(online && session && !writable) && <Text numberOfLines={2} style={{ color: color.secondary, fontSize: 13, paddingHorizontal: 18, paddingVertical: 5 }}>{readOnly || (offline ? '设备离线' : syncing ? '正在同步对话' : device?.reconnecting ? deviceName(device.name) + ' 正在重连' : status || '等待设备连接')} · 可先写草稿</Text>}
       <Composer chat={chat} deviceId={device?.id} provider={provider} connected={writable} online={online} offline={offline} syncing={syncing} input={input} scroll={scroll} />
