@@ -3,6 +3,7 @@ import { localDSH } from './native-desktop.mjs';
 import { desktopPeer } from './remote-connections.mjs';
 import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
 import { draftTargets } from './draft-routing.mjs';
+import { sessionId } from './history.mjs';
 
 const schedules = {
   schedules: '列出 DSH 定时任务，可传 offset',
@@ -162,6 +163,19 @@ export function bridge(source, method, input, fallback) {
   if (method === 'desktopAutomation') return onThisHost(source, input);
   const configs = [source.config, source.boardManager?.config].filter(Boolean);
   if (method === 'mcpTools') return configs.map((c) => c.tool);
+  if (method === 'boardTools') return source.boardManager?.boardToolSchema ? [source.boardManager.boardToolSchema] : [];
+  if (method === 'boardTool') {
+    if (!source.boardManager?.boardTool) throw Error('请在本机安装或更新 toagent');
+    const { row, args } = input;
+    const device = source.index.devices.find((d) => d.id === row.deviceId);
+    return source.boardManager.boardTool(args, {
+      sessionId: sessionId(row.id),
+      deviceId: row.deviceId,
+      cwd: row.cwd,
+      title: row.title,
+      label: 'Kimi · ' + (device?.name || ''),
+    });
+  }
   if (method === 'mcpConfig') {
     const cfg = configs.find((c) => c.tool.name === input.name);
     if (!cfg) throw Error('配置工具不可用');

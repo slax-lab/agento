@@ -18,7 +18,7 @@ function Destination({ item }) {
   );
 }
 let lastModel;
-export function Suggestions({ rpc, v, patch, openChat }) {
+export function Suggestions({ rpc, v, patch, openChat, newChat }) {
   const [items, setItems] = useState([]),
     [loading, load] = useState(true),
     [query, search] = useState(''),
@@ -93,10 +93,17 @@ export function Suggestions({ rpc, v, patch, openChat }) {
       {(!v.target || expanded) && (
         <div className="kb-choices">
           {filtered.map((x) => (
-            <button key={x.sessionId || JSON.stringify([x.deviceId, x.cwd])} onClick={() => choose(x)}>
-              <Destination item={x} />
-              <em>{x.watchOnly ? '仅跟踪' : x.sessionId ? '接续对话' : '使用工作区'}</em>
-            </button>
+            <div className="kb-choice" key={x.sessionId || JSON.stringify([x.deviceId, x.cwd])}>
+              <button onClick={() => choose(x)}>
+                <Destination item={x} />
+                <em>{x.watchOnly ? '仅跟踪' : x.sessionId ? '接续对话' : '使用工作区'}</em>
+              </button>
+              {!x.sessionId && newChat && (
+                <button className="kb-new-chat" title="在此工作区新建对话并关联" onClick={() => newChat(x)}>
+                  新对话
+                </button>
+              )}
+            </div>
           ))}
           {!loading && !filtered.length && <small>{listError || '暂无可关联的对话或工作区'}</small>}
         </div>

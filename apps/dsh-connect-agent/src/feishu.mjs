@@ -619,6 +619,7 @@ export class Feishu {
     if (!this.personal) recoverShared(this.b, this.shareId);
     this.sync = null;
     this.refreshTask = null;
+    this.linkTask = null;
     this.catalog = null;
     const cfg = this.personal ? this.b.setting('inbox') : this.b.bot(this.shareId);
     this.liveBot = !this.personal && cfg.enabled ? cfg : null;
@@ -781,6 +782,38 @@ export class Feishu {
             this.b.saveMapping(cfg, validateMapping(found, fields, mapping));
           }
           return { list: found, fields, mapping: this.b.setting(mappingKey(cfg, list)) };
+        };
+      // Link a Feishu task assigned to the owner to an existing card.
+      if (cfg.tasks)
+        this.linkTask = async ({ id, guid }) => {
+          const task = await getTask(invoke, guid, await check());
+          this.b.tx(() => {
+            const c = this.b.card(id);
+            const key = cfg.account + '/task/' + task.guid;
+            if (linkedTask(c)?.key === key) return;
+            if (linkedTask(c) || c.creation) throw Error('该任务已关联其他飞书任务');
+            const prior = this.b.q(
+              "SELECT id FROM cards WHERE origin=? OR json_extract(body,'$.feishuTask.key')=?",
+              key,
+              key,
+            )[0];
+            if (prior) throw Error('该飞书任务已在 K-' + prior.id);
+            c.feishuTask = {
+              kind: 'task',
+              profile: cfg.profile,
+              account: cfg.account,
+              key,
+              guid: task.guid,
+              url: task.url,
+              summary: task.summary,
+              creator: task.creator?.id,
+              lists: taskLists(task),
+              ...taskDetails(task),
+              done: finished(task),
+              name: '飞书任务',
+            };
+            this.b.save(c, '已关联飞书任务 · ' + String(task.summary || '').slice(0, 40));
+          });
         };
       if (cfg.tasks)
         this.refreshTask = async ({ id, rev }) => {

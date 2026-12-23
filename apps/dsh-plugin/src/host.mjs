@@ -1345,6 +1345,14 @@ export function apply(ctx) {
         return {sessionId:id};
       }finally{done()}
     },
+    // A blank conversation for a Kanban card. The board links and opens it.
+    async createConversation({ deviceId, cwd, model }) {
+      await source.start();
+      const row = await source.call('create', { deviceId, cwd, ...(model && { model }) });
+      if (!row?.id || row.deviceId !== deviceId) throw Error('设备未确认新对话');
+      source.updateIndex({ ...source.index, sessions: [row, ...source.index.sessions.filter((r) => r.id !== row.id)] });
+      return { sessionId: sessionId(row.id), cwd: row.cwd };
+    },
     async dispatchTask(input) {
       await source.start();
       const result = await dispatchDraft(ctx,source,input,true);

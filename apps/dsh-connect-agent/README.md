@@ -28,6 +28,12 @@ Decide separately whether to delegate, reply to the original Feishu conversation
 
 Local suggestions use recent conversations and workspaces. **Agent 分析** sends the task, candidate titles, workspace names and timestamps to your selected DSH model. Apply individual suggestions before saving. Continuing an existing conversation requires a separate send confirmation and uses its permissions. A linked conversation is followed read-only: the board never writes to it. Each new answer is recorded on the card as a reply draft. The stage and the Feishu task stay as you left them. Running conversations and shared Agent conversations can be linked to follow only. A shared Agent conversation links itself to an open card when the request contains that card's GitHub link or quotes its Feishu message, and then only tracks progress.
 
+## Tasks from any conversation
+
+Ask the Agent in DSH or Kimi Code, for example “Turn this into a board task and create a Feishu task”. It calls `toagent_board`, which links the new card to the conversation it runs in. `action` is `list`, `create`, `link`, `update` or `draft`. `create` puts the card in Inbox or To do. Set `feishuTask` to `"new"` to create a Feishu task assigned to you, or to an existing Feishu task link or GUID to link it; both need task sync in the personal inbox. `draft` saves a reply for you to review. The Agent passes `stage` only when you ask for it in the conversation. Shared Agent conversations cannot use this tool. Codex is not supported yet.
+
+Open **任务** in a conversation's right sidebar to see its linked cards. Change the stage, edit and send the reply draft, create a card for the conversation or link an existing one. On a card, **新对话** next to a suggested workspace opens a new empty conversation there and links it to the card.
+
 ## Delegation and data
 
 Review the title and description before selecting 保存并指派. Choose a local DSH workspace, optional preset and model. With dsh-agent-connect enabled, connected agents can also be selected. Confirm to send the task into a new conversation using the selected agent's permissions. Imported content is untrusted. No task starts execution on import. An Agent never changes a card's stage or its Feishu task status. When it answers, the card shows **Agent 已回复** with the answer as an editable draft. Select **回复到飞书** to send your reviewed text to the original message, or as a comment on the linked Feishu task. Sending does not change the stage. You move the card yourself. Stopping tracking leaves the conversation running.

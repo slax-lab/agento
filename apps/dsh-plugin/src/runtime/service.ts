@@ -652,6 +652,20 @@ async function prepareLead(key: string, text: string, message: string) {
 }
 
 const required = (v: any, label: string, max = 200000) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error('Invalid ' + label); return v; };
+// The Kimi MCP request carries no session. A shared Agent never acts as the
+// owner, so refuse while one is active on the device; then the caller is the
+// one owner conversation working in that directory.
+function boardCaller(device: string, cwd: unknown) {
+  const recent = Date.now() - 300000;
+  const rows = hub.snapshot().sessions.filter(s => s.deviceId === device && (s.isRunning || Date.parse(s.updatedAt) > recent));
+  if (rows.some(s => s.delegated && (s.isRunning || Date.parse(s.updatedAt) > recent)))
+    throw Error('共享 Agent 正在此设备运行，无法确认调用对话，请稍后再试');
+  const dir = typeof cwd === 'string' ? cwd : '';
+  const running = rows.filter(s => s.isRunning && (!dir || s.cwd === dir));
+  const pick = running.length ? running : rows.filter(s => dir && s.cwd === dir).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 1);
+  if (pick.length !== 1) throw Error(pick.length ? '有多个对话正在运行，请传入 cwd' : '未找到调用此工具的对话，请传入 cwd');
+  return { id: pick[0].id, deviceId: pick[0].deviceId, cwd: pick[0].cwd, title: pick[0].title };
+}
 async function aiTool(name: string, a: any, internal = false, source = "", firstSend?: SendOptions, dispatch = false) {
   const snapshot = hub.snapshot();
   switch (name) {
@@ -1082,7 +1096,8 @@ async function command(method: string, p: any, recheck?: () => void) {
         const id=p.source.slice(5);
         const tasks=kimiTasks.has(id)||settingUpTasks.has(id);
         const dispatch=kimiActive.has(id)||settingUpDispatch.has(id);
-        return {tools:[...(dispatch?[remoteTool]:[]),...(tasks?[taskTool]:[])]};
+        const board=phoneBridge.action?await phoneBridge.action('boardTools',{}).catch(()=>[]):[];
+        return {tools:[...(dispatch?[remoteTool]:[]),...(tasks?[taskTool]:[]),...board]};
       }
       return {tools:[remoteTool]};
     }
@@ -1097,6 +1112,10 @@ async function command(method: string, p: any, recheck?: () => void) {
     }
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': {
+      if(p.name==='toagent_board'){
+        if(typeof p.source!=='string'||!p.source.startsWith('kimi:')||!phoneBridge.action)throw Error('仅限本机 Kimi 对话');
+        return phoneBridge.action('boardTool',{args:p.arguments??{},row:boardCaller(p.source.slice(5),p.arguments?.cwd)});
+      }
       if(p.name===taskTool.name && typeof p.source==='string'){
         if(p.source.startsWith('kimi:')&&!kimiTasks.has(p.source.slice(5)))throw Error('未启用任务工具');
         const key=p.source.startsWith('kimi:') ? await kimiCalls.claim(p.source.slice(5),p.arguments,5000,'mcp__agent-connect__'+taskTool.name)

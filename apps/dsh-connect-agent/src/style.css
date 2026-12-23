@@ -1967,3 +1967,70 @@
 .kb .kb-cap.open .kb-cap-chevron {
   transform: rotate(180deg);
 }
+.kb .kb-choice {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.kb .kb-choice > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.kb dialog button.kb-new-chat {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 0 10px;
+}
+.kb.kb-pane {
+  padding: 12px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+.kb.kb-pane fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.kb .kb-pane-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--low);
+}
+.kb .kb-pane-card .kb-line {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.kb .kb-pane-card b {
+  overflow-wrap: anywhere;
+}
+.kb .kb-pane-card :is(input, select, textarea) {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.kb .kb-pane-card textarea {
+  width: 100%;
+  resize: vertical;
+}
+.kb .kb-pane-card summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.kb .kb-pane-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

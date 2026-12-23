@@ -17,8 +17,9 @@ import { destinations, editWithTarget, analyze } from './recommend.mjs';
 import { followRuns } from './tracking.mjs';
 import { cleanCheckouts, cleanTaskCheckouts } from './checkout-cleanup.mjs';
 import { watchSessions } from './watching.mjs';
+import { runBoardTool, registerBoardTool, linkedTo, boardTool as boardToolSchema } from './board-tool.mjs';
 import { removeCheckouts } from './checkouts.mjs';
-import { launch, bind, fail, catalog, runAutomation } from './runner.mjs';
+import { launch, bind, fail, catalog, runAutomation, newChat } from './runner.mjs';
 export const inject = [
   'connection',
   'sessionController',
@@ -88,9 +89,14 @@ export function apply(ctx) {
     b.db.close();
   });
   const config=registerBoardConfig(ctx,b,v=>command(v,life.signal));
+  registerBoardTool(ctx, (v) => command(v, life.signal));
+  const boardTool = (args, caller) =>
+    runBoardTool(b, args, caller, { linkTask: personal.linkTask && ((p) => personal.linkTask(p)) });
   ctx.inject(['agentConnect'],scope=>{
     if(scope.agentConnect.registerBoardManager)scope.effect(()=>scope.agentConnect.registerBoardManager({
       config, automation:(action,p)=>boardAutomation(b,v=>command(v,life.signal),action,p),
+      boardTool,
+      boardToolSchema,
     }));
   });
   async function conversations(signal) {
@@ -151,6 +157,38 @@ export function apply(ctx) {
         return b.replyDone(v.id, v.rev);
       case 'sendReply':
         return b.sendReply(v.id, v.rev, v.text);
+      case 'boardTool':
+        return boardTool(v.args, v.caller);
+      case 'sessionTasks': {
+        if (typeof v.sessionId !== 'string' || !v.sessionId) throw Error('请选择对话');
+        const cards = b.list();
+        return {
+          cards: cards.filter((c) => linkedTo(c, v.sessionId)),
+          others: cards
+            .filter((c) => c.stage !== 'done' && !c.run?.live && !linkedTo(c, v.sessionId))
+            .slice(0, 50)
+            .map(({ id, rev, title }) => ({ id, rev, title })),
+          outgoing: b.snapshot().outgoing,
+        };
+      }
+      case 'linkSession': {
+        // Link a card to the open conversation from its side panel.
+        const sessionId = v.target?.sessionId;
+        if (typeof sessionId !== 'string' || !sessionId) throw Error('请选择对话');
+        const items = await destinations(ctx, b);
+        const match = items.find((x) => x.sessionId === sessionId);
+        if (!match) throw Error('该对话已不可用');
+        if (v.id) {
+          const c = b.card(v.id, v.rev);
+          if (c.run?.live) throw Error('任务正在执行，请先停止跟踪');
+          b.edit({ ...c }, match);
+          return b.card(v.id);
+        }
+        const id = b.edit({ title: v.title, description: v.description || '', stage: 'todo' }, match);
+        return b.card(id);
+      }
+      case 'newChat':
+        return newChat(ctx, b, v);
       case 'completeTask':
         return b.completeTask(v.id, v.rev);
       case 'move':

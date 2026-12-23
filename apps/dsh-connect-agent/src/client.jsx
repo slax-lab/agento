@@ -6,6 +6,7 @@ import { eligible, sources, sourceOf } from './rule-sources.mjs';
 import { AgentDevice, Projects } from './workspace.jsx';
 import { Handoff, SourceContext } from './context.jsx';
 import { sharedSource, monitoring, botReplies, canReplyToBot } from './permissions.mjs';
+import { SessionTasks } from './session-tasks.jsx';
 import { openTaskChat, matchesSource, matchesSearch, mergeSaved } from './visibility.mjs';
 import { linkedTask, canFollow } from './links.mjs';
 import { Suggestions, Continue, Analysis } from './recommend.jsx';
@@ -42,7 +43,7 @@ import {
 } from 'lucide-react';
 import { Sharing } from './sharing.jsx';
 import { BoardView, ChatLinks, Origin } from './board.jsx';
-export const inject = ['slots', 'uiWorkspace', 'sessions'];
+export const inject = ['slots', 'uiWorkspace', 'sessions', 'sidebarRight', 'sidebarRightTabs'];
 const badStatus = (x) =>
   /需要授权|请重新授权|失败|断开|无法|变化|异常|拒绝|漏收|登录|未找到|没有找到/.test(x);
 const icons = {
@@ -1369,7 +1370,27 @@ function Detail({ initial, data, run, ctx, close, openChat, saved, settings: ope
         </div>
       )}
       {!c?.run?.live && !changed && (
-        <Suggestions rpc={rpc} v={v} patch={patch} openChat={(id) => openChat(c, id)} />
+        <Suggestions
+          rpc={rpc}
+          v={v}
+          patch={patch}
+          openChat={(id) => openChat(c, id)}
+          newChat={
+            c?.id &&
+            ((x) =>
+              run(async () => {
+                const r = await rpc('newChat', {
+                  id: c.id,
+                  rev: c.rev,
+                  cwd: x.cwd,
+                  deviceId: x.deviceId,
+                  workspaceId: x.workspaceId,
+                });
+                await openTaskChat(ctx, rpc, r.card, r.sessionId);
+                close();
+              }))
+          }
+        />
       )}
       <details className="kb-flow" ref={flow} open>
         <summary>
@@ -1919,5 +1940,24 @@ export function apply(ctx) {
     ctx.slots.register({ name: 'sidebar.panellist', id, order: 9, label: () => 'Kanban' }, ({ size }) => (
       <Icon size={size} />
     )),
+  );
+  const tab = 'connect-kanban.tasks';
+  const label = () => '任务';
+  const openBoard = () => ctx.get('layout')?.selectPanel(id);
+  ctx.effect(() =>
+    ctx.sidebarRightTabs.register({
+      id: tab,
+      kind: 'kb-tasks',
+      multiple: false,
+      priority: 'extension',
+      title: label,
+      guide: [{ id: tab, order: 30, title: label, description: () => '查看、处理这个对话关联的看板任务', icon: Icon }],
+    }),
+  );
+  ctx.slots.inject('sidebar.right.pane.tab', () =>
+    ctx.slots.register(
+      { name: 'sidebar.right.pane.tab', key: tab, inject: (sessionId) => ({ sessionId }) },
+      ({ sessionId }) => <SessionTasks key={sessionId} sessionId={sessionId} rpc={rpc} openBoard={openBoard} />,
+    ),
   );
 }

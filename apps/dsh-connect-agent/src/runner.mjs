@@ -456,3 +456,31 @@ export async function runAutomation(ctx, b, signal) {
   );
   await Promise.all(rows.map((row) => dispatchOne(ctx, b, b.read(row), signal)));
 }
+
+// A blank conversation in a chosen workspace, linked to the card and followed.
+// It is a normal conversation the owner opens and drives, so it stays visible.
+export async function newChat(ctx, b, v) {
+  const c = b.card(v.id, v.rev);
+  if (c.run?.live) throw Error('任务正在执行，请先停止跟踪');
+  const items = await destinations(ctx, b);
+  const project = items.find(
+    (x) => !x.sessionId && x.cwd === v.cwd && (x.deviceId || '') === (v.deviceId || '') && x.workspaceId === v.workspaceId,
+  );
+  if (!project) throw Error('该工作区已不可用，请重新选择');
+  let sessionId, cwd = project.cwd;
+  if (project.deviceId) {
+    const api = ctx.get('agentConnect');
+    if (!api?.createConversation) throw Error('请将 Agento 更新到 0.4.132 或更高版本');
+    ({ sessionId, cwd } = await api.createConversation({ deviceId: project.deviceId, cwd: project.cwd }));
+  } else {
+    if (!ctx.workspaceRegistry.get(project.workspaceId)) throw Error('请选择本机工作区');
+    ({ sessionId } = await ctx.sessionController.create({ workspaceId: project.workspaceId }));
+  }
+  if (!sessionId) throw Error('未能创建对话');
+  b.edit(
+    { ...b.card(v.id) },
+    { sessionId, deviceId: project.deviceId || '', cwd, label: project.label, title: c.title },
+  );
+  b.note(c.id, '已新建关联对话 · ' + project.label);
+  return { sessionId, card: b.card(v.id) };
+}
