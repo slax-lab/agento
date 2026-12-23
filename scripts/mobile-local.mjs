@@ -1,7 +1,7 @@
 // Builds are intentionally ephemeral. The caller supplies a delivery command
 // which must consume the artifact before the platform's temporary tree is removed.
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, rmdir, stat } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, rmdir, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -70,6 +70,11 @@ export async function buildLocal(
           if (key !== 'EAS_LOCAL_BUILD_WORKINGDIR') await mkdir(env[key]);
         }
         env.GRADLE_OPTS = (env.GRADLE_OPTS || '') + ' -Dorg.gradle.daemon=false';
+        // An optional init script, for example a nearby Maven mirror, applies only to this build.
+        if (target === 'android' && env.AGENTO_GRADLE_INIT) {
+          await mkdir(join(env.GRADLE_USER_HOME, 'init.d'));
+          await copyFile(env.AGENTO_GRADLE_INIT, join(env.GRADLE_USER_HOME, 'init.d', 'agento.gradle'));
+        }
         await invoke(
           'npx',
           [

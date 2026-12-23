@@ -121,6 +121,7 @@ export function SessionKanban({ session }: { session: string }) {
       try {
         if (action === 'move' || action === 'reply') await request('kanban', { action, ...params });
         const next = await request('kanban', { action: action === 'move' || action === 'reply' ? 'session' : action, key: session, ...params });
+        if (!Array.isArray(next?.cards) || !Array.isArray(next?.others)) throw Error('请在电脑上更新 toagent 和 Agento');
         setData(next);
         if (action !== 'session') success();
         return true;

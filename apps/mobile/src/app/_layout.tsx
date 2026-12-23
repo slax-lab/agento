@@ -4,6 +4,9 @@ import { useColorScheme } from 'react-native';
 import { RelayProvider } from '../relay/context';
 import { color } from '../mobile/theme';
 
+// A render error in any screen shows a retry view instead of closing the app.
+export { ErrorBoundary } from 'expo-router';
+
 // Native UINavigationController stack: system bars, large titles, sheets and gestures.
 export default function Layout() {
   const theme = useColorScheme() === 'dark' ? DarkTheme : DefaultTheme;

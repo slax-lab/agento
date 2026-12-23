@@ -75,7 +75,8 @@ function OperationsView({ forwarding }: { forwarding: boolean }) {
       try {
         const data = await request(forwarding ? 'forwarding' : 'kanban', { action, ...params });
         if (seq !== generation.current) return;
-        if (forwarding) setPeers(data);
+        if (forwarding) setPeers(Array.isArray(data) ? data : []);
+        else if (data?.available && (!Array.isArray(data.cards) || !Array.isArray(data.rules))) throw Error('请在电脑上更新 toagent 和 Agento');
         else setBoard(data);
       } catch (e) {
         if (seq === generation.current) setError(errorMessage(e));

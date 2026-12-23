@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat, writeFile, readdir } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { signAndroid } from '../../scripts/android-release.mjs';
@@ -64,4 +64,25 @@ test('release verification accepts matching Android build tools 36 and 37 signer
     await signAndroid(apk, env, fake);
     assert.equal((await stat(apk)).size, 6);
   }
+});
+
+test('an Android init script is copied into the build’s own Gradle home only', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'mobile-test-'));
+  t.after(() => rm(home, { recursive: true }));
+  const script = join(home, 'mirror.gradle');
+  await writeFile(script, '// mirror');
+  const saved = process.env.AGENTO_GRADLE_INIT;
+  process.env.AGENTO_GRADLE_INIT = script;
+  t.after(() => {
+    if (saved === undefined) delete process.env.AGENTO_GRADLE_INIT;
+    else process.env.AGENTO_GRADLE_INIT = saved;
+  });
+  const seen: string[] = [];
+  const invoke = async (program: string, args: string[], env: any) => {
+    if (program !== 'npx') return;
+    seen.push(await readFile(join(env.GRADLE_USER_HOME, 'init.d', 'agento.gradle'), 'utf8'));
+    await writeFile(args.at(-1)!, 'fixture');
+  };
+  await buildLocal(['android', '--', 'deliver', '{artifact}'], invoke, home, async () => {});
+  assert.deepEqual(seen, ['// mirror']);
 });
