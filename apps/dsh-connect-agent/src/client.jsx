@@ -1358,21 +1358,14 @@ function Detail({ initial, data, run, ctx, close, openChat, saved, settings: ope
           </div>
         </div>
       )}
+      {c?.agentReply && <AgentReply c={c} data={data} run={run} />}
       {c?.watch?.sessionId && c.watch.sessionId === v.target?.sessionId && (
         <div className="kb-group">
           <b>
             跟踪关联对话 ·{' '}
             {c.watch.busy ? '处理中' : c.watch.at ? (c.watch.failed ? '未成功结束' : '已给出结论') : '等待新的结论'}
           </b>
-          <small>
-            对话每次给出新结论，任务移到待验收{c.replySource ? '并回复来源' : ''}。看板不会向该对话发送消息。
-          </small>
-          {c.watch.result && (
-            <details open={c.stage === 'review'}>
-              <summary>最近结论 · {new Date(c.watch.at).toLocaleString()}</summary>
-              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.watch.result}</p>
-            </details>
-          )}
+          <small>对话每次给出新结论都会记录为回复草稿。任务阶段和飞书任务状态由你决定，看板不会向该对话发送消息。</small>
         </div>
       )}
       {!c?.run?.live && !changed && (
@@ -1485,6 +1478,54 @@ function Detail({ initial, data, run, ctx, close, openChat, saved, settings: ope
         )}
       </footer>
     </>
+  );
+}
+// The Agent's latest answer is a draft. Only the owner sends it to Feishu,
+// and sending never changes the stage or the Feishu task status.
+function AgentReply({ c, data, run }) {
+  const [text, setText] = useState(() => Array.from(c.agentReply.text).slice(0, 1500).join(''));
+  const s = c.source;
+  const target = ['message', 'personal'].includes(s?.kind)
+    ? s.kind === 'personal'
+      ? '以本人身份回复原消息'
+      : '由机器人回复原消息'
+    : c.source?.kind === 'task' || c.feishuTask
+      ? '发表为飞书任务评论'
+      : '';
+  const sent = data.outgoing?.find((x) => x.card === c.id);
+  return (
+    <div className="kb-group">
+      <b>
+        Agent 已回复 · {new Date(c.agentReply.at).toLocaleString()}
+      </b>
+      <small>阶段由你调整。确认内容后再发送，发送不会改变任务阶段或飞书任务状态。</small>
+      {target ? (
+        <>
+          <textarea rows={6} maxLength={1500} value={text} onChange={(e) => setText(e.target.value)} />
+          <div className="kb-line">
+            <button
+              disabled={!text.trim() || sent?.status === 'waiting' || sent?.status === 'sending'}
+              onClick={() => run(() => rpc('sendReply', { id: c.id, rev: c.rev, text }))}
+            >
+              回复到飞书 · {target}
+            </button>
+            {sent && (
+              <small>
+                {{ waiting: '排队发送', sending: '发送中', sent: '已发送', error: '发送失败', check: '请核对是否已发送' }[
+                  sent.status
+                ] || ''}
+                {sent.error ? ' · ' + sent.error : ''}
+              </small>
+            )}
+          </div>
+        </>
+      ) : (
+        <details>
+          <summary>查看结论</summary>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.agentReply.text}</p>
+        </details>
+      )}
+    </div>
   );
 }
 function TaskChats({ openChat }) {

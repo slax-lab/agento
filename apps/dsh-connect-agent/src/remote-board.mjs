@@ -1,4 +1,4 @@
-import { reviewCard } from './phone.mjs';
+import { reviewCard, reviewable } from './phone.mjs';
 import { botReplies } from './permissions.mjs';
 
 // Only existing destinations. Do not expose source credentials, sender IDs,
@@ -8,7 +8,7 @@ export async function remoteBoard(b, command, action, p, sources) {
     const offset = p.offset ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0) throw Error('分页无效');
     const cards = b.q(
-      "SELECT * FROM cards ORDER BY stage='review' DESC,stage='inbox' DESC,stage='done',id DESC LIMIT 21 OFFSET ?",
+      "SELECT * FROM cards ORDER BY (stage='review' OR json_extract(body,'$.agentReply') IS NOT NULL) DESC,stage='inbox' DESC,stage='done',id DESC LIMIT 21 OFFSET ?",
       offset,
     );
     return {
@@ -24,7 +24,7 @@ export async function remoteBoard(b, command, action, p, sources) {
           description: c.description?.slice(0, 12000),
           result: c.run?.result?.slice(0, 12000),
           source: c.source?.kind,
-          review: c.stage === 'review' && !c.run?.live && !c.automation?.pending,
+          review: reviewable(c),
           reply: c.stage === 'done' && ['message', 'personal'].includes(c.source?.kind),
         };
       }),

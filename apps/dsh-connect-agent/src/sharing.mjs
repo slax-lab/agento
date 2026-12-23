@@ -272,7 +272,6 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
           at: Date.now(),
         };
         b.save(c, '飞书成员发起执行 · ' + (cfg.skill || cfg.model));
-        b.move(c, 'active');
       });
       const update = (fn) => {
         const fresh = b.card(c.id);
@@ -330,20 +329,19 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
           update((t) => {
             Object.assign(t.run, { status: '请核实执行结果', live: false });
             b.save(t, t.run.status);
-            b.move(t, 'todo');
           });
           return 'K-' + c.id + ' 未能确认结果，请负责人在看板核对。';
         }
         current();
         update((t) => {
-          Object.assign(t.run, { status: '等待验收', live: false, result: result.slice(0, 12000) });
+          Object.assign(t.run, { status: 'Agent 已回复', live: false, result: result.slice(0, 12000) });
+          t.agentReply = { text: result.slice(0, 12000), at: Date.now(), session: t.run.sessionId };
           b.save(t, 'Agent 已返回结果');
-          b.move(t, 'review');
         });
         return (
           'K-' +
           c.id +
-          ' 已提交负责人验收。\n' +
+          ' 已记录结果，由负责人确认。\n' +
           result +
           (b.card(c.id).run.cleanup ? '\n' + b.card(c.id).run.cleanup : '')
         );

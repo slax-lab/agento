@@ -460,7 +460,7 @@ export async function send(b, cfg, item, invoke, user) {
   if (!s || !cfg.enabled || cfg.account !== s.account || cfg.profile !== s.profile)
     throw Error('飞书连接已变化');
   if (item.kind !== s.kind) throw Error('回写身份与来源不一致');
-  if (item.kind !== 'task' && !c.replySource) throw Error('该卡片未开启对话回执');
+  if (item.kind !== 'task' && item.stage !== 'reply' && !c.replySource) throw Error('该卡片未开启对话回执');
   if (s.shared) {
     const share = b.sharing(s.shareId);
     if ((s.shareId || '') !== (cfg.shareId || '')) throw Error('共享机器人不匹配');
@@ -539,24 +539,37 @@ export async function send(b, cfg, item, invoke, user) {
     });
     return;
   }
-  if (item.stage === 'waiting' ? c.run?.status !== '待回答' : item.stage !== c.stage)
-    throw Error('进度已变更，请核对状态');
   const personal = s.kind === 'personal';
   if (!/^om_[\w-]+$/.test(s.message)) throw Error('原消息不可用');
+  if (item.stage === 'reply') {
+    if (!c.outgoing) throw Error('回复内容已撤回');
+    if (personal ? !user || !cfg.replyDone : s.kind !== 'message' || !cfg.enabled)
+      throw Error(personal ? '请在个人收件箱开启「以本人身份回复原消息」' : '未授权回复原消息');
+    await invoke([
+      'im',
+      '+messages-reply',
+      '--as',
+      personal ? 'user' : 'bot',
+      '--message-id',
+      s.message,
+      '--idempotency-key',
+      item.nonce,
+      ...(s.dm || (s.shared && !s.threadId) ? [] : ['--reply-in-thread']),
+      ...(s.shared ? groupCard(c.outgoing, 'Agento · K-' + c.id) : ['--text', c.outgoing]),
+    ]);
+    return;
+  }
+  if (item.stage === 'waiting' ? c.run?.status !== '待回答' : item.stage !== c.stage)
+    throw Error('进度已变更，请核对状态');
   if (personal) {
     if (!user || !cfg.replyDone || item.stage !== 'done' || !(s.dm ? cfg.privateChats : cfg.mentions))
       throw Error('未授权个人完成回复');
   } else if (s.kind !== 'message' || !canReplyToBot(cfg, s, item.stage)) throw Error('未启用该会话的回执');
   const status = item.stage === 'waiting' ? '需要补充信息' : labels[stages.indexOf(item.stage)];
-  // A followed conversation's latest answer goes with the update.
-  const result =
-    !s.shared && !c.watch?.quiet && c.watch?.result
-      ? '\n\n' + Array.from(c.watch.result).slice(0, 3000).join('') + (c.watch.result.length > 3000 ? '…' : '')
-      : '';
   const body =
     item.stage === 'done'
-      ? (!s.shared && c.completionReply) || '这项任务已完成。' + result
-      : 'K-' + c.id + ' · ' + status + (item.stage === 'review' ? result : '');
+      ? (!s.shared && c.completionReply) || '这项任务已完成。'
+      : 'K-' + c.id + ' · ' + status;
   await invoke([
     'im',
     '+messages-reply',

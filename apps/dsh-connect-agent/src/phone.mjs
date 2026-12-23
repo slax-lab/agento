@@ -25,7 +25,7 @@ export function phoneBoard(ctx, b, input) {
   const all = rules(b);
   const cards = b
     .q(
-      "SELECT * FROM cards WHERE stage!='done' ORDER BY stage='review' DESC, json_extract(body,'$.automation.pending')=1 DESC,id DESC LIMIT 120",
+      "SELECT * FROM cards WHERE stage!='done' ORDER BY (stage='review' OR json_extract(body,'$.agentReply') IS NOT NULL) DESC, json_extract(body,'$.automation.pending')=1 DESC,id DESC LIMIT 120",
     )
     .map((r) => b.read(r));
   return {
@@ -50,7 +50,7 @@ export function phoneBoard(ctx, b, input) {
       waitingFor: c.dependency && b.card(c.dependency).stage !== 'done' ? c.dependency : undefined,
       stage: c.stage,
       status: c.run?.status,
-      reviewable: c.stage === 'review' && !c.run?.live && !c.automation?.pending,
+      reviewable: reviewable(c),
       attempt: c.automation?.attempt,
       next: c.automation?.next,
       pending: !!c.automation?.pending,
@@ -66,13 +66,15 @@ export function phoneBoard(ctx, b, input) {
   };
 }
 
+export const reviewable = (c) =>
+  !c.run?.live && !c.automation?.pending && c.stage !== 'done' && (c.stage === 'review' || !!c.agentReply);
 export function reviewCard(b, input, origin) {
   const { id, rev } = input;
   if (!Number.isSafeInteger(rev) || !['accept', 'return'].includes(input.decision))
     throw Error('无效的验收操作');
   b.tx(() => {
     const c = b.card(id, rev);
-    if (c.stage !== 'review' || c.run?.live || c.automation?.pending) throw Error('当前任务无法验收');
+    if (!reviewable(c)) throw Error('当前任务无法验收');
     b.move(c, input.decision === 'accept' ? 'done' : 'todo');
     b.note(id, input.decision === 'accept' ? origin + '通过验收' : origin + '退回待办');
   });

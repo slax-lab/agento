@@ -70,13 +70,16 @@ test('only new matches run once in order and require final review', async (t) =>
   await Promise.all([tick(), tick()]);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0].content[0].text, /test it/);
-  assert.equal(b.card(c.id).stage, 'active');
+  // An Agent never moves the card. Only its answer is recorded.
+  assert.equal(b.card(c.id).stage, 'inbox');
   await track(ctx, b, b.card(c.id), signal);
-  assert.equal(b.card(c.id).stage, 'review');
+  assert.equal(b.card(c.id).stage, 'inbox');
+  assert.equal(b.card(c.id).run.status, 'Agent 已回复');
   assert.equal(b.card(c.id).run.live, false);
   assert.equal(b.card(c.id).run.result, 'published solution');
+  assert.equal(b.card(c.id).agentReply.text, 'published solution');
   b.move(b.card(c.id), 'done', true);
-  assert.equal(b.card(c.id).stage, 'review');
+  assert.equal(b.card(c.id).stage, 'inbox');
   await tick();
   assert.equal(prompts.length, 2);
   assert.equal(b.q('select * from sends').length, 0);
@@ -100,7 +103,9 @@ test('Feishu rules recheck source, scope, opt-in and account and exclude shared 
   assert.equal(b.add('again', '', task), undefined);
   await tick();
   await track(ctx, b, b.card(card.id), signal);
-  assert.equal(b.q("select * from sends where status='waiting'")[0].stage, 'review');
+  // No progress comment or task status change happens without the owner.
+  assert.equal(b.q("select * from sends where status='waiting'").length, 0);
+  assert.equal(b.card(card.id).agentReply.text, 'published solution');
   setup({ action: 'addRule', kind: 'dm', scope: 'ou_ok', reply: true });
   const dm = { ...account, kind: 'personal', message: 'om_msg', key: 'dm', sender: 'ou_ok', dm: true };
   assert.equal(b.add('shared', '', { ...dm, key: 'shared', shared: true }).automation, undefined);

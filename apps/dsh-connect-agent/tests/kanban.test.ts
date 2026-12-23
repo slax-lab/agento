@@ -165,7 +165,8 @@ test('native assignment binds one session, selects requested model, tracks compl
   assert.deepEqual(b.generatedSessions(), ['session-test']);
   await track(ctx, b, b.card(1), new AbortController().signal);
   assert.equal(b.active().length, 0);
-  assert.equal(b.card(1).stage, 'review');
+  assert.equal(b.card(1).stage, 'todo');
+  assert.equal(b.card(1).run.status, 'Agent 已回复');
 });
 test('remote draft does not send local mentions, mismatched receipts rejected, subscriptions released', async (t) => {
   const { b } = setup(t);
@@ -189,7 +190,8 @@ test('remote draft does not send local mentions, mismatched receipts rejected, s
   bind(b, 1, result.requestKey, 'agent-connect-' + 'a'.repeat(64));
   await track(ctx, b, b.card(1), new AbortController().signal);
   assert.ok(released);
-  assert.equal(b.card(1).stage, 'review');
+  assert.equal(b.card(1).stage, 'todo');
+  assert.equal(b.card(1).run.live, false);
 });
 test('CLI versions without sender_type accept user open IDs but skip own receipts and raw cards', (t) => {
   const { b, cfg } = setup(t);

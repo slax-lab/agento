@@ -240,11 +240,8 @@ export function bind(b, id, key, sid, checkoutPath = undefined, dirs = undefined
       label,
       title: c.run.continued ? c.target?.title : c.title,
     };
+    // The owner decides the stage. An Agent only reports progress and answers.
     b.save(c, c.run.continued ? '已接入已有对话' : '会话已创建');
-    if (c.stage === 'active') {
-      b.notify(c, 'active');
-      b.notifyStage(c, 'active');
-    } else b.move(c, 'active');
     return { sessionId: sid };
   });
 }
@@ -278,7 +275,7 @@ export function progress(records, pending, id, key, continued = false) {
       .at(-1)
       ?.slice(0, 12000);
     return reason === 'completed'
-      ? { status: '等待验收', stage: 'review', ...(answer && { answer }) }
+      ? { status: 'Agent 已回复', stage: 'review', ...(answer && { answer }) }
       : { status: reason === 'aborted' ? '已中断' : '执行失败', stage: 'todo' };
   }
   if (pending) return { status: '待回答' };
@@ -323,6 +320,7 @@ export async function track(ctx, b, card, signal, live) {
       page = await ctx.sessionController.page(req, signal);
     }
     if (native) ({ownTurn,result} = native);
+    if (result?.stage === 'review') result.status = 'Agent 已回复';
     else {
       const lastUser = page.records.findLast((r) => r.event?.type === 'user/message')?.event.data;
       ownTurn =
@@ -356,7 +354,6 @@ export async function track(ctx, b, card, signal, live) {
       c.run.live = false;
       c.run.status = stopped ? '已超时，已请求中断' : '已超时，未确认停止，请检查原对话';
       b.save(c, c.run.status);
-      b.move(c, 'todo');
     });
     return;
   }
@@ -383,15 +380,13 @@ export async function track(ctx, b, card, signal, live) {
     const c = b.card(id);
     if (c.run?.key !== run.key || !c.run.live) return;
     c.run.status = result.status;
-    if (result.answer && run.automatic) c.run.result = result.answer;
+    if (result.answer) c.run.result = result.answer;
     if (result.draft) c.run.draft = result.draft;
     c.run.live = !result.stage;
+    if (result.stage === 'review' && result.answer)
+      c.agentReply = { text: result.draft || result.answer, at: Date.now(), session: run.sessionId };
+    // Stage and Feishu task status stay with the owner.
     b.save(c, result.status);
-    if (result.stage) b.move(c, result.stage);
-    else if (result.status === '待回答') {
-      b.notify(c, 'waiting');
-      b.notifyStage(c, 'waiting');
-    }
   });
 }
 

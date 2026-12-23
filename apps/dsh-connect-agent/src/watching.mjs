@@ -1,7 +1,7 @@
 // A card linked to a conversation follows it read-only: it never writes to
-// that conversation. The card moves to 进行中 while the conversation works
-// and to 待验收 with the new answer once it settles. The first observation
-// only sets a baseline, so linking never replays an old answer.
+// that conversation and never changes the card's stage or the Feishu task.
+// Each new answer is recorded as a reply draft for the owner. The first
+// observation only sets a baseline, so linking never replays an old answer.
 const prefix = 'agent-connect-';
 const watched = (c) => c.watch?.sessionId && c.stage !== 'done' && !c.run?.live;
 
@@ -41,9 +41,7 @@ export function applyState(b, id, sid, st) {
       if (w.busy && w.end !== undefined) return;
       if (w.end === undefined) w.end = null;
       w.busy = true;
-      b.save(c, st.waiting ? '关联对话等待回答' : '关联对话开始处理');
-      if (['inbox', 'todo', 'review'].includes(c.stage)) b.move(c, 'active');
-      return;
+      return b.save(c, st.waiting ? '关联对话等待回答' : '关联对话开始处理');
     }
     if (w.end === undefined) {
       w.end = st.end;
@@ -56,10 +54,8 @@ export function applyState(b, id, sid, st) {
       return b.save(c);
     }
     Object.assign(w, { end: st.end, busy: false, at: Date.now(), failed: !!st.failed, result: st.answer || '' });
+    if (!st.failed && st.answer) c.agentReply = { text: st.answer, at: w.at, session: sid };
     b.save(c, st.failed ? '关联对话未成功结束' : '关联对话已给出结论');
-    const next = st.failed ? 'todo' : 'review';
-    if (c.stage !== next) b.move(c, next);
-    else b.notify(c, next);
   });
 }
 

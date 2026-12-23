@@ -149,6 +149,8 @@ export function apply(ctx) {
         return analyze(ctx, b, v, life.signal);
       case 'replyDone':
         return b.replyDone(v.id, v.rev);
+      case 'sendReply':
+        return b.sendReply(v.id, v.rev, v.text);
       case 'completeTask':
         return b.completeTask(v.id, v.rev);
       case 'move':

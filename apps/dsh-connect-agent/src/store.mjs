@@ -218,7 +218,8 @@ export class Board {
   move(c, next, external = false, visited = new Set()) {
     if (!stages.includes(next)) throw Error('未知状态');
     if (c.stage === next) return;
-    if ((c.source?.shared || (c.run?.automatic && c.stage==='review')) && next === 'done' && (external || visited.size)) {
+    // A Feishu, GitHub or chained completion never accepts an Agent's result for the owner.
+    if ((c.source?.shared || (c.run?.automatic && !c.run.live && c.agentReply)) && next === 'done' && (external || visited.size)) {
       this.note(c.id, '已跳过自动完成，等待负责人验收');
       return;
     }
@@ -386,6 +387,27 @@ export class Board {
         throw Error('请检查来源与回复权限');
     });
   }
+  // Send the owner's reviewed text to the Feishu source, or as a comment on
+  // the linked Feishu task. This never changes the stage or task status.
+  sendReply(id, rev, text) {
+    this.tx(() => {
+      const c = this.card(id, rev);
+      const body = clean(text, 1500);
+      const kind = ['message', 'personal'].includes(c.source?.kind)
+        ? c.source.kind
+        : linkedTask(c)
+          ? 'comment'
+          : null;
+      if (!kind) throw Error('该任务没有可回复的飞书来源');
+      if (kind === 'comment' && !commentAllowed(this.setting('inbox'), c))
+        throw Error('请先在个人收件箱开启「允许发布阶段评论」');
+      if (this.q("SELECT 1 FROM sends WHERE card=? AND kind=? AND status='sending'", id, kind).length)
+        throw Error('上一条回复正在发送');
+      c.outgoing = body;
+      this.save(c, '已提交回复 · ' + Array.from(body).slice(0, 40).join(''));
+      this.enqueue(c.id, kind, 'reply');
+    });
+  }
   saveMapping(cfg, mapping) {
     this.tx(()=>{
       const current=this.setting('inbox');
@@ -428,6 +450,9 @@ export class Board {
       settings: this.setting('feishu'),
       inbox: this.setting('inbox'),
       github: this.setting('github'),
+      outgoing: this.q(
+        "SELECT card,status,error FROM sends WHERE stage='reply' AND id IN (SELECT MAX(id) FROM sends WHERE stage='reply' GROUP BY card)",
+      ),
       replies: this.q(
         "SELECT card,status FROM sends WHERE kind IN ('personal','message') AND stage='done' AND id IN (SELECT MAX(id) FROM sends GROUP BY card,kind) AND status<>'superseded'",
       ),

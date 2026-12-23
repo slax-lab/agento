@@ -127,11 +127,14 @@ export function commentAllowed(cfg, card) {
 export async function postStage(b, cfg, item, invoke, user, getTask) {
   const c = b.card(item.card),
     t = linkedTask(c);
-  if (!commentAllowed(cfg, c) || !c.stageComments) throw Error('未启用阶段评论');
+  const reply = item.stage === 'reply';
+  if (!commentAllowed(cfg, c) || (!reply && !c.stageComments)) throw Error('未启用阶段评论');
   await getTask(invoke, t.guid, user);
   const fresh = b.card(c.id);
   const stage = item.stage === 'failed' ? 'todo' : item.stage;
-  if (
+  if (reply) {
+    if (!fresh.outgoing || linkedTask(fresh)?.key !== t.key) throw Error('回复内容或关联任务已变化');
+  } else if (
     !fresh.stageComments ||
     linkedTask(fresh)?.key !== t.key ||
     (stage === 'waiting'
@@ -150,7 +153,11 @@ export async function postStage(b, cfg, item, invoke, user, getTask) {
     '--params',
     JSON.stringify({ user_id_type: 'open_id' }),
     '--data',
-    JSON.stringify({ resource_type: 'task', resource_id: t.guid, content: commentText(item.stage) }),
+    JSON.stringify({
+      resource_type: 'task',
+      resource_id: t.guid,
+      content: reply ? fresh.outgoing : commentText(item.stage),
+    }),
   ]);
   if (!result?.comment?.id) throw Error('未确认评论发送结果，请先核对飞书再重试');
 }

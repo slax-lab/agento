@@ -105,7 +105,8 @@ test('Kanban consumes hidden remote turns once, receives pending controls and le
   log.push({ type: 'event', event: { type: 'step/start', seq: 2, data: {} } });
   log.push({ type: 'event', event: { type: 'turn/end', seq: 2, data: { reason: { kind: 'failed' } } } });
   log.push({ type: 'event', event: { type: 'turn/end', seq: 3, data: { reason: { kind: 'completed' } } } });
-  await wait(() => b.card(1).stage === 'review' && stats()[1] === 1);
+  await wait(() => b.card(1).run.status === 'Agent 已回复' && stats()[1] === 1);
+  assert.equal(b.card(1).stage, 'todo');
   assert.equal(b.card(1).run.live, false);
   assert.deepEqual(stats(), [1, 1]);
   assert.equal(b.listeners.size, 1);
