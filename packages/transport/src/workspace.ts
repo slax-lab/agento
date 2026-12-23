@@ -368,6 +368,16 @@ export class RelayWorkspace {
           return this.bridge(method,{action,revision:str('revision',100),id:str('id',100),direction:p.direction});
         }else if(action==='toggleRule'&&typeof p.enabled==='boolean'){
           return this.bridge(method,{action,id:str('id',100),revision:str('revision',100),enabled:p.enabled});
+        }else if(action==='move'&&Number.isSafeInteger(p.id)&&Number.isSafeInteger(p.rev)&&['inbox','todo','active','review','done'].includes(p.stage)){
+          return this.bridge(method,{action,id:p.id,rev:p.rev,stage:p.stage});
+        }else if(action==='reply'&&Number.isSafeInteger(p.id)&&Number.isSafeInteger(p.rev)){
+          return this.bridge(method,{action,id:p.id,rev:p.rev,text:str('text',6000)});
+        }else if(['session','create','link'].includes(action)){
+          const key=str('key');
+          this.hub.session(key);
+          if(action==='session')return this.bridge(method,{action,key});
+          if(action==='create')return this.bridge(method,{action,key,title:str('title',180)});
+          if(Number.isSafeInteger(p.id)&&Number.isSafeInteger(p.rev))return this.bridge(method,{action,key,id:p.id,rev:p.rev});
         }else if(['queue','cancelAuto'].includes(action)&&Number.isSafeInteger(p.id)&&Number.isSafeInteger(p.rev)){
           return this.bridge(method,{action,id:p.id,rev:p.rev,...(action==='queue'&&{rule:str('rule',100),revision:str('revision',100)})});
         }

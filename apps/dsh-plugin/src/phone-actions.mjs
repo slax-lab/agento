@@ -2,7 +2,7 @@ import { sharedLayout } from './forwarded-sidebar.mjs';
 import { scheduleCommand } from '../../../packages/dsh-config/src/schedules.mjs';
 import { sessionOperation } from './native-operations.mjs';
 import { visibleView, requireFeature } from './enhancements.mjs';
-import { agentProfile } from '@agento/core/agent-profiles';
+import { agentProfile, sourceAgent } from '@agento/core/agent-profiles';
 import { nativeCall } from './session-mirror.mjs';
 import { randomUUID } from 'node:crypto';
 import { pinImportedSession } from './workspaces.mjs';
@@ -10,13 +10,33 @@ import { orderedGroups } from './sidebar-order.mjs';
 import { folderPrefix } from './folders.mjs';
 import { sessionId } from './history.mjs';
 
+const names = { kimi: 'Kimi', codex: 'Codex', claude: 'Claude', dsh: 'DSH', hermes: 'Hermes' };
+// The phone names a conversation by its key. Only an imported session becomes a board target.
+function boardInput(source, input) {
+  if (input.key === undefined) return input;
+  const { key, ...rest } = input;
+  const id = source.rowIds.get(key), row = source.rows.get(id)?.row;
+  if (!id || row?.id !== key) throw Error('这个对话暂不支持关联看板');
+  const device = source.index.devices.find((d) => d.id === row.deviceId);
+  return {
+    ...rest,
+    target: {
+      sessionId: id,
+      deviceId: row.deviceId,
+      cwd: row.cwd || '',
+      label: (names[sourceAgent(row)] || 'Agent') + (device?.name ? ' · ' + device.name : ''),
+      title: String(row.title || '当前对话').slice(0, 180),
+    },
+  };
+}
+
 // Translate only imported sessions. Never pass a phone-supplied DSH id to the registry.
 export async function phoneAction(source, method, input) {
   if (source.disposed || source.recovering) throw Error('DSH 正在重连');
   if (method === 'schedules') return scheduleCommand(source.ctx, input.action, input);
   if (method === 'kanban') {
     if (!source.phoneBoard) return { available: false };
-    const data = source.phoneBoard(input);
+    const data = source.phoneBoard(boardInput(source, input));
     return {
       ...data,
       available: true,

@@ -42,7 +42,7 @@ export default function NewConversation() {
   const [browseError, setBrowseError] = useState('');
   const saved = useRelayState(s => s.workspace.workspaces), online = useRelayState(s => s.connected && s.online);
   const ready = useMemo(() => devices.filter(canCreate), [devices]);
-  const { scope } = useLocalSearchParams<{ scope?: string }>();
+  const { scope, card: linkId, rev: linkRev } = useLocalSearchParams<{ scope?: string; card?: string; rev?: string }>();
   const labels = useMemo(() => hostLabels(devices), [devices]);
   const detail = (d: typeof devices[number]) => (labels.get(hostKey(d)) || d.name) +
     (devices.some(o => o.id !== d.id && sourceAgent(o) === sourceAgent(d) && hostKey(o) === hostKey(d)) ? ' · ' + d.remoteId.slice(-6) : '');
@@ -116,6 +116,18 @@ export default function NewConversation() {
     (!extra.length || multi) && (!name.trim() || (multi && project.named));
   const target = devices.find(d => d.id === id);
   const selectedName = target ? agentName(sourceAgent(target)) + ' · ' + detail(target) : '';
+  // The Mac learns the new conversation from the next snapshot, so linking may need a moment.
+  const linkCard = async (key: string) => {
+    for (let i = 0; ; i++) {
+      try {
+        await request('kanban', { action: 'link', key, id: Number(linkId), rev: Number(linkRev) });
+        return;
+      } catch (e) {
+        if (i >= 4) { Alert.alert('对话已创建，但未关联任务', errorMessage(e)); return; }
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    }
+  };
   const create = async (folder = false) => {
     if (!allowed || pending.current) return;
     pending.current = true; setBusy(true);
@@ -129,6 +141,7 @@ export default function NewConversation() {
       if (!row?.id) throw Error('没有收到新对话 ID，请先刷新列表');
       drafts.configure(row.id, { model: model || undefined, effort: effort || undefined, permission: permission || undefined });
       if (text.trim()) drafts.set(v => ({ ...v, [row.id]: text }));
+      if (linkId) await linkCard(row.id);
       if (!mounted.current) return;
       void select(row.id).catch(() => {});
       success(); router.replace({ pathname: '/chat/[key]', params: { key: row.id } });

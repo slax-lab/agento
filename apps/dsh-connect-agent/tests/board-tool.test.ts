@@ -97,3 +97,44 @@ test('the phone shows a reply draft written from any conversation', async (t) =>
   assert.equal(card.reviewable, true);
   assert.equal(card.sessionId, 's1');
 });
+
+test('the phone moves stages, sends the reviewed reply and links its conversation', async (t) => {
+  const b = setup(t);
+  const target = { sessionId: 's1', deviceId: 'd1', cwd: '/w', label: 'Kimi', title: '对话' };
+  assert.throws(() => phoneBoard({}, b, { action: 'session' }), /暂不支持/);
+  let s = phoneBoard({}, b, { action: 'create', title: '手机新建', target });
+  assert.equal(s.cards.length, 1);
+  assert.equal(b.card(1).target.sessionId, 's1');
+  assert.equal(b.card(1).stage, 'todo');
+  b.edit({ title: '已有', description: '', stage: 'inbox' });
+  s = phoneBoard({}, b, { action: 'session', target });
+  assert.deepEqual(s.others.map((c: { id: number }) => c.id), [2]);
+  s = phoneBoard({}, b, { action: 'link', id: 2, rev: b.card(2).rev, target });
+  assert.equal(s.cards.length, 2);
+  phoneBoard({}, b, { action: 'move', id: 1, rev: b.card(1).rev, stage: 'review' });
+  assert.equal(b.card(1).stage, 'review');
+  assert.throws(() => phoneBoard({}, b, { action: 'move', id: 1, rev: b.card(1).rev, stage: 'x' }));
+  assert.throws(() => phoneBoard({}, b, { action: 'reply', id: 1, rev: b.card(1).rev, text: '好' }), /飞书来源/);
+  b.run("INSERT INTO shared_chats(session,device,cwd,channel) VALUES('s9','d1','/w','c')");
+  assert.throws(() => phoneBoard({}, b, { action: 'session', target: { ...target, sessionId: 's9' } }), /共享 Agent/);
+});
+
+test('the phone reply goes to the linked Feishu task as a comment, without changing the stage', async (t) => {
+  const b = setup(t);
+  const cfg = b.setting('inbox');
+  b.set('inbox', { ...cfg, writeComments: true });
+  const id = b.edit({ title: '甲', description: '', stage: 'todo' });
+  b.tx(() => {
+    const c = b.card(id);
+    c.feishuTask = { guid: 'g1', url: 'u', account: cfg.account, profile: cfg.profile };
+    b.save(c, '');
+  });
+  await runBoardTool(b, { action: 'draft', id: 'K-1', text: '草稿' }, caller);
+  const card = phoneBoard({}, b, { action: 'list' }).cards[0];
+  assert.equal(card.replyTo, 'comment');
+  assert.equal(card.reply, '草稿');
+  phoneBoard({}, b, { action: 'reply', id, rev: b.card(id).rev, text: '已处理' });
+  assert.equal(b.card(id).stage, 'todo');
+  assert.equal(b.q("SELECT kind FROM sends WHERE stage='reply'")[0].kind, 'comment');
+  assert.equal(phoneBoard({}, b, { action: 'list' }).cards[0].sent, 'waiting');
+});

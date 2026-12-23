@@ -17,6 +17,7 @@ import { deviceActions, runSessionAction } from './session-actions';
 import { Action, Group, Row, Sheet, Value } from './ui/form';
 import { Empty } from './ui/empty';
 import { success } from './ui/haptics';
+import { SessionKanban } from './kanban';
 
 function SessionOutputs({session}:{session:string}){
   const {request}=useRelay();
@@ -94,6 +95,7 @@ export default function ConversationInfo() {
       {!!conversation?.plan?.length && <Group title={`任务计划 · ${conversation.plan.filter((p: any) => p.status === 'completed').length}/${conversation.plan.length}`}>
         {conversation.plan.map((p: any, i: number) => <Row key={i} value={p.status === 'in_progress' ? '进行中' : undefined} icon={p.status === 'completed' ? 'checkmark.circle.fill' : p.status === 'in_progress' ? 'circle.dotted' : 'circle'} title={String(p.step || p.title || p.content || '')} />)}
       </Group>}
+      {online && features.includes('kanban') && <SessionKanban key={key} session={key} />}
       {online&&features.includes('sessionOutput')&&caps?.nativeActions?.includes('artifacts')&&<SessionOutputs key={key} session={key}/>}
       {!!files.length&&features.includes('artifact')&&<Group title="产物与修改文件">
         {files.map(path=><Row key={path} title={path.split('/').at(-1)||path} detail={path} chevron onPress={()=>router.push({pathname:'/artifact',params:{key,path}})}/>)}

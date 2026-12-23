@@ -34,6 +34,8 @@ Ask the Agent in DSH or Kimi Code, for example “Turn this into a board task an
 
 Open **任务** in a conversation's right sidebar to see its linked cards. Change the stage, edit and send the reply draft, create a card for the conversation or link an existing one. On a card, **新对话** next to a suggested workspace opens a new empty conversation there and links it to the card.
 
+In the Agento app, each open card can change its stage, send its reply to Feishu or start a new linked conversation. A conversation's info page lists its cards under **看板任务**, where you can create or link one.
+
 ## Delegation and data
 
 Review the title and description before selecting 保存并指派. Choose a local DSH workspace, optional preset and model. With dsh-agent-connect enabled, connected agents can also be selected. Confirm to send the task into a new conversation using the selected agent's permissions. Imported content is untrusted. No task starts execution on import. An Agent never changes a card's stage or its Feishu task status. When it answers, the card shows **Agent 已回复** with the answer as an editable draft. Select **回复到飞书** to send your reviewed text to the original message, or as a comment on the linked Feishu task. Sending does not change the stage. You move the card yourself. Stopping tracking leaves the conversation running.

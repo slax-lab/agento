@@ -6,6 +6,7 @@ import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '@agento/transport/protocol';
 import { Group, Row, Sheet } from '../mobile/ui/form';
 import { agentName, forwardingRows, type ForwardingPeer as Peer } from '../mobile/presentation';
+import { CardControls } from '../mobile/kanban';
 
 type Rule = {
   id: string;
@@ -27,12 +28,16 @@ type Card = {
   status?: string;
   error?: string;
   pending: boolean;
+  live?: boolean;
   reviewable?: boolean;
   waitingFor?: number;
   next?: number;
   attempt?: number;
   key?: string;
   summary?: string;
+  replyTo?: 'message' | 'comment';
+  reply?: string;
+  sent?: string;
   choices: string[];
 };
 type Board = { concurrency?: number; available: boolean; revision: string; cards: Card[]; rules: Rule[] };
@@ -278,6 +283,15 @@ function OperationsView({ forwarding }: { forwarding: boolean }) {
                                   />
                                 </>
                               )}
+                              <CardControls
+                                card={c}
+                                disabled={busy || !online}
+                                newChat={!c.key}
+                                act={async (action, params) => {
+                                  await load(action, params);
+                                  return true;
+                                }}
+                              />
                               {c.pending && (
                                 <Row
                                   title="取消排队"
