@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Board } from '../src/store.mjs';
 import { settings } from '../src/feishu.mjs';
+import { phoneBoard } from '../src/phone.mjs';
 import { runBoardTool as run, linkedTo } from '../src/board-tool.mjs';
 
 type Result = { tasks: { title: string }[]; task: { id: string }; feishu?: string; note?: string };
@@ -85,4 +86,14 @@ test('feishuTask new needs task sync in the owner’s inbox', async (t) => {
   const b = setup(t, false);
   await assert.rejects(runBoardTool(b, { action: 'create', title: '甲', feishuTask: 'new' }, caller), /任务同步/);
   assert.equal(b.list().length, 0);
+});
+
+test('the phone shows a reply draft written from any conversation', async (t) => {
+  const b = setup(t);
+  await runBoardTool(b, { action: 'create', title: '甲' }, caller);
+  await runBoardTool(b, { action: 'draft', id: 'K-1', text: '已修复，见 PR' }, caller);
+  const card = phoneBoard({}, b, { action: 'list' }).cards[0];
+  assert.equal(card.summary, '已修复，见 PR');
+  assert.equal(card.reviewable, true);
+  assert.equal(card.sessionId, 's1');
 });

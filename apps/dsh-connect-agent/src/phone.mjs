@@ -57,7 +57,7 @@ export function phoneBoard(ctx, b, input) {
       error: c.automation?.error,
       label: c.automation?.label,
       sessionId: c.run?.sessionId || c.target?.sessionId || c.chatId,
-      summary: (c.run?.draft || c.run?.result)?.slice(0, 500),
+      summary: (c.agentReply?.text || c.run?.draft || c.run?.result)?.slice(0, 500),
       choices:
         !c.target?.sessionId && !c.automation?.pending
           ? all.filter((r) => matches(b, c, r)).map((r) => r.id)
