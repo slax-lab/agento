@@ -600,6 +600,14 @@ export class KimiClient {
     const {items} = await this.request(this.path(device, '/api/v1/worktrees'));
     return items.some((t: any) => t.path === cwd && t.branch === tree.branch && t.origin === 'product' && !t.missing);
   }
+  // The extra checkouts of a multi-project session live on its workspace.
+  async sessionDirs(device: string, session: string): Promise<string[]> {
+    const current = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session)));
+    const {items} = await this.request(this.path(device, '/api/v1/workspaces'));
+    const ws = items.find((w: any) => w.id === current?.workspace_id);
+    if (!ws || !Array.isArray(ws.additional_dirs)) throw Error('未找到会话工作区');
+    return ws.additional_dirs;
+  }
   async releaseWorktrees(device:string,roots:string[],paths:string[],session:string){
     const url=this.path(device,'/api/v1/worktrees');
     const inventory=await this.request(url);

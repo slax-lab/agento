@@ -1,1 +1,1 @@
-export { createCheckouts } from '@agento/core/worktrees';
+export { createCheckouts, removeCheckouts } from '@agento/core/worktrees';

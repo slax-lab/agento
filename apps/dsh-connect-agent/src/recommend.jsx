@@ -50,8 +50,8 @@ export function Suggestions({ rpc, v, patch, openChat }) {
         .slice(0, 40)
     : [choices.find((x) => x.sessionId), choices.find((x) => !x.sessionId)].filter(Boolean);
   const choose = (x) => {
-    const { cwd, sessionId, workspaceId, deviceId, label, title } = x;
-    patch({ target: { cwd, sessionId, workspaceId, deviceId, label, title } });
+    const { cwd, sessionId, workspaceId, deviceId, label, title, watchOnly } = x;
+    patch({ target: { cwd, sessionId, workspaceId, deviceId, label, title, ...(watchOnly && { watchOnly }) } });
     expand(false);
     search('');
   };
@@ -76,6 +76,7 @@ export function Suggestions({ rpc, v, patch, openChat }) {
         <div className="kb-picked">
           <Destination item={v.target} />
           {v.target.sessionId && <button onClick={() => openChat(v.target.sessionId)}>打开</button>}
+          {v.target.sessionId && <em>{v.target.watchOnly ? '仅跟踪' : '跟踪'}</em>}
           <button aria-label="取消关联" onClick={() => patch({ target: null })}>
             <X size={14} />
           </button>
@@ -94,7 +95,7 @@ export function Suggestions({ rpc, v, patch, openChat }) {
           {filtered.map((x) => (
             <button key={x.sessionId || JSON.stringify([x.deviceId, x.cwd])} onClick={() => choose(x)}>
               <Destination item={x} />
-              <em>{x.sessionId ? '接续对话' : '使用工作区'}</em>
+              <em>{x.watchOnly ? '仅跟踪' : x.sessionId ? '接续对话' : '使用工作区'}</em>
             </button>
           ))}
           {!loading && !filtered.length && <small>{listError || '暂无可关联的对话或工作区'}</small>}

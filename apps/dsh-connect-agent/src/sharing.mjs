@@ -4,6 +4,7 @@ import { memberFor, sharedSource } from './permissions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { clean, taskText } from './store.mjs';
 import { stages, labels } from './stages.mjs';
+import { autoLink } from './watching.mjs';
 
 export function isolatedAgent(agent) {
   if (!agent) throw Error('请启用支持共享的 Agento 插件');
@@ -454,6 +455,7 @@ export function shareInbox(b, fs, { agent, signal, invoke, check, status }) {
         b.tx(() => {
           reserve(b, { ...cfg, sessionOnly: !run }, { sessionId, cwd }, prior, run ? undefined : channel);
           b.set(channel, { sessionId, cwd, additionalDirs });
+          if (!prior) autoLink(b, { m, text: withQuote(input, quote), sessionId, cwd, cfg });
         });
       },
     });

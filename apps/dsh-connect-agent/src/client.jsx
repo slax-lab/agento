@@ -1348,6 +1348,23 @@ function Detail({ initial, data, run, ctx, close, openChat, saved, settings: ope
           </div>
         </div>
       )}
+      {c?.watch?.sessionId && c.watch.sessionId === v.target?.sessionId && (
+        <div className="kb-group">
+          <b>
+            跟踪关联对话 ·{' '}
+            {c.watch.busy ? '处理中' : c.watch.at ? (c.watch.failed ? '未成功结束' : '已给出结论') : '等待新的结论'}
+          </b>
+          <small>
+            对话每次给出新结论，任务移到待验收{c.replySource ? '并回复来源' : ''}。看板不会向该对话发送消息。
+          </small>
+          {c.watch.result && (
+            <details open={c.stage === 'review'}>
+              <summary>最近结论 · {new Date(c.watch.at).toLocaleString()}</summary>
+              <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.watch.result}</p>
+            </details>
+          )}
+        </div>
+      )}
       {!c?.run?.live && !changed && (
         <Suggestions rpc={rpc} v={v} patch={patch} openChat={(id) => openChat(c, id)} />
       )}
@@ -1450,7 +1467,7 @@ function Detail({ initial, data, run, ctx, close, openChat, saved, settings: ope
               <Workflow size={15} /> 单次自动处理
             </button>
           )}
-        {!c?.automation?.pending && !c?.run?.live && v.stage !== 'done' && (
+        {!c?.automation?.pending && !c?.run?.live && v.stage !== 'done' && !v.target?.watchOnly && (
           <button className="kb-major" disabled={invalid} onClick={() => save(true)}>
             <Icon name="agent" />
             {(v.createFeishu ? '创建飞书任务' : '保存') + (v.target?.sessionId ? '并接续' : '并指派')}

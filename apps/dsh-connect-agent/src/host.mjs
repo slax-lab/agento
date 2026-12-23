@@ -15,6 +15,9 @@ import { Board } from './store.mjs';
 import { Feishu, identity, groups, settings, botSettings } from './feishu.mjs';
 import { destinations, editWithTarget, analyze } from './recommend.mjs';
 import { followRuns } from './tracking.mjs';
+import { cleanCheckouts, cleanTaskCheckouts } from './checkout-cleanup.mjs';
+import { watchSessions } from './watching.mjs';
+import { removeCheckouts } from './checkouts.mjs';
 import { launch, bind, fail, catalog, runAutomation } from './runner.mjs';
 export const inject = [
   'connection',
@@ -43,12 +46,31 @@ export function apply(ctx) {
   const gh = new GitHub(b);
   const life = new AbortController();
   const refreshRuns = followRuns(ctx,b,life.signal);
-  let busy = false;
+  const refreshWatches = watchSessions(ctx, b, life.signal);
+  let busy = false,
+    cleaning = false,
+    cleaned = 0;
+  // Worktree removal can take a while; never block run tracking on it.
+  const cleanup = async () => {
+    if (cleaning || Date.now() - cleaned < 300000) return;
+    cleaning = true;
+    cleaned = Date.now();
+    try {
+      await cleanCheckouts(b, agent(), life.signal);
+      await cleanTaskCheckouts(ctx, b, life.signal, removeCheckouts);
+    } catch (e) {
+      if (!life.signal.aborted) ctx.logger.warn('Kanban: ' + e.message);
+    } finally {
+      cleaning = false;
+    }
+  };
   const timer = setInterval(async () => {
+    void cleanup();
     if (busy) return;
     busy = true;
     try {
       refreshRuns();
+      await refreshWatches();
       if (!life.signal.aborted) await runAutomation(ctx,b,life.signal);
     } catch (e) {
       ctx.logger.warn('Kanban: ' + e.message);

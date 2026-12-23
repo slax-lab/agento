@@ -140,6 +140,28 @@ export function messageProgress(source, sessionId, marker) {
   return { ownTurn, result: { status: '等待验收', stage: 'review', ...(answer && { answer }) } };
 }
 
+// A board card can follow any conversation without writing to it. Report
+// whether the latest request is still being worked on (a Kimi chain counts
+// as one request) and, once settled, its answer and a stable end marker.
+export function sessionState(source, sessionId) {
+  const thread = source.threads.get(sessionId);
+  const history = thread?.history;
+  if (!history || !thread.live || thread.closed || !history.initialized) return;
+  const state = history.conversation;
+  const start = state.turns.findLastIndex((t) => t.items.some(prompt));
+  if (start < 0) return { busy: false, end: null };
+  const turn = delegatedTurn(history.row, state.turns, (t) => t === state.turns[start], state.tasks);
+  const waiting = !!state.interactions?.length;
+  if (turn.status === 'running' || waiting) return { busy: true, waiting };
+  const answer = (turn.replies?.join('\n\n') || turn.items.findLast(finalReply)?.text?.trim())?.slice(0, 12000);
+  return {
+    busy: false,
+    end: start + ':' + (state.turns.at(-1)?.turn_id ?? ''),
+    failed: !!(turn.error || (turn.outcome && turn.outcome !== 'completed')),
+    ...(answer && { answer }),
+  };
+}
+
 // OpenCode expands skill commands into the stored prompt. Match only the
 // original arguments after its native skill preamble, never a marker quoted
 // in the middle of a normal message.

@@ -2,7 +2,7 @@ import { codexWriterConflict } from '@agento/core/codex-subscriptions';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { dispatchDraft } from './draft-routing.mjs';
 import { nativeProjects } from './native-projects.mjs';
-import { messageProgress } from './delegated-turn.mjs';
+import { messageProgress, sessionState } from './delegated-turn.mjs';
 import { sharedAgent } from './shared-agent.mjs';
 import { enabled, predictionKey } from './enhancements.mjs';
 import { bridge, manage } from './management.mjs';
@@ -1360,6 +1360,7 @@ export function apply(ctx) {
     nativeRoots: source.nativeRoots,
     sharedAgent: sharedAgent(source),
     messageProgress: (id, marker) => messageProgress(source,id,marker),
+    sessionState: (id) => sessionState(source, id),
     terminalOwner: id => terminalOwner(ctx,source,id),
     changes: {
       summary: (id, seq) =>

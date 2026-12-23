@@ -382,7 +382,21 @@ export function sharedAgent(source) {
       }
     }
   }
+  // The board keeps a direct-run checkout for follow-ups. Once that
+  // conversation has been idle long enough, remove it unless it holds
+  // undelivered work. `check` only reports whether it is idle enough.
+  async function releaseCheckout({ deviceId, sessionId, cwd, additionalDirs = [], roots, idleMs = 0, check = false }) {
+    await source.start();
+    const row = source.rows.get(sessionId)?.row;
+    if (!row || row.deviceId !== deviceId || row.cwd !== cwd) throw Error('未找到工作树对应的会话');
+    if (row.isRunning || row.needsAttention || Date.now() - (Date.parse(row.updatedAt) || 0) < idleMs)
+      return false;
+    if (check) return true;
+    await source.call('releaseSession', { deviceId, key: row.id, roots, paths: [cwd, ...additionalDirs] });
+    return true;
+  }
   return {
+    releaseCheckout,
     runtimePermissions: true,
     multiProject: true,
     isolatedChat: true,

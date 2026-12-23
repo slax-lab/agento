@@ -191,6 +191,8 @@ export class Board {
   notify(c, stage) {
     const s = c.source;
     if (!c.replySource || !['message', 'personal'].includes(s?.kind)) return;
+    // An auto-linked shared Agent conversation already answers in Feishu.
+    if (c.watch?.quiet && stage !== 'done') return;
     const opt = s.kind === 'personal' ? this.setting('inbox') : this.bot(s.shareId);
     if (!opt.enabled || s.account !== opt.account || s.profile !== opt.profile) return;
     if (s.shared) {
@@ -289,7 +291,11 @@ export class Board {
       const title = clean(v.title),
         description = v.description ? clean(v.description, 12000) : '';
       const c = v.id ? this.card(v.id, v.rev) : this.add(title, description);
-      if (target !== undefined) c.target = target;
+      if (target !== undefined) {
+        c.target = target;
+        if (!target?.sessionId) delete c.watch;
+        else if (c.watch?.sessionId !== target.sessionId) c.watch = { sessionId: target.sessionId };
+      }
       const follow = v.follow ? clean(v.follow) : '';
       if (c.source?.message && typeof v.replySource === 'boolean') {
         c.replySource = v.replySource;

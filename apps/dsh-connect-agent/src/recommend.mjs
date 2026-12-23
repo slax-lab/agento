@@ -8,19 +8,21 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
   const { items } = await (routes?.list ? routes.list(list, {}, signal, true) : list({}, signal));
   signal.throwIfAborted();
   const excluded = new Set(ctx.workspaceRegistry.archivedSessionIds);
+  // Conversations owned by a shared Agent or busy elsewhere can only be followed.
+  const followOnly = new Set();
   for (const { sid } of b.q(
     "SELECT json_extract(body,'$.sessionId') AS sid FROM settings WHERE key LIKE 'shared/%'",
   ))
-    excluded.add(sid);
-  for (const { session } of b.q('SELECT session FROM shared_chats')) excluded.add(session);
+    followOnly.add(sid);
+  for (const { session } of b.q('SELECT session FROM shared_chats')) followOnly.add(session);
   const sharedDirs = new Set();
   for (const { session, cwd } of b.q('SELECT session,cwd FROM shared_checkouts')) {
-    excluded.add(session);
+    followOnly.add(session);
     sharedDirs.add(cwd);
   }
   for (const c of b.list()) {
-    excluded.add(c.chatId);
-    if (c.run?.shared || c.run?.live) excluded.add(c.run.sessionId);
+    followOnly.add(c.chatId);
+    if (c.run?.shared || c.run?.live) followOnly.add(c.run.sessionId);
   }
   const projects = new Map(),
     sessions = [];
@@ -41,7 +43,6 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
       origin = p.agentConnectOrigin;
     if (
       !cwd ||
-      sharedDirs.has(cwd) ||
       s.blank ||
       s.origin === 'side' ||
       s.origin === 'subagent' ||
@@ -54,19 +55,20 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
     const deviceId = origin?.id || '',
       label = origin ? origin.agent + ' · ' + origin.device : 'DSH · 本机';
     const key = projectKey(deviceId, cwd);
-    if (deviceId && cwd.startsWith('/') && cwd !== '/' && !projects.has(key))
+    if (deviceId && cwd.startsWith('/') && cwd !== '/' && !projects.has(key) && !sharedDirs.has(cwd))
       projects.set(key, { deviceId, cwd, label, at });
     const project = projects.get(key);
     if (project) project.at = Math.max(project.at, at);
-    if (!s.running && !p.agentConnectPending)
-      sessions.push({
-        sessionId,
-        deviceId,
-        cwd,
-        label,
-        at,
-        title: typeof p.title === 'string' && p.title.trim() ? p.title.slice(0, 180) : '未命名对话',
-      });
+    const watchOnly = !!(s.running || p.agentConnectPending || followOnly.has(sessionId) || sharedDirs.has(cwd));
+    sessions.push({
+      sessionId,
+      deviceId,
+      cwd,
+      label,
+      at,
+      title: typeof p.title === 'string' && p.title.trim() ? p.title.slice(0, 180) : '未命名对话',
+      ...(watchOnly && { watchOnly: true }),
+    });
   }
   return [...sessions, ...projects.values()];
 }

@@ -1913,3 +1913,42 @@
   overflow-wrap: anywhere;
 }
 .kb .kb-task-chats button:hover { background: var(--hover); }
+.kb .kb-cap {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.kb .kb-cap.off .kb-cap-title b {
+  color: var(--muted, inherit);
+}
+.kb .kb-cap-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.kb dialog button.kb-cap-title {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.kb .kb-cap-title small {
+  font-size: 12px;
+  white-space: normal;
+}
+.kb .kb-cap-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 14px 14px;
+  border-top: 1px solid var(--line);
+}
+.kb .kb-cap + .kb-cap {
+  margin-top: 8px;
+}

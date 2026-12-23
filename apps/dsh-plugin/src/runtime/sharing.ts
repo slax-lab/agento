@@ -205,6 +205,35 @@ export async function releaseWorktree(params: Params) {
   await handle.release();
   return true;
 }
+// Host-only. Release the checkouts of one idle session the board created.
+// Kimi and Codex refuse a tree with uncommitted or unpushed work, one that is
+// not product-made, or one another or a busy session still uses.
+export async function releaseSession(params: { deviceId: string; key: string; roots: string[]; paths: string[] }) {
+  const device = hub.device(params.deviceId);
+  requireWritable(device);
+  const row = hub.session(params.key);
+  const roots = workspaceRoots(params.roots?.[0], params.roots?.slice(1) ?? []);
+  let paths = workspaceRoots(params.paths?.[0], params.paths?.slice(1) ?? []);
+  const protocol = agentProfile(device).protocol;
+  if (row.deviceId !== device.id || row.cwd !== paths[0] || row.isRunning || row.needsAttention)
+    throw Error('会话仍在使用或工作目录已变化');
+  // A reset conversation no longer records its extra checkouts.
+  if (device.provider !== 'relay' && protocol === 'kimi' && paths.length === 1 && roots.length > 1)
+    paths = [paths[0], ...(await kimi(device).sessionDirs(device.remoteId, row.remoteId))];
+  if (
+    paths.length !== roots.length ||
+    paths.some((p) => roots.some((r) => r === p || p.startsWith(r + '/') || r.startsWith(p + '/')))
+  )
+    throw Error('工作目录已变化');
+  if (device.provider !== 'relay' && protocol === 'kimi')
+    return kimi(device).releaseWorktrees(device.remoteId, roots, paths, row.remoteId);
+  if (device.provider !== 'relay' && protocol === 'codex') {
+    for (const [i, path] of paths.entries()) await codex(device).releaseWorktree(device.remoteId, roots[i], path);
+    return;
+  }
+  if (protocol === 'claude' && device.remoteId === 'localhost') return removeCheckouts(roots, paths);
+  throw Error('该设备未提供安全清理接口');
+}
 // Resolve the transport before choosing an adapter. Only the host may open its own local paths.
 export async function sharing(method: 'sharingOptions' | 'newWorktree', params: Params) {
   const device = hub.device(params.deviceId);

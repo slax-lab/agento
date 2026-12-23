@@ -1,6 +1,7 @@
 import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { AgentDevice, Projects } from './workspace.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
+import * as Switch from '@radix-ui/react-switch';
 import { Plus, Trash2, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
 import { botReplies } from './permissions.mjs';
@@ -11,10 +12,11 @@ const permissions = {
   execute: '执行任务',
   check: '勾选检查项',
 };
-function Rights({ allow, change }) {
+const taskRights = ['create', 'assign', 'check'];
+function Rights({ allow, change, keys = Object.keys(permissions) }) {
   return (
     <div className="kb-perms">
-      {Object.entries(permissions).map(([k, name]) => (
+      {keys.map((k) => [k, permissions[k]]).map(([k, name]) => (
         <label key={k}>
           <input
             type="checkbox"
@@ -25,6 +27,36 @@ function Rights({ allow, change }) {
         </label>
       ))}
     </div>
+  );
+}
+
+// Each capability is a card. Turn one on, then open it for its settings.
+function Capability({ title, summary, on, toggle, disabled = false, open: initial = false, children }) {
+  const [open, setOpen] = useState(initial);
+  return (
+    <section className={'kb-cap' + (on === false ? ' off' : '')}>
+      <div className="kb-cap-head">
+        <button className="kb-cap-title" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <b>{title}</b>
+          <small>{summary}</small>
+        </button>
+        {toggle && (
+          <Switch.Root
+            className="kb-switch"
+            aria-label={title}
+            checked={!!on}
+            disabled={disabled}
+            onCheckedChange={(x) => {
+              toggle(x);
+              if (x) setOpen(true);
+            }}
+          >
+            <Switch.Thumb />
+          </Switch.Root>
+        )}
+      </div>
+      {open && (on !== false || !toggle) && <div className="kb-cap-body">{children}</div>}
+    </section>
   );
 }
 
@@ -71,6 +103,29 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
   const modeName = (id) => modes.find((item) => item.id === id)?.name || id;
   const unrestricted = ['full-access', 'auto', 'bypassPermissions'].includes(runtimePermission);
   const member = (i, x) => patch({ members: v.members.map((m, j) => (j === i ? { ...m, ...x } : m)) });
+  const kanban = [v.defaults, ...v.members.map((m) => m.allow)].some((a) => a.some((k) => taskRights.includes(k)));
+  const rightKeys = kanban ? Object.keys(permissions) : ['chat', 'execute'];
+  // Board tasks follow the same audience as chat.
+  const setKanban = (on) =>
+    patch({
+      defaults: on
+        ? [...new Set([...v.defaults, ...(v.defaults.includes('chat') ? taskRights : [])])]
+        : v.defaults.filter((k) => !taskRights.includes(k)),
+      members: v.members.map((m) => ({
+        ...m,
+        allow: on
+          ? [...new Set([...m.allow, ...(m.allow.includes('chat') ? taskRights : [])])]
+          : m.allow.filter((k) => !taskRights.includes(k)),
+      })),
+    });
+  const executors = v.defaults.includes('execute')
+    ? '所有可联系机器人的成员'
+    : v.members.filter((m) => m.allow.includes('execute')).length
+      ? v.members.filter((m) => m.allow.includes('execute')).length + ' 位成员'
+      : '';
+  const rightsSummary =
+    (v.defaults.length ? '所有人 · ' + v.defaults.filter((k) => rightKeys.includes(k)).map((k) => permissions[k]).join('、') : '仅限个人例外') +
+    (v.members.length ? ' · ' + v.members.length + ' 个例外' : '');
   useEffect(() => {
     let valid = true,
       timer;
@@ -159,8 +214,13 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             pending={pending}
             select={(profile) => patch({ profile })}
           />
+          <Capability
+            title="运行环境"
+            open={fresh}
+            summary={[device?.label || v.label, v.model, v.skill].filter(Boolean).join(' · ') || '选择设备、项目和模型'}
+          >
           <div className="kb-line kb-source-heading">
-            <h3>运行环境</h3>
+            <small>设备、项目、模型和 Skill</small>
             <button
               disabled={loading}
               onClick={() => {
@@ -297,11 +357,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
             <small>请在 Agento 中连接 Codex、Kimi Code、OpenCode 或 Claude Code。</small>
           )}
           <small>
-            同一飞书话题中的成员共用上下文。私聊和普通群消息按人隔离。每次发言都单独核验身份和权限。
-          </small>
-          <small>
-            聊天使用所选目录。仅审查、运行代码、改需求或创建 PR
-            使用临时工作树，结束后清理。未交付的改动会保留。
+            私聊按人隔离。群里每次 @ 都在原消息下开话题，同一话题的成员共用上下文。每次发言都单独核验身份和权限。
           </small>
           {!worktree && caps && <small>该设备暂不支持需要临时工作树的代码任务。</small>}
           {agentProfile(device).protocol === 'kimi' && (
@@ -325,7 +381,8 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
               每轮问答和任务执行都会带上，可与 Skill 一起使用。提示词会出现在对话中，请勿填写密钥。
             </small>
           </label>
-          <h3>功能权限</h3>
+          </Capability>
+          <Capability title="成员权限" summary={rightsSummary}>
           <div className="kb-members">
             <div>
               <b>全局权限</b>
@@ -334,7 +391,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                   ? '适用于所有可联系此机器人的人，个人例外除外。'
                   : '仅允许下方单独授权的成员使用。'}
               </small>
-              <Rights allow={v.defaults} change={(defaults) => patch({ defaults })} />
+              <Rights keys={rightKeys} allow={v.defaults} change={(defaults) => patch({ defaults })} />
             </div>
           </div>
           <div className="kb-line kb-exceptions">
@@ -371,41 +428,64 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                       <Trash2 size={15} />
                     </button>
                   </div>
-                  <Rights allow={m.allow} change={(allow) => member(i, { allow })} />
+                  <Rights keys={rightKeys} allow={m.allow} change={(allow) => member(i, { allow })} />
                   {!m.allow.length && <small>此人不可使用共享 Agent</small>}
                 </div>
               ))}
             </div>
           )}
-          <fieldset disabled={!worktree}>
+          </Capability>
+          <Capability
+            title="群里 @"
+            on={!!v.groupMentions}
+            toggle={(groupMentions) => patch({ groupMentions })}
+            summary="在群里 @ 机器人时，在原消息下开话题回复。话题里的追问接着同一段对话。"
+          >
+            <small>需把机器人加进群，并授予群 @ 消息、读取消息和发送消息权限。只显示名称不会触发 Agent。</small>
+          </Capability>
+          <Capability
+            title="直接执行"
+            on={!!v.directRun}
+            disabled={!worktree}
+            toggle={(directRun) => patch({ directRun })}
+            summary={
+              worktree
+                ? '有「执行」权限的成员发消息后，Agent 直接在独立工作树里审查、排查或修改，不用建卡。'
+                : caps
+                  ? '该设备不支持独立工作树，无法直接执行。'
+                  : '选择设备和工作区后可开启。'
+            }
+          >
+            <small>
+              {executors
+                ? '当前 ' + executors + '可直接执行。'
+                : '还没有成员拥有「执行」权限，请在成员权限中授予。'}
+              工作树在对话空闲 30 分钟后自动清理，有未提交或未推送改动的会保留。工作树不限制系统权限，只把执行权授予可信成员。
+            </small>
+          </Capability>
+          <Capability
+            title="看板任务"
+            on={kanban}
+            toggle={setKanban}
+            summary="成员可以让 Agent 创建任务和待办、指派和勾选检查项。指派和执行由你在任务中放行，最终由你验收。"
+          >
             <Toggle
-              label="成员直接执行"
-              value={!!v.directRun}
-              onChange={(directRun) => patch({ directRun })}
-              hint={
-                worktree
-                  ? '有「执行」权限的成员发消息后，Agent 直接在此对话专属的工作树里审查、排查或修改，无需建卡、指派和放行。同一话题里仅能对话的成员使用另一段上下文。工作树不限制系统权限，请只把执行权授予可信成员。'
-                  : caps
-                    ? '该设备不支持独立工作树，无法直接执行。'
-                    : '选择设备和工作区后可开启。'
-              }
+              label="完成后回复原消息"
+              value={v.replyDone}
+              onChange={(replyDone) => patch({ replyDone })}
+              hint="仅对已开启来源关联的任务生效。"
             />
-          </fieldset>
-          <small>
-            {v.directRun
-              ? '看板任务的指派、执行仍需你在对应任务中放行。'
-              : '指派、执行还需你在对应任务中放行。'}
-            独立目录不限制 Agent 的系统权限。只有审查、运行代码、修改项目或提 PR
-            的任务使用临时工作树，结束后仅清理已确认安全的目录。
-          </small>
-          <details>
-            <summary>消息与回执</summary>
+          </Capability>
+          <Capability
+            title="回复体验"
+            summary={[v.stream && '流式卡片', v.reaction && '处理表情'].filter(Boolean).join(' · ') || '一次性回复'}
+          >
             <div className="kb-options">
               <Toggle
-                label="群内 @ 机器人"
-                value={v.groupMentions}
-                onChange={(groupMentions) => patch({ groupMentions })}
-                hint="在群里或话题里 @ 机器人，卡片会回复到原处。私聊、群聊和不同话题的上下文相互独立。"
+                label="流式回复"
+                value={v.stream}
+                onChange={(stream) => patch({ stream })}
+                hint="在同一张卡片上逐步显示答案、当前步骤和用时。需飞书「创建与更新卡片」权限。"
               />
               <Toggle
                 label="处理表情"
@@ -413,21 +493,8 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
                 onChange={(reaction) => patch({ reaction })}
                 hint="收到消息时添加表情，回复后移除。"
               />
-              <Toggle
-                label="流式回复"
-                value={v.stream}
-                onChange={(stream) => patch({ stream })}
-                hint="群聊和私聊在同一张回复卡片上逐步显示答案。需飞书「创建与更新卡片」权限。"
-              />
-
-              <Toggle
-                label="完成后回复原消息"
-                value={v.replyDone}
-                onChange={(replyDone) => patch({ replyDone })}
-                hint="仅对已开启来源关联的任务生效。"
-              />
             </div>
-          </details>
+          </Capability>
         </>
       ) : (
         <small>停用将停止此 Agent 的消息监听和回复，保留配置和历史任务。</small>

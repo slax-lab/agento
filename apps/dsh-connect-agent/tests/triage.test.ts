@@ -208,7 +208,8 @@ test('ranking is local, resuming either host preserves context and never creates
     const { ctx, sent, remote } = fixture();
     b.set('shared/a', { sessionId: 'shared' });
     const items = await destinations(ctx, b);
-    assert.equal(items.filter((x) => x.sessionId).length, 2);
+    assert.equal(items.filter((x) => x.sessionId && !x.watchOnly).length, 2);
+    assert.equal(items.find((x) => x.sessionId === 'shared')?.watchOnly, true);
     assert.equal(ranked(items, { title: '登录修复' })[0].sessionId, sid);
     await editWithTarget(ctx, b, {
       title: '登录',

@@ -33,6 +33,8 @@ export async function launch(ctx, b, v, automaticSignal) {
     const card = b.card(v.id, v.rev);
     if (card.target?.sessionId !== existing) throw Error('请先关联此对话');
     selection = resolveTarget(await destinations(ctx, b), card.target);
+    if (card.target.watchOnly || selection.watchOnly)
+      throw Error('该对话正在运行或属于共享 Agent，只能跟踪，不能派发');
   }
   let { deviceId, cwd, workspaceId, model, provider, preset } = selection;
   const projects =
@@ -69,6 +71,7 @@ export async function launch(ctx, b, v, automaticSignal) {
       claim(b, c, v.chosen);
       b.note(c.id, [v.routing, c.automation.label, model || '默认模型',v.cwd].filter(Boolean).join(' · '));
     } else if (c.automation?.pending) throw Error('请先取消自动处理');
+    if (c.watch) delete c.watch.end;
     c.run = {
       automatic: !!automaticSignal,
       ...(automaticSignal && {
@@ -76,6 +79,7 @@ export async function launch(ctx, b, v, automaticSignal) {
         summarize: v.summarize === true,
         replyStyle: v.replyStyle,
         worktree: v.worktree === true,
+        ...(v.worktree === true && { roots: [cwd, ...(projects.additionalDirs || [])] }),
       }),
       ...(existing && { sessionId: existing, continued: true }),
       key,
@@ -228,6 +232,7 @@ export function bind(b, id, key, sid, checkoutPath = undefined, dirs = undefined
     Object.assign(c.run, { sessionId: sid, status: '已入队' });
     if (checkoutPath) Object.assign(c.run, { cwd: checkoutPath, additionalDirs: dirs });
     const { deviceId, cwd, label } = c.run;
+    if (c.watch?.sessionId !== sid) c.watch = { sessionId: sid };
     c.target = {
       sessionId: sid,
       deviceId: deviceId || '',
