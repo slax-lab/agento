@@ -2,7 +2,7 @@ import { agentProfile, projectOptions } from '@agento/core/agent-profiles';
 import { AgentDevice, Projects } from './workspace.jsx';
 import React, { useEffect, useMemo, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { Plus, Trash2, ShieldCheck, Bot, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, ShieldCheck, Bot, RefreshCw, ChevronDown } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
 import { botReplies } from './permissions.mjs';
 const permissions = {
@@ -31,15 +31,28 @@ function Rights({ allow, change, keys = Object.keys(permissions) }) {
 }
 
 // Each capability is a card. Turn one on, then open it for its settings.
+// Only a card with settings to show looks and acts like it can be opened.
 function Capability({ title, summary, on, toggle, disabled = false, open: initial = false, children }) {
   const [open, setOpen] = useState(initial);
+  const expandable = !!children && (on !== false || !toggle);
+  const shown = open && expandable;
+  const heading = (
+    <>
+      <b>{title}</b>
+      <small>{summary}</small>
+    </>
+  );
   return (
-    <section className={'kb-cap' + (on === false ? ' off' : '')}>
+    <section className={'kb-cap' + (on === false ? ' off' : '') + (shown ? ' open' : '')}>
       <div className="kb-cap-head">
-        <button className="kb-cap-title" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <b>{title}</b>
-          <small>{summary}</small>
-        </button>
+        {expandable ? (
+          <button className="kb-cap-title" aria-expanded={shown} onClick={() => setOpen(!open)}>
+            {heading}
+          </button>
+        ) : (
+          <div className="kb-cap-title">{heading}</div>
+        )}
+        {expandable && <ChevronDown size={16} className="kb-cap-chevron" aria-hidden />}
         {toggle && (
           <Switch.Root
             className="kb-switch"
@@ -55,7 +68,7 @@ function Capability({ title, summary, on, toggle, disabled = false, open: initia
           </Switch.Root>
         )}
       </div>
-      {open && (on !== false || !toggle) && <div className="kb-cap-body">{children}</div>}
+      {shown && <div className="kb-cap-body">{children}</div>}
     </section>
   );
 }

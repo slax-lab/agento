@@ -368,13 +368,23 @@ function PersonalSettings({ data, run, close, initial }) {
                 '同步完成和重开',
                 '移入「已完成」会勾选飞书原任务，移出会重开。多人或自定义任务需在飞书确认。',
               )}
-            {v.tasks && v.writeTasks && toggle('taskLists', '申请清单和自定义字段读取权限', '已有权限时可直接配置。')}
-            {v.tasks && v.writeTasks && data.inbox?.enabled && data.inbox.writeTasks && data.inbox.profile === v.profile && (
-              <div className="kb-tasklist">
-                <strong>按清单设置状态映射</strong>
-                <TaskList rpc={rpc} account={data.inbox.account} value={list} onChange={selectList} browse />
-                {list && <TaskList key={list} rpc={rpc} value={list} account={data.inbox.account} configure />}
-              </div>
+            {v.tasks &&
+              v.writeTasks &&
+              toggle(
+                'taskLists',
+                '按清单映射看板状态',
+                '读取飞书任务清单和自定义字段，把看板阶段对应到清单里的状态字段。保存时申请所需权限。',
+              )}
+            {v.tasks && v.writeTasks && v.taskLists && (
+              data.inbox?.enabled && data.inbox.writeTasks && data.inbox.profile === v.profile ? (
+                <div className="kb-tasklist">
+                  <strong>按清单设置状态映射</strong>
+                  <TaskList rpc={rpc} account={data.inbox.account} value={list} onChange={selectList} browse />
+                  {list && <TaskList key={list} rpc={rpc} value={list} account={data.inbox.account} configure />}
+                </div>
+              ) : (
+                <small>先点「保存并同步」启用个人收件箱并完成授权，再打开此页选择清单和状态映射。</small>
+              )
             )}
             {v.tasks && (
               <div className="kb-options">

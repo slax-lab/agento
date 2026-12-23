@@ -1926,6 +1926,7 @@
   gap: 12px;
   padding: 10px 14px;
 }
+.kb .kb-cap-title,
 .kb dialog button.kb-cap-title {
   flex: 1;
   display: flex;
@@ -1951,4 +1952,18 @@
 }
 .kb .kb-cap + .kb-cap {
   margin-top: 8px;
+}
+.kb dialog button.kb-cap-title {
+  cursor: pointer;
+}
+.kb dialog button.kb-cap-title:hover b {
+  text-decoration: underline;
+}
+.kb .kb-cap-chevron {
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: transform 0.15s;
+}
+.kb .kb-cap.open .kb-cap-chevron {
+  transform: rotate(180deg);
 }
