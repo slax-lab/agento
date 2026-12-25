@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { codexQuota, codexQuotaAccount, kimiQuota, kimiQuotaAccount, deepseekQuota, readAccountQuota, QuotaStore, type AgentQuota } from '../src/quota';
-import { artifactPath, checkedArtifact, artifactLimit } from '../src/artifacts';
+import { artifactPath, checkedArtifact, artifactLimit, kimiDelivery, linkedInReply } from '../src/artifacts';
 import { emptyConversation, reduceFrame } from '../src/kimi';
 import { claudeContext } from '../src/context';
 import type { HubDevice } from '../src/hub';
@@ -104,4 +104,23 @@ test('Codex light resume keeps replayed context while recent history loads separ
   await new Promise<void>(resolve => { stop = client.watch('localhost', 'thread', frame => { chat = reduceFrame(chat, frame); }, status => { if (status === '已连接') resolve(); }); });
   assert.deepEqual(chat.context, { used: 500, total: 10000 }); assert.equal(chat.turns.length, 1); assert.equal(methods.includes('thread/turns/list'), true);
   stop(); client.suspend();
+});
+
+test('a Kimi reply on this computer can deliver one exact file outside its directories', () => {
+  const path = '/Users/me/Downloads/星主交流会.pptx';
+  const turns = [{ items: [
+    { type: 'user_message', text: `[x](<${path}>)` },
+    { type: 'assistant_message', text: `已改。\n\n[星主交流会.pptx](<${path}>)` },
+  ] }];
+  const session = { provider: 'kimi', cwd: '/Users/me/project/bridge' };
+  const device = { provider: 'kimi', hostName: 'Mac-Pro.local' };
+  assert.equal(kimiDelivery(session, device, path, turns, false, 'mac-pro'), true);
+  assert.equal(kimiDelivery(session, device, path, turns, false, 'other-mac.local'), false);
+  assert.equal(kimiDelivery(session, { provider: 'kimi' }, path, turns, false, 'mac-pro'), false);
+  assert.equal(kimiDelivery({ ...session, provider: 'codex' }, device, path, turns, false, 'mac-pro'), false);
+  assert.equal(kimiDelivery(session, device, '/Users/me/Downloads/other.pptx', turns, false, 'mac-pro'), false);
+  assert.equal(kimiDelivery(session, device, path, [turns[0].items.slice(0, 1)].map(items => ({ items })), false, 'mac-pro'), false);
+  assert.equal(kimiDelivery(session, device, '/Users/me/.ssh/id.txt', turns, true, 'mac-pro'), false);
+  assert.equal(kimiDelivery(session, device, path, [], true, 'mac-pro'), true);
+  assert.equal(linkedInReply([{ items: [{ type: 'assistant_message', text: '[a](/Users/me/a%20b.pdf)' }] }], '/Users/me/a b.pdf'), true);
 });

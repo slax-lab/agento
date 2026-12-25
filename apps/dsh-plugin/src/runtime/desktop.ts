@@ -150,6 +150,12 @@ type Link = {
 // through a client-supplied device, hub key, arbitrary method or MCP config.
 export class DesktopHost {
   private readers = new Map<string, Map<string, Reader>>();
+  // A paired computer opened this exact file link in the session it watches.
+  delivered(key: string, path: string) {
+    for (const readers of this.readers.values())
+      for (const r of readers.values()) if (r.key === key && r.media.delivered.has(path)) return true;
+    return false;
+  }
   private watches = new Map<string, Map<string, () => void>>();
   private flows = new Map<string, Map<string, string>>();
   layout?: (keys: string[], native: boolean) => Promise<Session['layout'][]>;

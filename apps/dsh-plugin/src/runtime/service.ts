@@ -1,5 +1,5 @@
 import { taskTool, TaskTools, openCodeTaskFormat, structuredTask } from './task-tools';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { requireWritable } from '@agento/core/presence';
 import { approvalIdentity, checkedAnswer } from '@agento/core/approvals';
@@ -15,7 +15,7 @@ import { QuotaStore } from '@agento/core/quota';
 import { LatestValue } from '@agento/core/latest-value';
 import { recordsFromFrame, sessionModelFromFrame } from '@agento/core/usage';
 import { codexUsageDescription, parseCodexUsage, type CodexUsageRow } from '@agento/core/codex-usage';
-import { artifactPath, checkedArtifact } from '@agento/core/artifacts';
+import { artifactPath, checkedArtifact, kimiDelivery } from '@agento/core/artifacts';
 import { DSHRemoteClient } from '@agento/core/dsh-remote';
 import { ClaudeClient } from '@agento/core/claude';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '@agento/core/conversation-pool';
@@ -1058,10 +1058,18 @@ async function command(method: string, p: any, recheck?: () => void) {
       const api = clients[s.provider];
       if (!via || (via === 'agent' && !api.readFile)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path, via === 'agent' && s.provider === 'kimi');
-      const value = via === 'agent'
-        ? await api.readFile!(d.remoteId, s.remoteId, path, s.cwd)
-        : await platformCall('localArtifact', { path, cwd: s.cwd });
-      return { ...checkedArtifact(value), path };
+      try {
+        const value = via === 'agent'
+          ? await api.readFile!(d.remoteId, s.remoteId, path, s.cwd)
+          : await platformCall('localArtifact', { path, cwd: s.cwd });
+        return { ...checkedArtifact(value), path };
+      } catch (error) {
+        // Kimi serves only the session's directories. A file this computer's
+        // Kimi linked in a reply is read here, one exact path at a time.
+        if (!kimiDelivery(s, d, path, pool.get(s.id)?.conversation.turns, desktopHost.delivered(s.id, path), hostname())) throw error;
+        const value = await platformCall('localArtifact', { path, cwd: '/' + path.split('/')[1] });
+        return { ...checkedArtifact(value), path };
+      }
     }
     case 'saveSettings': await saveSettings(p); return null;
     case 'copyAIConfig': return platformCall('aiCopyConfig');

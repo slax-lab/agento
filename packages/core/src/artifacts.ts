@@ -23,3 +23,25 @@ export function codexDeliveryPath(path: unknown): path is string {
   if (!/\.(?:png|jpe?g|webp|gif|html?|zip|md|pdf|pptx|docx|xlsx|txt|csv)$/i.test(path)) return false;
   return path.split('/').slice(1).every(part => part && !part.startsWith('.'));
 }
+
+const host = (name: string) => name.trim().toLowerCase().replace(/\.local$/, '');
+const links = /\[[^\]\n]{0,512}\]\(\s*(?:<([^<>\n]+)>|((?:\\.|[^\\()\s]|\([^()\n]*\))+))/g;
+// The exact absolute path appears as a Markdown link in an assistant reply.
+export function linkedInReply(turns: { items?: { type?: string; text?: unknown }[] }[] | undefined, path: string) {
+  for (const t of turns || []) for (const item of t.items || []) {
+    if (item.type !== 'assistant_message' || typeof item.text !== 'string' || !item.text.includes('](')) continue;
+    for (const m of item.text.matchAll(links)) {
+      try { if (decodeURIComponent((m[1] ?? m[2]).split(/[?#]/, 1)[0].replace(/\\([() ])/g, '$1')) === path) return true; }
+      catch { /* malformed link */ }
+    }
+  }
+  return false;
+}
+// Kimi on this computer delivered a single file outside its directories.
+export function kimiDelivery(
+  session: { provider: string; cwd: string }, device: { provider: string; hostName?: string },
+  path: string, turns: Parameters<typeof linkedInReply>[0], relayed: boolean, local: string,
+) {
+  return session.provider === 'kimi' && device.provider === 'kimi' && !!device.hostName && host(device.hostName) === host(local) &&
+    codexDeliveryPath(path) && !path.startsWith(session.cwd.replace(/\/$/, '') + '/') && (relayed || linkedInReply(turns, path));
+}
