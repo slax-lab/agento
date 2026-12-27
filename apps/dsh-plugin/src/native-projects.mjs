@@ -1,6 +1,23 @@
 import { realpath, stat } from 'node:fs/promises';
 import { workspaceRoots } from '@agento/core/project-folders';
 
+// DSH 0.4 moved the working directory off the Workspace entity. Read it
+// afresh from its environment, never from a projected sidebar heading.
+export function nativeWorkspacePath(registry, workspace) {
+  if (!workspace || workspace.id?.startsWith('agent-connect-') || workspace.workspaceId?.startsWith('agent-connect-')) return;
+  const environment = workspace.defaultEnvironmentId;
+  if (environment?.startsWith('agent-connect-')) return;
+  const path = environment == null ? workspace.path : registry.environments?.mainDirectory(environment);
+  if (typeof path === 'string' && path.startsWith('/')) return path;
+}
+
+export function registryProjects(registry) {
+  return registry.list().flatMap(workspace => {
+    const path = nativeWorkspacePath(registry, workspace);
+    return path ? [{ path, workspace }] : [];
+  });
+}
+
 // DSH owns the primary cwd, mode, tools and prompt. Additional grants belong
 // only to the exact native session and expire on dispose or a workspace move.
 export function nativeProjects(ctx) {

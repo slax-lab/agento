@@ -11,6 +11,25 @@ export function workspaceAccess(row, origin, workspaceFiles) {
   };
 }
 
+// Adapt only Agento's callers. DSH's own tabs already use the matching
+// generated client and must keep their original host and location.
+export function workspaceClient(ctx) {
+  const files = ctx.remote.workspaceFiles;
+  const descriptor = ctx.typert.remotes.get('workspaceFiles/list');
+  if (!descriptor?.parameters.some(p => p.name === 'location')) return files;
+  return {
+    list(id, parent, signal) {
+      const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
+      if (!cwd?.startsWith('/') || cwd === '/') return { ok: true, value: { entries: [] } };
+      const path = parent.startsWith('/') ? parent : parent ? cwd.replace(/\/$/, '') + '/' + parent : cwd;
+      return files.list(id, { path }, signal);
+    },
+    readBytes(id, path, options, signal) {
+      return files.readBytes(id, { path }, options, signal);
+    },
+  };
+}
+
 // Scope native guide visibility to the originating session, including
 // when two sessions keep panes mounted at the same time.
 export function guideRules(id, access) {

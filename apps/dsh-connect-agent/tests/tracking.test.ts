@@ -127,11 +127,11 @@ test('an interrupted sequence recovers from a snapshot and releases on detach', 
   });
   await wait(() => stats()[1] === 2);
 });
-test('DSH native events update a running board without waiting for the timer', async (t) => {
+test('DSH native events update a running board even without the legacy page API', async (t) => {
   const { ctx, b, start, native, stats } = setup(t);
   let pending = false;
   ctx.sessionController.state = () => ({ pendingInput: pending ? ['pending'] : [] });
-  ctx.sessionController.page = () => snapshot;
+  ctx.sessionController.events = () => snapshot;
   start(false);
   await wait(() => b.card(1).run.status === '执行中');
   pending = true;

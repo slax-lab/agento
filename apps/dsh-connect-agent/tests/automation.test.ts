@@ -52,6 +52,29 @@ function fixture(t: any) {
     tick: () => runAutomation(ctx, b, signal),
   };
 }
+test('DSH environment directories are resolved at configuration and rechecked before dispatch', async (t) => {
+  const { ctx, b, setup, tick, prompts } = fixture(t);
+  let cwd = '/repo';
+  ctx.workspaceRegistry = {
+    get: () => ({ id: 'w', defaultEnvironmentId: 'env', path: '/old' }),
+    environments: { mainDirectory: (id: string) => id === 'env' ? cwd : undefined },
+  };
+  const card = b.add('自动处理');
+  const queue = { action: 'queueOne', id: card.id, rev: card.rev };
+  assert.throws(() => setup({ ...queue, cwd: '/old' }), /工作区已变更/);
+  setup({ ...queue, cwd: 'w' });
+  assert.equal(b.card(card.id).automation.config.cwd, '/repo');
+  cwd = '/changed';
+  await tick();
+  assert.equal(prompts.length, 0);
+  assert.match(b.card(card.id).automation.error, /工作区已变更/);
+  const next = b.add('在新目录处理');
+  setup({ ...queue, id: next.id, rev: next.rev, cwd });
+  await tick();
+  assert.equal(prompts.length, 1);
+  assert.equal(b.card(next.id).run.cwd, cwd);
+});
+
 test('only new matches run once in order and require final review', async (t) => {
   const { b, ctx, prompts, setup, tick } = fixture(t);
   b.add('BUG');

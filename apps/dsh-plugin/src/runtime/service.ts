@@ -860,8 +860,12 @@ async function command(method: string, p: any, recheck?: () => void) {
       const row = hub.session(p.key), d = hub.device(row.deviceId), read = p.read !== false;
       if (p.refresh) await hub.loadDevice(d.id);
       const version = row.readVersion ?? 0;
-      if (p.readVersion !== undefined && p.readVersion !== version) return { synced: false, stale: true };
+      // Marking unread is a manual reminder on the session, never an
+      // acknowledgement of a particular turn. Only reads need a stale fence.
+      if (read && p.readVersion !== undefined && p.readVersion !== version) return { synced: false, stale: true };
       if (version !== (hub.findSession(row.id)?.readVersion ?? 0)) return { synced: false, stale: true };
+      const acknowledge = read && p.acknowledge === true;
+      if (acknowledge && row.manualUnread) return { synced: false, stale: true };
       const online = hub.online(d.id) && d.access === 'ready';
       const client = clients[d.provider];
       if (!online && (d.access === 'ready' || d.offlineCache)
@@ -869,15 +873,17 @@ async function command(method: string, p: any, recheck?: () => void) {
         client.deferRead(d.remoteId, row.remoteId, read);
       let synced = false;
       if (online && client === desktops && !d.browseOnly && row.forwardedRead) {
-        const result = await desktops.markReceipt(d.remoteId, row.remoteId, read, row.forwardedRead);
+        const result = await desktops.markReceipt(d.remoteId, row.remoteId, read, row.forwardedRead, acknowledge);
         if (result?.stale) {
           await hub.loadDevice(d.id);
           return { synced:false, stale:true };
         }
         synced = !!result?.synced;
-      } else if (online) synced = !!await client.setRead?.(d.remoteId, row.remoteId, read);
+      } else if (online && client === dsh) synced = await dsh.setRead(d.remoteId, row.remoteId, read, acknowledge);
+      else if (online) synced = !!await client.setRead?.(d.remoteId, row.remoteId, read);
       const current = hub.findSession(row.id);
-      if (current && ((current.readVersion ?? 0) === version || current.unread === !read)) hub.setRead(row.id, read, !read);
+      if (current && !(acknowledge && current.manualUnread) &&
+          ((current.readVersion ?? 0) === version || current.unread === !read)) hub.setRead(row.id, read, !read);
       desktopSnapshots.flush();
       return { synced };
     }

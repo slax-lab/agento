@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { verifyDshRange } from '../../scripts/dsh-compat.mjs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -7,6 +8,7 @@ await rm(dir, { recursive: true, force: true });
 await mkdir(dir, { recursive: true });
 await mkdir('release', { recursive: true });
 const meta = JSON.parse(await readFile('manifest.json'));
+verifyDshRange(meta.engines.dsh, meta.name);
 for (const f of ['README.md', 'README.zh-CN.md', 'locale', 'icon.svg', 'cordis.patch.yml'])
   await cp(f, dir + '/' + f, { recursive: true });
 await cp('../../LICENSE', dir + '/LICENSE');

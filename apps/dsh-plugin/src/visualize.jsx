@@ -2,6 +2,7 @@ import { enabled, featureScope } from './enhancements.mjs';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flowSource, renderFlow } from './flowchart.mjs';
 import { saveFile } from './file-save.mjs';
+import { workspaceClient } from './workspace-access.mjs';
 import frameStyles from './visual-frame.css';
 import { closeVisual, handleVisualMessage, onBackdrop, openVisual, previewAddress, visualDocument } from './visual-document.mjs';
 import { PreviewCache } from './visual-cache.mjs';
@@ -115,7 +116,7 @@ function VisualFence({ options, code, meta, streaming, children, sid, cache, sid
 
 async function saveOriginal(ctx, actions, file) {
   try {
-    const result = await saveFile(actions, ctx.remote.workspaceFiles, file);
+    const result = await saveFile(actions, workspaceClient(ctx), file);
     if (result.status !== 'cancelled')
       ctx.contextMenus.notify(result.status === 'requested' ? '已开始下载' : '文件已保存', true);
   } catch (error) {
@@ -195,7 +196,7 @@ function registerDownloads(ctx) {
   });
 }
 function registerPreview(ctx, options) {
-  const cache = new PreviewCache(ctx.remote.workspaceFiles), sidebar = ctx.sidebarRight;
+  const cache = new PreviewCache(workspaceClient(ctx)), sidebar = ctx.sidebarRight;
   ctx.effect(() => () => cache.close());
   ctx.slots.inject('conversation.chat.markdown.fence', () =>
     ctx.slots.register({

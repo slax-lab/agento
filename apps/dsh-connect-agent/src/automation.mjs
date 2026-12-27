@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { commentAllowed } from './comments.mjs';
+import { localDirectory } from './workspaces.mjs';
 
 import { eligible, sources, sourceOf, binding } from './rule-sources.mjs';
 export function matches(b, c, r) {
@@ -43,7 +44,7 @@ export const limit = (b) => count(b.setting('automation').concurrency, 1, 6, 1);
 function target(ctx, v) {
   const deviceId = text(v.deviceId),
     workspaceId = text(v.workspaceId, 4096);
-  const cwd = text(deviceId ? v.cwd : ctx.workspaceRegistry.get(workspaceId)?.path, 4096);
+  const cwd = text(deviceId ? v.cwd : localDirectory(ctx.workspaceRegistry, workspaceId, v.cwd), 4096);
   if (!cwd || (deviceId && !cwd.startsWith('/'))) throw Error('请选择工作区');
   if (deviceId && !ctx.get('agentConnect')?.dispatchTask) throw Error('请更新 agento 后再自动派发');
   return {

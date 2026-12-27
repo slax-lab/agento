@@ -719,7 +719,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data,initia
       label,
       deviceId: target,
       workspaceId: project,
-      cwd: project,
+      cwd: target ? project : dirs.find((d) => d.id === project)?.path,
       additionalDirs,
       preset,
       model: model==='saved'?initial.model:model ? m.id : '',
@@ -851,7 +851,7 @@ function NewAssignment({ ctx, c, run, close, handoff, options, mode, data,initia
             {project && !dirs.some((d) => d.id === project) && <option value={project}>{project}</option>}
             {dirs.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.path}
+                {d.title ? d.title + ' · ' : ''}{d.path}
               </option>
             ))}
           </select>

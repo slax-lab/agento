@@ -6,6 +6,7 @@ import { localAgentIDs } from '@agento/core/local-launch';
 import { splitMedia } from '@agento/core/media';
 import { visibleUserText, sessionId } from './history.mjs';
 import { draftTargets } from './draft-routing.mjs';
+import { nativeWorkspacePath, registryProjects } from './native-projects.mjs';
 import { enabled, requireFeature } from './enhancements.mjs';
 
 const redact = (text) =>
@@ -14,7 +15,7 @@ const changed = '原对话已变化，请重新选择分叉位置';
 const unavailable = '目标设备或项目已不可用，请重新选择';
 const local = 'dsh';
 const limit = 180000;
-const paths = (source) => source.ctx.workspaceRegistry.list().filter((w) => w.path?.startsWith('/'));
+const paths = (source) => registryProjects(source.ctx.workspaceRegistry);
 
 // Agent ids are scoped to a provider/account. Only local adapters and
 // unambiguous machine names identify a shared filesystem. Cloud repository
@@ -161,7 +162,7 @@ async function read(source, { sessionId: id, atSeq, turn }) {
       )
         throw Error(changed);
       return {
-        cwd: snapshot.header.cwd || paths(source).find((w) => w.sessionIds.includes(id))?.path,
+        cwd: snapshot.header.cwd || paths(source).find((w) => w.workspace.sessionIds.includes(id))?.path,
         messages: dialogue(await snapshot.data.readEvents(0, (atSeq ?? snapshot.cursor) + 1), atSeq),
       };
     } finally {
@@ -274,16 +275,17 @@ export function seedDialogue(messages, title) {
 async function importDSH(source, cwd, messages, title) {
   // DSH canonicalizes the local directory and reuses any existing registration.
   // Only the confirmed target directory reaches the workspace registry.
-  const workspace =
-    paths(source).find((w) => w.path === cwd) || (await source.ctx.workspaceRegistry.create?.(cwd));
-  if (!workspace) throw Error(unavailable);
+  const registry = source.ctx.workspaceRegistry;
+  const workspace = paths(source).find((w) => w.path === cwd)?.workspace || (await registry.create?.(cwd));
+  const path = nativeWorkspacePath(registry, workspace);
+  if (!path) throw Error(unavailable);
   const id = randomUUID(),
     seed = seedDialogue(messages, title),
     signal = AbortSignal.timeout(30000);
   const data = await source.ctx
     .get('sessionData')
     .create(
-      { version: 4, id, createdAt: seed[0].time, cwd: workspace.path, isSeeded: false },
+      { version: 4, id, createdAt: seed[0].time, cwd: path, isSeeded: false },
       { seed, signal },
     );
   const handle = await source.ctx.agents.createFromData(data, { mode: 'create', signal });

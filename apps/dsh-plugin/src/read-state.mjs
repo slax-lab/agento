@@ -36,9 +36,10 @@ export class AgentReading {
       const tail = history?.conversation.turns.at(-1);
       const number = tail && history.numbers.get(tail.turn_id);
       if (number) {
-        const pending =
-          changed && !row.completionId.startsWith('run:') && !history.numbers.has(row.completionId);
-        completedTurn = number + (pending ? 1 : 0);
+        // Reconnects can replay the old tail more than once before the
+        // completed turn arrives. Keep the fence through every stale patch.
+        const pending = row.completionId && !row.completionId.startsWith('run:') && !history.numbers.has(row.completionId);
+        completedTurn = pending ? Math.max(completedTurn, number + 1) : number;
       } else if (changed) completedTurn++;
       else if (!row.manualUnread) completedTurn ||= 1;
     }
@@ -67,7 +68,10 @@ export class AgentReading {
     if (read && (!Number.isSafeInteger(action.throughTurn) || action.throughTurn !== current.completedTurn))
       return;
     if (action.type === 'acknowledge' && (current.manualUnread || !row.unread || current.readTurn >= current.completedTurn)) return;
-    await this.source.call('readState', { key: row.id, read, readVersion: row.readVersion ?? 0 });
+    await this.source.call('readState', {
+      key: row.id, read, readVersion: row.readVersion ?? 0,
+      ...(action.type === 'acknowledge' && { acknowledge: true }),
+    });
   }
 
   // The baseline must precede all updates. Keep at most one pending change per

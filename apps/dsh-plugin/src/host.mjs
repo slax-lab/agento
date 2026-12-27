@@ -1,4 +1,5 @@
 import { codexWriterConflict } from '@agento/core/codex-subscriptions';
+import { codexPlaceholder } from '@agento/core/codex-index';
 import { agentProfile } from '@agento/core/agent-profiles';
 import { dispatchDraft } from './draft-routing.mjs';
 import { nativeProjects } from './native-projects.mjs';
@@ -12,7 +13,9 @@ import { observeCompaction } from './auto-compact.mjs';
 import { goalText, installSessionEndpoints } from './session-endpoints.mjs';
 import { SessionAccess } from './session-access.mjs';
 import { installTimeline } from './timeline-edits.mjs';
-import { SessionMirror } from './session-mirror.mjs';
+import { SessionMirror, nativeCall } from './session-mirror.mjs';
+import { searchSessions } from './session-search.mjs';
+import { ImportedSessionStates } from './session-state.mjs';
 import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
@@ -294,6 +297,8 @@ export class SessionSource {
   // Prompts sent while the remote turn runs wait here, shown through DSH's
   // inbox projection, and go out one per turn once the Agent is idle.
   queues = new Map();
+  grants = new Map();
+  states = new ImportedSessionStates(this);
   projectionSeqs = new Map();
   projectionListeners = new Set();
   reading = new AgentReading(this);
@@ -317,6 +322,7 @@ export class SessionSource {
   changed(id, rewound = false) {
     const row = this.rows.get(id);
     if (!row) return;
+    this.states.notify(id);
     const rev = (this.revisions.get(id) || 0) + 1;
     this.revisions.set(id, rev);
     row.summary = {
@@ -363,7 +369,10 @@ export class SessionSource {
       'next-step': [],
     };
   }
-  publishInbox(id) { this.publishProjection(id,[{ key: 'inbox', val: this.inbox(id) }]); }
+  publishInbox(id) {
+    this.states.notify(id, true);
+    this.publishProjection(id,[{ key: 'inbox', val: this.inbox(id) }]);
+  }
   publishProjection(id,changes) {
     if (!changes.length) return;
     const cursor = this.threads.get(id)?.history.cursor ?? 0;
@@ -404,35 +413,100 @@ export class SessionSource {
       });
     }
   }
-  enqueue(id, request) {
+  queueFor(id) {
     let queue = this.queues.get(id);
     if (!queue) this.queues.set(id, (queue = { items: [], inFlight: null }));
+    return queue;
+  }
+  enqueue(id, request) {
+    const queue = this.queueFor(id);
     queue.items.push({ id: 'agent-connect-queued-' + request.requestId, request });
     this.publishInbox(id);
+  }
+  // The receiving desktop can report both running and idle before the write
+  // response arrives, or acknowledge before either status reaches us.
+  async sendTurn(id, request, queued) {
+    const queue = this.queueFor(id);
+    const history = this.threads.get(id)?.history;
+    const tail = history?.conversation.turns.at(-1);
+    const flight = queue.inFlight = {
+      pending: true, running: false, tail: tail?.turn_id,
+      ordinal: tail?.ordinal ?? (history?.initialized ? -1 : undefined),
+      completion: this.rows.get(id)?.row.completionId,
+    };
+    let result;
+    try {
+      result = await this.deliver(id, request);
+    } catch (error) {
+      if (queue.inFlight === flight) queue.inFlight = null;
+      if (!queued) throw error;
+      if (this.queues.get(id) !== queue || this.disposed) return;
+      queue.items.unshift({ ...queued, failed: error.message || '消息发送失败' });
+      this.publishInbox(id);
+      this.ctx.logger?.warn?.('Agent Connect queued prompt: ' + error.message);
+      this.ctx.emit('api-session/error', id, '排队消息发送失败：' + error.message + ' 请核对后编辑重试或移除。');
+      return;
+    }
+    if (this.queues.get(id) === queue && !this.disposed) {
+      flight.pending = false;
+      // Older peers may never publish a turn boundary. Only release the
+      // next prompt after the existing grace period. Never retry this one.
+      flight.timer = setTimeout(() => {
+        if (this.queues.get(id) !== queue || queue.inFlight !== flight) return;
+        queue.inFlight = null;
+        this.flushQueue(id);
+      }, 120000).unref();
+      this.flushQueue(id);
+    }
+    return result;
   }
   // One queued prompt per idle turn; the next waits for that turn to be seen.
   flushQueue(id) {
     const queue = this.queues.get(id);
-    if (!queue || queue.steering || this.recovering || this.reconnecting(id) || !this.rows.get(id)?.summary.agentAvailable) return;
-    // Seeing the turn run means the previous delivery has started.
-    if (this.remoteRunning(id)) {
+    if (!queue || this.disposed || queue.steering || this.recovering || this.reconnecting(id) || !this.rows.get(id)?.summary.agentAvailable) return;
+    const flight = queue.inFlight;
+    const running = this.remoteRunning(id);
+    if (flight) {
+      if (running) flight.running = true;
+      if (flight.pending) return;
+      const tail = this.threads.get(id)?.history.conversation.turns.at(-1);
+      const completion = this.rows.get(id).row.completionId;
+      // Loading older pages increases the count without ending a new turn.
+      const advanced = tail && tail.turn_id !== flight.tail && tail.ordinal > flight.ordinal;
+      const completed = completion && completion !== flight.completion && completion !== flight.tail;
+      if (!flight.running && !advanced && !completed) return;
+      clearTimeout(flight.timer);
       queue.inFlight = null;
+    }
+    if (!queue.items.length) {
+      this.queues.delete(id);
       return;
     }
-    if (!queue.items.length || queue.items[0].failed || this.threads.get(id)?.mirror?.rows.length) return;
-    const turns = this.threads.get(id)?.history.conversation.turns.length ?? 0;
-    if (queue.inFlight && queue.inFlight.turns >= turns && Date.now() - queue.inFlight.at < 120000) return;
+    if (running || queue.items[0].failed || this.threads.get(id)?.mirror?.rows.length) return;
     const next = queue.items.shift();
-    queue.inFlight = { turns, at: Date.now() };
+    void this.sendTurn(id, next.request, next);
     this.publishInbox(id);
-    this.deliver(id, next.request).catch((error) => {
-      if (this.queues.get(id) !== queue) return;
-      queue.inFlight = null;
-      queue.items.unshift({ ...next, failed: error.message || '消息发送失败' });
-      this.publishInbox(id);
-      this.ctx.logger?.warn?.('Agent Connect queued prompt: ' + error.message);
-      this.ctx.emit('api-session/error', id, '排队消息发送失败：' + error.message + ' 请核对后编辑重试或移除。');
-    });
+  }
+  async resumeQueue(id) {
+    const entry = this.rows.get(id);
+    if (!entry?.summary.agentAvailable || this.recovering || this.reconnecting(id))
+      throw Error('远程设备尚未连接');
+    if (entry.row.provider === 'relay') requireWritable(this.index.devices.find(d => d.id === entry.row.deviceId));
+    const mirror = this.threads.get(id)?.mirror;
+    const first = mirror?.rows[0];
+    if (first) {
+      // Wake the owning DSH inbox. Do not resend its text as a new prompt.
+      const protocol = agentProfile(entry.row).protocol;
+      if (protocol === 'dsh') return nativeCall(this, id, { op: 'resumeQueue', id: first.id });
+      if (protocol !== 'codex') throw Error('请在原设备恢复队列，排队消息已保留');
+      await mirror.change(first.itemId, { kind: 'start' });
+    } else {
+      const item = this.queues.get(id)?.items[0];
+      if (!item) throw Error('队列已变化，请刷新');
+      if (item.failed) throw Error('请编辑失败的排队消息后重试，避免重复发送');
+      this.flushQueue(id);
+    }
+    return { accepted: true };
   }
   async updateQueue(request) {
     if (request.itemId?.startsWith('ac-native-')) {
@@ -455,7 +529,8 @@ export class SessionSource {
       const text = (action.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
       if (!text.trim()) throw Error('请输入消息');
       const attachments = item.request.content.filter((b) => b.type !== 'text');
-      queue.items[index] = { id: item.id, request: { ...item.request, content: [{ type: 'text', text }, ...attachments] } };
+      const grant = this.writeGrant(this.rows.get(id)?.row);
+      queue.items[index] = { id: item.id, request: { ...item.request, grant, content: [{ type: 'text', text }, ...attachments] } };
     } else if (action.kind === 'remove') {
       queue.items.splice(index, 1);
     } else if (action.kind === 'steer') {
@@ -468,6 +543,7 @@ export class SessionSource {
         throw Error('设备正在重连，消息仍在队列中');
       this.checkSteerPermission(id, item.request.agentOptions);
       queue.steering = item;
+      this.states.notify(id, true);
       try {
         const result = await this.deliver(id, { ...item.request, mode: 'steer' });
         queue.items.splice(queue.items.indexOf(item), 1);
@@ -541,6 +617,7 @@ export class SessionSource {
             this.discovered = true;
             this.updateIndex(snapshot);
             this.recovering = false;
+            this.states.refresh();
             this.failures = 0;
             for (const [id, thread] of this.threads) {
               if (!this.rows.has(id) || thread.closed) continue;
@@ -548,6 +625,9 @@ export class SessionSource {
               thread.live = false;
               this.watchThread(thread);
             }
+            // Queued sessions without an open reader receive no dshChat
+            // callback to drain them after the recovery snapshot.
+            for (const id of this.queues.keys()) this.flushQueue(id);
           }).catch(() => runtime.close());
         }
         if (kind==='dshFile') this.fileListeners?.get(data.id)?.(data.closed);
@@ -579,6 +659,7 @@ export class SessionSource {
               const wasLive = thread.live;
               thread.linkRevision = (thread.linkRevision || 0) + 1;
               thread.live = data.live ?? thread.received;
+              if (data.features?.approvals) thread.pendingInput = data.features.approvals.map(a => a.kind);
               thread.mirror.update(thread,data);
               if (thread.live) this.recovery?.observe(id,conversation.turns);
               if (data.features) thread.rollback = data.features.rollback === true;
@@ -587,6 +668,7 @@ export class SessionSource {
                 if (row?.unread) this.reading.update(id, row, thread.history);
               }
               this.flushQueue(id);
+              this.states.notify(id);
               observeCompaction(this, id, thread, data, previousUsage);
               if (data.features || wasLive !== thread.live) this.changed(id);
               if (frames.length || wasLive !== thread.live || initialized !== thread.history.initialized || previous !== thread.history.generation)
@@ -616,6 +698,7 @@ export class SessionSource {
         // Preserve the last known rows through a runtime restart.
         // Never retry a write. Reconnect read subscriptions after discovery.
         this.recovering = true;
+        this.states.refresh();
         this.failures = (this.failures || 0) + 1;
         this.retry = setTimeout(() => void this.start().catch(() => {}), Math.min(30000, 1000 * 2 ** Math.min(5,this.failures - 1))).unref();
       },
@@ -659,6 +742,10 @@ export class SessionSource {
   }
   updateIndex(snapshot) {
     this.index = snapshot;
+    // Never let prompts staged under a revoked grant leave automatically
+    // if the same device is granted execution again later.
+    this.grants = new Map(snapshot.devices.filter(d => d.provider === 'relay' && !d.browseOnly)
+      .map(d => [d.id, this.grants.get(d.id) ?? {}]));
     this.recordDelegated(snapshot.sessions.filter(row=>row.delegated||delegatedPrompt(row.preview)||delegatedPrompt(row.title)).map(row=>this.rowIds.get(row.id)??sessionId(row.id)));
     const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
     const next = new Map(), changes = new Map();
@@ -680,9 +767,13 @@ export class SessionSource {
         if(!!old?.row.layout?.hidden!==!!row.layout?.hidden)changes.set(id,old?.summary);
       }
       const task = kanbanTask(row);
-      const title = task?.generated ? (task.number + ' · ' + task.title) :
-        (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       const previous = old?.summary;
+      // Codex thread/started often arrives with neither a name nor a preview.
+      // Use the first visible prompt until the native name reaches this row.
+      const unnamedCodex = row.title === codexPlaceholder && !row.preview && agentProfile(row).protocol === 'codex';
+      const title = task?.generated ? (task.number + ' · ' + task.title) :
+        (unnamedCodex && (previous?.projections.values.title || this.titles.get(id) || PLACEHOLDER)) ||
+        (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       if (previous && previous.projections.values.title !== title)
         this.publishProjection(id, [{ key: 'title', val: title }]);
       // Bootstrap from the provider once. Subsequent provider activity can
@@ -760,13 +851,17 @@ export class SessionSource {
         this.images.forget(id);
       }
     this.rows = next;
+    this.states.refresh();
     this.recovery?.check();
     this.notifyIndex();
     if (this.archives.reconcile(devices, changes)) changed = true;
     for (const id of changes.keys()) if (this.hidden(id) && !this.rows.get(id)?.row.layout?.hidden) changes.delete(id);
     this.announceRows(changes);
     for (const id of this.queues.keys()) {
-      if (!next.has(id)) this.queues.delete(id);
+      if (!next.has(id)) {
+        clearTimeout(this.queues.get(id).inFlight?.timer);
+        this.queues.delete(id);
+      }
       else this.flushQueue(id);
     }
     if (changed) this.invalidateGroups();
@@ -857,6 +952,7 @@ export class SessionSource {
     const thread = this.threads.get(id);
     if (!thread) return;
     this.threads.delete(id);
+    this.states.notify(id, true);
     if (!this.disposed && thread.history.cursor >= 0)
       this.projectionSeqs.set(id, Math.max(this.projectionSeqs.get(id) ?? -1, thread.history.cursor));
     // The overview may retain a bounded set of observations, never transcripts
@@ -992,7 +1088,7 @@ export class SessionSource {
       if (request.beforeSeq != null && request.beforeSeq <= h.base && h.hasMore && h.conversation.agentId) {
         await this.loadOlder(request.address.sessionId,thread);
       }
-      return await this.images.project(request.address.sessionId, h.page(request));
+      return await this.images.project(request.address.sessionId, { cursor: request.throughSeq ?? h.cursor, ...h.page(request) });
     } finally {
       done();
     }
@@ -1002,6 +1098,21 @@ export class SessionSource {
   checkSteerPermission(id, controls) {
     if (controls?.permission && controls.permission !== this.threads.get(id)?.history?.conversation?.permission)
       throw Error('新权限从下一轮生效，请排队发送或等待当前任务结束');
+  }
+  writeGrant(row) {
+    if (row?.provider !== 'relay') return;
+    requireWritable(this.index.devices.find(d => d.id === row.deviceId));
+    return this.grants.get(row.deviceId);
+  }
+  validateDelivery(id, row, request) {
+    const current = this.rows.get(id)?.row;
+    if (!current || current.id !== row.id || current.deviceId !== row.deviceId || current.provider !== row.provider)
+      throw Error('目标会话已变化，消息尚未发送');
+    if ((row.provider === 'relay' || request.agentOptions?.permission) && request.permissionProject !== current.cwd)
+      throw Error('项目目录已变化，请重新选择权限后发送');
+    if (this.disposed || this.recovering || this.reconnecting(id)) throw Error('设备正在重连，消息尚未发送');
+    if (this.writeGrant(current) !== request.grant) throw Error('共享权限已变化，消息尚未发送');
+    if (request.mode === 'steer') this.checkSteerPermission(id, request.agentOptions);
   }
   async write(action, request) {
     const id = request.sessionId;
@@ -1022,6 +1133,7 @@ export class SessionSource {
     if (this.receipts.has(key)) return this.receipts.get(key);
     if (this.reconnecting(id)) throw Error(this.rows.get(id).summary.projections.values.agentConnectOrigin.device + ' 设备重连中，消息尚未发送');
     if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
+    const grant = this.writeGrant(row);
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
     if (request.mode === 'steer' && row.provider !== 'relay' && !this.remoteRunning(id)) request = { ...request, mode: 'queue' };
     if (this.access?.failed) throw Error('无法读取已保存的会话权限，消息尚未发送，请重新加载插件');
@@ -1041,11 +1153,11 @@ export class SessionSource {
       request = { ...request, content: request.content.map(p => p === first ? { ...p, text:goal } : p) };
     }
     if (request.mode === 'steer') this.checkSteerPermission(id, controls);
-    request = { ...request, submittedAt: Date.now(), permissionProject: row.cwd,
-      ...(request.mode !== 'steer' && { agentOptions: controls }) };
-    if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length || this.threads.get(id)?.mirror?.rows.length)) {
+    request = { ...request, submittedAt: Date.now(), permissionProject: row.cwd, grant, agentOptions: controls };
+    const queue = this.queues.get(id);
+    if (request.mode !== 'steer' && (this.remoteRunning(id) || queue?.inFlight || queue?.items.length || this.threads.get(id)?.mirror?.rows.length)) {
       const mirror=this.threads.get(id)?.mirror;
-      if (mirror?.canQueue(request)) {
+      if (!queue?.inFlight && mirror?.canQueue(request)) {
         const sent = mirror.enqueue(request);
         this.receipts.set(key,sent);
         try { return await sent; } catch(error) { this.receipts.delete(key); throw error; }
@@ -1056,11 +1168,12 @@ export class SessionSource {
       this.touch(id, request.submittedAt);
       return queued;
     }
-    const sent = this.deliver(id, request).catch(error => {
+    const delivery = row.provider === 'relay' && request.mode !== 'steer' ? this.sendTurn(id, request) : this.deliver(id, request);
+    const sent = delivery.catch(error => {
       // A direct steer can race with completion too. Only a definite rejection
       // can become a normal queued send. Preserve the same receipt and uploads.
       if (request.mode !== 'steer' || error.code !== 'turn-inactive' || !this.rows.has(id)) throw error;
-      this.enqueue(id, { ...request, mode: 'queue', agentOptions: controls });
+      this.enqueue(id, { ...request, mode: 'queue' });
       this.touch(id, request.submittedAt);
       this.flushQueue(id);
       return { accepted: true };
@@ -1076,8 +1189,7 @@ export class SessionSource {
   async deliver(id, request) {
     const row = this.rows.get(id)?.row;
     if (!row) throw Error('找不到该会话');
-    if (request.agentOptions?.permission && request.permissionProject !== row.cwd)
-      throw Error('项目目录已变化，请重新选择权限后发送');
+    this.validateDelivery(id, row, request);
     if (this.rewinding.has(id)) throw Error('正在撤回消息，请稍后再试');
     this.delivering.set(id, (this.delivering.get(id) || 0) + 1);
     const parts = request.content;
@@ -1098,6 +1210,7 @@ export class SessionSource {
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
       const steer = request.mode === 'steer';
       const mediaId = await this.media.remember(id, blocks);
+      this.validateDelivery(id, row, request);
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
       const selection = this.selections.get(id);
@@ -1131,7 +1244,10 @@ export class SessionSource {
       // A timeout may have accepted the turn and must never be replayed.
       const mirror = this.threads.get(id)?.mirror;
       if (request.mode !== 'steer' && agentProfile(row).protocol === 'codex' &&
-          error.message === codexWriterConflict && mirror?.canQueue(request, true)) return mirror.enqueue(request);
+          error.message === codexWriterConflict && mirror?.canQueue(request, true)) {
+        this.validateDelivery(id, row, request);
+        return mirror.enqueue(request);
+      }
       throw error;
     } finally {
       const remaining = this.delivering.get(id) - 1;
@@ -1140,9 +1256,11 @@ export class SessionSource {
     }
   }
   close() {
+    for (const queue of this.queues.values()) clearTimeout(queue.inFlight?.timer);
     for(const close of this.fileListeners?.values() || []) close(true);
     this.media.close();
     this.disposed = true;
+    this.states.refresh();
     this.notifyIndex(true);
     clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);
@@ -1225,6 +1343,7 @@ export function apply(ctx) {
         ),
       };
     },
+    searchStream: (original, request, signal) => searchSessions(source, original, request, signal),
     async search(original, request, signal) {
       const [local] = await Promise.all([original(request, signal), source.waitForIndex(undefined, signal), source.preferences.ready]),
         query = request.query.trim().toLowerCase();
@@ -1244,6 +1363,9 @@ export function apply(ctx) {
     },
     follow: routed((r, s) => source.follow(r, s)),
     page: routed((r, signal) => source.page(r, signal)),
+    events: routed((r, signal) => source.page(r, signal)),
+    state: routed((r, signal) => source.states.read(r.sessionId, signal)),
+    observeState: routed((r, signal) => source.states.observe(r.sessionId, signal)),
     prompt(original, request, ...args) {
       if (source.rewinding.has(request.sessionId)) throw Error('正在撤回消息，请稍后再试');
       return request.sessionId?.startsWith(prefix)
@@ -1258,6 +1380,7 @@ export function apply(ctx) {
     },
     fork: routed((r) => source.fork(r.sessionId, { atSeq: r.atSeq })),
     rename: routed(r => source.rename(r.sessionId, r.title)),
+    resumeQueue: routed((r) => source.resumeQueue(r.sessionId)),
     updateQueue: routed((r) => source.updateQueue(r)),
     control: (original, signal) => {
       source.warm();
@@ -1275,7 +1398,7 @@ export function apply(ctx) {
     selectModel: routed((r) => selectModel(source, r)),
   };
   const groupMutation = (original, request, ...args) =>
-    [request.workspaceId, request.beforeWorkspaceId, request.sessionId].some((id) => id?.startsWith(prefix))
+    [request.workspaceId, request.beforeWorkspaceId, request.sessionId, request.environmentId].some((id) => id?.startsWith(prefix))
       ? unsupported()
       : original(request, ...args);
   const archiveRoute = restore => async (original, request, ...args) => {
@@ -1292,6 +1415,7 @@ export function apply(ctx) {
       return followProjects(source, original, signal);
     },
     ...sidebarRoutes(source, projectFeed),
+    updateEnvironment: groupMutation,
     pinSession: routed(({ sessionId }) => pinImportedSession(source, sessionId)),
     async archiveAllSessions(original, request, ...args) {
       const result = await groupMutation(original, request, ...args);

@@ -10,7 +10,17 @@ const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !
 
 // Supply workspace data to DSH. The native browser owns rows, ordering,
 // selection, pinned items, filters and all rendering.
-export function projectSidebar(workspaces, byId, prefs) {
+export function projectSidebar(workspaces, byId, prefs, environments = workspaces.some(w => w.defaultEnvironmentId != null)) {
+  const groups = projectedGroups(workspaces, byId, prefs);
+  if (!environments) return groups;
+  // The 0.4 WorkspaceView codec requires an id even for display-only groups.
+  // Reserve their own virtual ids. Never bind remote paths to a host environment.
+  return groups.map(group => group.workspaceId.startsWith('agent-connect-')
+    ? { ...group, defaultEnvironmentId: group.workspaceId }
+    : group);
+}
+
+function projectedGroups(workspaces, byId, prefs) {
   if (!prefs) return workspaces;
   prefs = visibleView(prefs);
   if (!prefs.folders?.length) return orderedGroups(baseGroups(workspaces, byId, prefs), prefs);
@@ -158,7 +168,7 @@ export function placeDrafts(snapshot, destinations) {
     return { ...item, sessionIds: [...item.sessionIds, ...move.ids] };
   });
   for (const [workspaceId, { device, ids }] of moves)
-    items.push({ ...local, workspaceId, title: device.local ? device.agent : device.label,
+    items.push({ ...local, workspaceId, ...(local.defaultEnvironmentId != null && { defaultEnvironmentId: workspaceId }), title: device.local ? device.agent : device.label,
       path: '/' + encodeURIComponent(workspaceId.slice('agent-connect-view/'.length)), sessionIds: ids });
   return { ...snapshot, items };
 }

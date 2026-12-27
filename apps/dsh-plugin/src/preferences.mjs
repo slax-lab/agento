@@ -1,4 +1,5 @@
 import { managementActions, disconnectDesktop } from './management.mjs';
+import { registryProjects } from './native-projects.mjs';
 import { registerConfig, toggle } from '../../../packages/dsh-config/src/tool.mjs';
 import { visibleView, requireFeature, sections, enabled } from './enhancements.mjs';
 import { randomUUID } from 'node:crypto';
@@ -101,7 +102,7 @@ export function registerPreferences(ctx, source) {
               value =
                 route === 'targets'
                   ? { ...draftTargets(source, input.previous),
-                      nativeRoots:source.nativeRoots?.supported() ? ctx.workspaceRegistry.list().map(w=>w.path) : undefined,
+                      nativeRoots:source.nativeRoots?.supported() ? registryProjects(ctx.workspaceRegistry).map(w => w.path) : undefined,
                       preset: workspaceTarget(source, input.workspace) }
                   : await dispatchDraft(ctx, source, input);
             } else if (route === 'sidebarView') {

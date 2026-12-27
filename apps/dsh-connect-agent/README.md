@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Preview build. Install the **dsh-connect-agent** archive in the DSH plugin manager. Requires DSH 0.3.0-rc.3 or a compatible version with Node SQLite. No compilation or Agento installation is needed for the local board.
+Preview build. Install the **dsh-connect-agent** archive in the DSH plugin manager. Requires DSH 0.3 (from 0.3.0-rc.3) or 0.4 (from 0.4.0-rc.1) with Node SQLite. No compilation or Agento installation is needed for the local board.
 
 Open **Kanban** in the sidebar (or More). The initial board UI is in Chinese. Create a task, drag it between stages or use the stage selector. Search by title, workspace, agent or task number. A completion rule can create a follow-up and move an existing task each time a task enters Done, including on completion synced from Feishu. Cycles are rejected.
 

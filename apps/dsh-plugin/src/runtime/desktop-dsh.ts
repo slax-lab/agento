@@ -162,9 +162,10 @@ export class NativeDesktop {
     }
     return page;
   }
-  async mark(id: string, version: number, read: boolean) {
-    if (this.api.reading(id)?.version !== version) return { stale: true };
-    return { synced: await this.api.setRead(local, id, read) };
+  async mark(id: string, version: number, read: boolean, acknowledge = false) {
+    const current = this.api.reading(id);
+    if (!current || (read && (current.version !== version || (acknowledge && current.manual)))) return { stale: true };
+    return { synced: await this.api.setRead(local, id, read, acknowledge) };
   }
   remember(row: Session, draft = false) {
     if (!row.id || row.id.startsWith('agent-connect-')) throw Error('不可再次转发接入的会话');

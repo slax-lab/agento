@@ -41,6 +41,33 @@ const baseline = (turns: ReturnType<typeof turn>[], hasMore = false) => ({
   patch: { reset: { turns, hasMore, agentId: 'main', interactions: [] } },
 });
 
+test('a follower of an empty forwarded chat sees the first prompt before its streamed answer', () => {
+  const history = new History(row);
+  history.update(baseline([]));
+  const snapshot = history.opening({ assistantStream: true }, { sessionId: 's', projections: { values: {} } });
+  assert.equal(snapshot.cursor, -1);
+  const incoming = baseline([turn(0, 'hello', 'partial', 'running')]);
+  const frames: any[] = history.update(incoming);
+  const start = frames.findIndex(f => f.frame?.type === 'start');
+  const events = frames.slice(0, start).map(f => f.event);
+  assert.ok(start > 0);
+  assert.equal(events.filter(e => e.type === 'user/message').length, 1);
+  assert.deepEqual(events.map(e => e.seq), events.map((_, index) => snapshot.cursor + index + 1));
+  assert.equal(frames[start].frame.startedAfterSeq, events.at(-1).seq);
+  assert.equal(frames[start + 1].frame.chunk.text, 'partial');
+  assert.deepEqual(history.update(incoming), []);
+});
+
+test('changing the page base after an empty snapshot makes the reader reopen', () => {
+  const history = new History(row);
+  history.update(baseline([]));
+  history.opening({}, { sessionId: 's', projections: { values: {} } });
+  const before = history.generation;
+  history.update(baseline([turn(5)], true));
+  assert.ok(history.generation > before);
+  assert.equal(history.base, 2 ** 40);
+});
+
 test('rewind targets the opening message even on a prepended page and excludes steering and assistant messages', () => {
   const history = new History(row);
   history.update(baseline([turn(2), turn(3)], true));
@@ -985,6 +1012,24 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   assert.equal(callLog.length, 1);
 });
 
+test('a new forwarded Codex chat uses its prompt until the native title arrives, even after disconnect', () => {
+  const source = new SessionSource({ emit() {} });
+  const id = sessionId(row.id);
+  const update = (status: string, title: string) => source.updateIndex({
+    ...snapshot, devices: [{ ...snapshot.devices[0], provider: 'relay', status }],
+    sessions: [{ ...row, provider: 'relay', sourceProvider: 'codex-local', title }],
+  });
+  update('online', 'Codex 会话');
+  source.retitle(id, { turns: [turn(1, 'Camera fixes')] });
+  update('online', 'Codex 会话');
+  assert.equal(source.rows.get(id).summary.projections.values.title, 'Camera fixes');
+  update('offline', 'Codex 会话');
+  assert.equal(source.rows.get(id).summary.projections.values.title, 'Camera fixes');
+  update('online', 'New name');
+  assert.equal(source.rows.get(id).summary.projections.values.title, 'New name');
+  source.close();
+});
+
 test('renaming an open session advances only the title projection even when the transcript has not moved', async () => {
   const source = new SessionSource({ emit() {} }), id = sessionId(row.id);
   source.updateIndex(snapshot);
@@ -1687,4 +1732,172 @@ test('composer /compact bypasses chat delivery and deduplicates a retried reques
   await Promise.all([source.write('prompt',request),source.write('prompt',request)]);
   assert.deepEqual(calls,[['studio',{key:row.id,action:'compact',text:'keep names'}]]);
   await assert.rejects(source.write('prompt',{...request,requestId:'bad',content:[...request.content,{type:'image'}]}),/附件/);
+});
+
+function pairedSource(t: import('node:test').TestContext) {
+  const source = new SessionSource({ emit() {} });
+  t.after(() => source.close());
+  const device = { ...snapshot.devices[0], provider: 'relay', remoteId: 'peer' };
+  const relay = { ...row, provider: 'relay', sourceProvider: 'codex' };
+  const update = (running: boolean, rights = {}, session = {}) => source.updateIndex({
+    ...snapshot, devices: [{ ...device, ...rights }], sessions: [{ ...relay, isRunning: running, ...session }],
+  });
+  const id = sessionId(row.id);
+  const prompt = (requestId: string) => source.write('prompt', {
+    sessionId: id, mode: 'queue', requestId, content: [{ type: 'text', text: requestId }],
+  });
+  const writes: string[] = [];
+  const ack = Promise.withResolvers<void>();
+  source.call = async (method: string, input: any) => {
+    if (method !== 'send' && method !== 'steer') return;
+    writes.push(input.messageId);
+    if (input.messageId === 'first') await ack.promise;
+  };
+  return { source, id, update, prompt, writes, ack };
+}
+
+test('a second forwarded prompt waits for both the first receipt and its turn to finish', async t => {
+  const { id, update, prompt, writes, ack, source } = pairedSource(t);
+  update(false);
+  const first = prompt('first');
+  await prompt('second');
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first']);
+  assert.equal(source.inbox(id)['next-turn'].length, 1);
+  update(true);
+  update(false);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first']);
+  ack.resolve();
+  await first;
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first', 'second']);
+  await prompt('second');
+  assert.deepEqual(writes, ['first', 'second']);
+});
+
+test('a queued delivery stays single-flight across a running and idle index before its receipt', async t => {
+  const { update, prompt, writes, ack } = pairedSource(t);
+  update(true);
+  await prompt('first');
+  await prompt('second');
+  update(false);
+  await new Promise(r => setImmediate(r));
+  update(true);
+  update(false);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first']);
+  ack.resolve();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first', 'second']);
+});
+
+test('a read-only pairing cannot queue messages for execution after its permission changes', async t => {
+  const { source, id, update, prompt, writes } = pairedSource(t);
+  update(true, { browseOnly: true });
+  await assert.rejects(prompt('read-only'), /浏览/);
+  update(true);
+  await prompt('queued');
+  update(true, { browseOnly: true });
+  update(false);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, []);
+  await assert.rejects(prompt('queued'), /权限已变化/);
+  const item = source.inbox(id)['next-turn'][0];
+  await source.updateQueue({ sessionId: id, itemId: item.id,
+    action: { kind: 'edit', content: [{ type: 'text', text: 'confirmed' }] } });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['queued']);
+});
+
+test('permission selected for one workspace cannot cross a project change while attachments resolve', async t => {
+  const { source, id, update, prompt, writes } = pairedSource(t);
+  update(false);
+  source.controls.set(id, { permission: 'yolo' });
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(source.media, 'remember', () => pending.promise);
+  const turn = prompt('blocked');
+  await new Promise(r => setImmediate(r));
+  update(false, {}, { cwd: '/another-project' });
+  pending.resolve();
+  await assert.rejects(turn, /项目目录已变化/);
+  assert.deepEqual(writes, []);
+});
+
+test('steer rechecks the active turn permission after preparing attachments', async t => {
+  const { source, id, update, writes } = pairedSource(t);
+  update(true);
+  const lease = source.acquire(id);
+  await lease.thread.watch;
+  lease.thread.live = true;
+  lease.thread.history.conversation.permission = 'manual';
+  source.controls.set(id, { permission: 'manual' });
+  const pending = Promise.withResolvers<void>();
+  t.mock.method(source.media, 'remember', () => pending.promise);
+  const sent = source.write('prompt', { sessionId:id, requestId:'interrupt', mode:'steer',
+    content:[{ type:'text', text:'steer' }] });
+  await new Promise(r => setImmediate(r));
+  lease.thread.history.conversation.permission = 'yolo';
+  pending.resolve();
+  await assert.rejects(sent, /下一轮/);
+  assert.deepEqual(writes, []);
+  lease.done();
+});
+
+test('older history pages cannot drain a second prompt, a new completed tail can', async t => {
+  const { source, id, update, writes, prompt, ack } = pairedSource(t);
+  update(true);
+  const lease = source.acquire(id);
+  await lease.thread.watch;
+  lease.thread.live = true;
+  const replace = (turns: ReturnType<typeof turn>[]) => {
+    lease.thread.history.update(baseline(turns));
+    source.flushQueue(id);
+  };
+  replace([turn(4, 'old', '', 'running')]);
+  await prompt('first');
+  await prompt('second');
+  ack.resolve();
+  replace([turn(4)]);
+  await new Promise(r => setImmediate(r));
+  update(false, {}, { completionId: '4' });
+  replace([turn(3), turn(4)]);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first']);
+  replace([turn(3), turn(4), turn(5, 'first')]);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['first', 'second']);
+  lease.done();
+});
+
+test('runtime recovery drains an unsent queue once even with no open reader', async t => {
+  let exit!: () => void, event!: (name:string, value?:any) => void;
+  let running = true;
+  const writes: string[] = [];
+  const source = new SessionSource({ emit() {} }, ((notify:any, stop:any) => {
+    exit = stop;
+    event = notify;
+    return { async call(method:string, input:any) {
+      if (method === 'index') return { ...snapshot,
+        devices:[{ ...snapshot.devices[0], provider:'relay', remoteId:'peer' }],
+        sessions:[{ ...row, provider:'relay', sourceProvider:'codex', isRunning:running }] };
+      if (method === 'send') writes.push(input.messageId);
+    }, close() {} };
+  }) as any);
+  t.after(() => source.close());
+  await source.start();
+  await source.write('prompt', { sessionId: sessionId(row.id), requestId:'waiting',
+    content:[{ type:'text', text:'next' }] });
+  exit();
+  running = false;
+  await source.start();
+  assert.deepEqual(writes, []);
+  event('dshReady');
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['waiting']);
+  exit();
+  await source.start();
+  event('dshReady');
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['waiting']);
 });

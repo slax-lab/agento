@@ -632,9 +632,11 @@ export class DesktopHost {
     if (op === 'readState') {
       if (typeof p.read !== 'boolean' || !Number.isSafeInteger(p.version) || p.version < 0)
         throw Error('无效的已读回执');
-      if (native) return native.mark(id, p.version, p.read);
-      if ((row.readVersion ?? 0) !== p.version || row.completionId !== p.completion) return { stale: true };
-      const result = await this.command('readState', { key: row.id, read: p.read, readVersion: p.version });
+      const acknowledge = p.read && p.acknowledge === true;
+      if (native) return native.mark(id, p.version, p.read, acknowledge);
+      if (p.read && ((row.readVersion ?? 0) !== p.version || row.completionId !== p.completion ||
+          (acknowledge && row.manualUnread))) return { stale: true };
+      const result = await this.command('readState', { key: row.id, read: p.read, readVersion: p.version, acknowledge });
       // Kimi and other providers without native receipts still persist the
       // acknowledgement in the host hub. Never reuse a receiver-side version.
       const current = this.hub.findSession(row.id);
@@ -1256,8 +1258,8 @@ export class DesktopAgent implements ChatAgent {
   sessions(device: string, cursor?: string) {
     return this.call(device, 'sessions', { cursor, index: 1 });
   }
-  async markReceipt(device: string, id: string, read: boolean, state: ForwardedRead) {
-    return this.call(device, 'readState', { id, read, version: state.version, completion: state.completion });
+  async markReceipt(device: string, id: string, read: boolean, state: ForwardedRead, acknowledge = false) {
+    return this.call(device, 'readState', { id, read, version: state.version, completion: state.completion, acknowledge });
   }
   deviceOptions(device: string, refresh = false) {
     return this.call(device, 'options', { refresh });

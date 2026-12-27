@@ -1,3 +1,5 @@
+import { sessionHistory } from './session-history.mjs';
+
 // A card linked to a conversation follows it read-only: it never writes to
 // that conversation and never changes the card's stage or the Feishu task.
 // Each new answer is recorded as a reply draft for the owner. The first
@@ -68,7 +70,8 @@ export function watchSessions(ctx, b, signal) {
   };
   async function stateOf(sid) {
     if (sid.startsWith(prefix)) return ctx.get('agentConnect')?.sessionState?.(sid);
-    const page = await ctx.sessionController.page(
+    const page = await sessionHistory(
+      ctx.sessionController,
       { address: { kind: 'session', sessionId: sid }, maxMessages: 4 },
       AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     );

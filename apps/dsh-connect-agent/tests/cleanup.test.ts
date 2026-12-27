@@ -61,6 +61,26 @@ test('a recent conversation keeps its checkout', async (t) => {
   assert.equal(b.setting('shared/v2/["s","oc","topic","omt_a","run"]').sessionId, 'sid-a');
 });
 
+test('checkout cleanup leaves the worktree intact when two DSH workspaces share its directory', async (t) => {
+  const b = new Board(':memory:');
+  t.after(() => b.db.close());
+  const card = b.add('任务');
+  card.run = { key: 'k', workspaceId: 'checkout', cwd: '/wt', roots: ['/src'], live: false };
+  b.save(card);
+  b.move(b.card(card.id), 'done');
+  const deleted: string[] = [];
+  const workspaceRegistry = {
+    list: () => ['other', 'checkout'].map((id) => ({ id, defaultEnvironmentId: id })),
+    environments: { mainDirectory: () => '/wt' },
+    delete: async (id: string) => deleted.push(id),
+  };
+  let removed = false;
+  await cleanTaskCheckouts({ workspaceRegistry }, b, new AbortController().signal, async () => { removed = true; });
+  assert.equal(removed, false);
+  assert.deepEqual(deleted, []);
+  assert.match(JSON.stringify(b.history(card.id)), /其他工作区/);
+});
+
 test('an accepted automatic task removes its local worktree once and notes a refusal', async (t) => {
   const b = new Board(':memory:');
   t.after(() => b.db.close());

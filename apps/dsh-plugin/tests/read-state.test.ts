@@ -301,3 +301,25 @@ test('forwarded read acknowledgements survive refresh, same-turn replay, and a s
   announce(4,true,true);
   assert.equal(current().unread,false);
 });
+
+test('a repeated old history patch cannot roll a forwarded completion back to an acknowledged turn', async () => {
+  const id = 'agent-connect-peer';
+  const calls: any[] = [];
+  const row = { id: 'remote', provider: 'relay', unread: true, completionId: 'next', readVersion: 8 };
+  const reading = new AgentReading({
+    rows: new Map([[id, { row }]]),
+    call: async (_name: string, p: any) => calls.push(p),
+  });
+  const history = { conversation: { turns: [{ turn_id: 'old' }] }, numbers: new Map([['old', 12]]) };
+  reading.update(id, row, history);
+  assert.equal(reading.records.get(id).completedTurn, 13);
+  // Reconnected reader replays the old tail before the next delta arrives.
+  reading.update(id, row, history);
+  await reading.mark(assert.fail, id, { type: 'acknowledge', throughTurn: 12 });
+  assert.deepEqual(calls, []);
+  history.conversation.turns.push({ turn_id: 'next' });
+  history.numbers.set('next', 13);
+  reading.update(id, row, history);
+  await reading.mark(assert.fail, id, { type: 'acknowledge', throughTurn: 13 });
+  assert.deepEqual(calls, [{ key: 'remote', read: true, readVersion: 8, acknowledge: true }]);
+});

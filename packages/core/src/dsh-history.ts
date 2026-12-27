@@ -1,5 +1,8 @@
 import type { Item, Turn } from './kimi';
 export type DSHHistoryPage = { turns: Turn[]; has_more: boolean; cursor: number; before: number };
+// Native DSH stores model-only context in the same journal as user prompts.
+// Filter by producer so a real message containing a reminder is preserved.
+const injected = new Set(['agent-instructions', 'plugin', 'skill-catalog', 'environment', 'context', 'runtime-context', 'time-context']);
 export function dshHistory(snapshot: any): DSHHistoryPage {
   const events = (snapshot.records || []).filter((r: any) => r.type === 'event' && Number.isSafeInteger(r.event?.seq)).map((r: any) => r.event);
   const turns = new Map<string, Turn>();
@@ -19,7 +22,7 @@ export function dshHistory(snapshot: any): DSHHistoryPage {
       let turn = turns.get(id); if (!turn) { turn = { turn_id: id, ordinal: number, items: [] }; turns.set(id, turn); }
       turn.status = event.type === 'turn/start' ? 'running' : 'ended';
     } else if (event.type === 'user/message') {
-      if (['agent-instructions', 'plugin', 'skill-catalog', 'environment', 'context'].includes(data.source?.kind)) continue;
+      if (injected.has(data.source?.kind)) continue;
       const parts=Array.isArray(data.content)?data.content:[];
       const attachments=parts.filter((c:any)=>c.type==='image' && typeof c.attachment?.attachmentId==='string')
         .map(({attachment:a}:any)=>({kind:'image',file_id:a.attachmentId,name:a.name,size:a.bytes,media_type:a.mediaType}));

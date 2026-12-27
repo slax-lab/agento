@@ -4,18 +4,7 @@ import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import semver from 'semver';
-
-// Match the host's prerelease handling. Test the packed manifest as well as
-// the source so a release cannot drop either supported DSH line by accident.
-export function verifyDshRange(range) {
-  for (const version of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0']) {
-    assert.ok(semver.satisfies(version, range, { includePrerelease: true }), 'Missing DSH ' + version);
-  }
-  for (const version of ['0.2.2-rc.4', '0.3.0-alpha.1', '0.4.0-rc.1']) {
-    assert.ok(!semver.satisfies(version, range, { includePrerelease: true }), 'Untested DSH ' + version);
-  }
-}
+import { verifyDshRange } from '../../../scripts/dsh-compat.mjs';
 
 // Check the packed archive, including the in-process system library.
 // Signing or compiling on the consumer's machine is never an installation step.

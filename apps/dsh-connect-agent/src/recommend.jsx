@@ -93,7 +93,7 @@ export function Suggestions({ rpc, v, patch, openChat, newChat }) {
       {(!v.target || expanded) && (
         <div className="kb-choices">
           {filtered.map((x) => (
-            <div className="kb-choice" key={x.sessionId || JSON.stringify([x.deviceId, x.cwd])}>
+            <div className="kb-choice" key={x.sessionId || JSON.stringify([x.deviceId, x.workspaceId, x.cwd])}>
               <button onClick={() => choose(x)}>
                 <Destination item={x} />
                 <em>{x.watchOnly ? '仅跟踪' : x.sessionId ? '接续对话' : '使用工作区'}</em>

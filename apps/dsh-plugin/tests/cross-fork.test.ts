@@ -254,14 +254,21 @@ test('local agents inherit the DSH session cwd and never a synthetic or missing 
   assert.equal(disposed, true);
 });
 
-test('a local fork registers an unseen directory in DSH only on confirmation and attaches to its canonical workspace', async () => {
+for (const version of ['0.3', '0.4']) test(`a local fork registers a directory only on confirmation and attaches to its canonical DSH ${version} workspace`, async () => {
   const { src, from, preview } = pathFixture();
   src.index.devices = [agent('old', 'kimi-local', 'Kimi', 'localhost')];
   const registered: string[] = [],
     attached: string[] = [];
+  if (version === '0.4') src.ctx.workspaceRegistry.environments = {
+    mainDirectory(id: string) {
+      assert.equal(id, 'env');
+      return '/canonical';
+    },
+  };
   src.ctx.workspaceRegistry.create = async (path: string) => {
     registered.push(path);
-    return { path: '/canonical', attachSession: async (id: string) => attached.push(id) };
+    const location = version === '0.4' ? { defaultEnvironmentId: 'env' } : { path: '/canonical' };
+    return { ...location, attachSession: async (id: string) => attached.push(id) };
   };
   src.ctx.get = () => ({
     create: async (header: any) => {

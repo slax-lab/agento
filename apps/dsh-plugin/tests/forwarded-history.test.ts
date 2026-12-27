@@ -178,7 +178,7 @@ test('one forward-only viewer sees in-flight tool details and completion with in
 });
 test('only a definite pre-send writer rejection queues ordinary text, once, with manual start by native id', async () => {
   const { source, add } = fixture();
-  const id = add(device('relay', 'peer'), 's', 'codex-local');
+  const id = add({ ...device('relay', 'peer'), status: 'online', access: 'ready' }, 's', 'codex-local');
   const mirror = new SessionMirror(source, id);
   const history = { expect: () => () => {}, conversation: { turns: [] } };
   source.threads.set(id, { live: true, mirror, history });

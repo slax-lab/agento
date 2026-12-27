@@ -518,6 +518,7 @@ export class History {
     return seq;
   }
   reset() {
+    this.emptyCursor = undefined;
     const next = this.records.length ? this.base + this.records.length : this.base;
     this.records = [];
     this.keys = [];
@@ -579,8 +580,13 @@ export class History {
       this.reset();
       this.active = null;
     }
-    if (!this.records.length && !this.generation) this.base = this.conversation.hasMore ? 2 ** 40 : 0;
     const fresh = !this.records.length;
+    if (fresh && !this.generation) this.base = this.conversation.hasMore ? 2 ** 40 : 0;
+    // A newly created session can already have followers with an empty
+    // snapshot. They need turn/start and user/message before any stream
+    // chunks. If pagination shifted the cursor, reopen on the new baseline.
+    if (fresh && this.emptyCursor !== undefined && this.emptyCursor !== this.cursor) this.reset();
+    const emitRecords = !fresh || this.emptyCursor !== undefined;
     let firstEmitted = Infinity;
     if (tail) firstEmitted = tail.ordinal;
     else if (!fresh)
@@ -614,7 +620,7 @@ export class History {
         for (const record of g.value.records) {
           if (this.known.has(record.key)) continue;
           const seq = this.append(record.key, this.resolve(record, g.value, next, !fresh), id);
-          if (!fresh) frames.push(this.record(seq - this.base));
+          if (emitRecords) frames.push(this.record(seq - this.base));
           // The client stages the durable record until it receives this end
           // frame. Release it before step/end or any later event advances seq.
           if (record.key === this.active?.key) {
@@ -698,6 +704,7 @@ export class History {
     };
   }
   opening(request, summary) {
+    if (!this.records.length) this.emptyCursor = this.cursor;
     const a = this.active;
     const first = this.records[0]?.time;
     return {

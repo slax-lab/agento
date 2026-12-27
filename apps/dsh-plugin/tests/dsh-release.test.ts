@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { needsPublish, releaseTarget, warmMirror } from '../scripts/release-dsh.mjs';
-import { verifyDshRange } from '../scripts/verify-dsh.mjs';
+import { verifyDshRange } from '../../../scripts/dsh-compat.mjs';
 
 const plugin = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
 const target = releaseTarget({ ...plugin, version: '0.4.10' });
 
 test('DSH accepts supported release candidates without disabling compatibility checks', () => {
   verifyDshRange(plugin.engines.dsh);
+  const board = JSON.parse(readFileSync(new URL('../../dsh-connect-agent/manifest.json', import.meta.url), 'utf8'));
+  verifyDshRange(board.engines.dsh, board.name);
+  assert.throws(() => verifyDshRange('^0.2.2-rc.5 || ^0.3.0-rc.1'), /Missing DSH 0.4.0-rc.1/);
+  assert.throws(() => verifyDshRange('^0.3.0-rc.3', board.name), /Missing DSH 0.4.0-rc.1/);
   assert.throws(() => verifyDshRange('^0.2.2-rc.5'), /Missing DSH 0.3.0-rc.1/);
   assert.throws(() => verifyDshRange('*'), /Untested DSH/);
 });

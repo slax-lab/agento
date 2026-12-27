@@ -107,3 +107,11 @@ test('remote DSH keeps the next model and measured usage when a late snapshot ar
   live.watch('s', (v) => again.push(v));
   assert.deepEqual(again, []);
 });
+
+test('resumeQueue wakes the existing native inbox only if the head still matches', async () => {
+  const { live, calls } = setup();
+  live.control({ type: 'baseline', value: { queues: { s: [{ id: 'first' }, { id: 'second' }] } } });
+  await assert.rejects(live.queue('s', { op: 'resumeQueue', id: 'second' }));
+  await live.queue('s', { op: 'resumeQueue', id: 'first' });
+  assert.deepEqual(calls, [{ endpoint: 'session/resumeQueue', args: { request: { sessionId: 's' } } }]);
+});

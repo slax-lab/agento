@@ -20,6 +20,7 @@ import { watchSessions } from './watching.mjs';
 import { runBoardTool, registerBoardTool, linkedTo, boardTool as boardToolSchema } from './board-tool.mjs';
 import { removeCheckouts } from './checkouts.mjs';
 import { launch, bind, fail, catalog, runAutomation, newChat } from './runner.mjs';
+import { workspaces } from './workspaces.mjs';
 export const inject = [
   'connection',
   'sessionController',
@@ -238,7 +239,7 @@ export function apply(ctx) {
           ...d,
           multiProject: !!agent()?.multiProject,
           ...(d.local && {
-            projects: [...new Set([...d.projects, ...ctx.workspaceRegistry.list().map((w) => w.path)])],
+            projects: [...new Set([...d.projects, ...workspaces(ctx).map((w) => w.path)])],
           }),
         }));
       case 'sharedOptions':

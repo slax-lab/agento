@@ -57,7 +57,7 @@ export function projectFeed(source, nativeItems) {
     ...w, sessionIds:w.sessionIds.filter(id=>!source.hidden(id)),
   })) : nativeItems;
   const {prefs,ranks}=sharedLayout(source);
-  const groups=projectSidebar(visible, rows, prefs);
+  const groups=projectSidebar(visible, rows, prefs, source.workspaceEnvironments);
   if(ranks.size)for(const group of groups){
     if(prefs.orders?.[prefs.mode]?.members?.[group.workspaceId])continue;
     group.sessionIds=[...group.sessionIds].sort((a,b)=>(ranks.get(a)??Infinity)-(ranks.get(b)??Infinity));
@@ -78,11 +78,17 @@ export async function* followProjects(source, original, signal) {
     queue.push(frame);
     notify();
   };
-  let nativeItems = [], lastArchived;
+  let nativeItems = [], lastArchived, environments;
   const archived = () => source.archives?.merge(baseline.archivedSessionIds) ?? baseline.archivedSessionIds;
   let lastPins;
   const pins=()=>lastPins=[...new Set([...(baseline.pinnedSessionIds||[]),...sharedLayout(source).pins])];
   const withArchives = meta => ({ ...meta, ...(baseline.pinnedSessionIds && {pinnedSessionIds:pins()}), archivedSessionIds: lastArchived = archived() });
+  const snapshot = items => withArchives({
+    ...baseline, items,
+    // On 0.4 an environment can change independently of its workspace.
+    // Replacements must reflect the latest resources and the projected order.
+    ...(environments && { environments: items.map(item => environments.get(item.defaultEnvironmentId)).filter(Boolean) }),
+  });
   const changed = (deletedId) => {
     if (!baseline) return;
     source.nativeProjects = nativeItems;
@@ -93,7 +99,7 @@ export async function* followProjects(source, original, signal) {
     // Hiding a group (including its last device going away) is reversible.
     // Replace membership atomically and keep the latest pin/archive sets.
     if (updates.length > 3 || [...previous.keys()].some(id => id !== deletedId && !next.has(id))) {
-      push({ type: 'replace', value: withArchives({ ...baseline, items }) });
+      push({ type: 'replace', value: snapshot(items) });
       previous = next;
       return;
     }
@@ -103,7 +109,13 @@ export async function* followProjects(source, original, signal) {
     const ids = archived();
     if (JSON.stringify(lastArchived) !== JSON.stringify(ids))
       push({ type: 'archived', archivedSessionIds: lastArchived = ids });
-    for (const [, view] of updates) push({ type: 'upsert', workspace: view });
+    for (const [id, view] of updates) {
+      // A grouping change can reveal a native project the client has never seen.
+      const environment = environments?.get(view.defaultEnvironmentId);
+      if (environment && previous.get(id)?.defaultEnvironmentId !== view.defaultEnvironmentId)
+        push({ type: 'environment', environment });
+      push({ type: 'upsert', workspace: view });
+    }
     if (previous.has(deletedId) && !next.has(deletedId)) push({ type: 'remove', workspaceId: deletedId });
     if (JSON.stringify([...previous.keys()]) !== JSON.stringify([...next.keys()]))
       push({ type: 'order', workspaceIds: [...next.keys()] });
@@ -124,11 +136,22 @@ export async function* followProjects(source, original, signal) {
           await source.preferences?.ready;
           const { items: received, ...metadata } = frame.value;
           baseline = metadata;
+          environments = Array.isArray(metadata.environments)
+            ? new Map(metadata.environments.map(env => [env.environmentId, env]))
+            : undefined;
+          source.workspaceEnvironments = !!environments;
           nativeItems = received;
           source.nativeProjects = nativeItems;
           const items = projectFeed(source, nativeItems);
           previous = new Map(items.map((w) => [w.workspaceId, w]));
-          push({ ...frame, value: withArchives({ ...frame.value, items }) });
+          push({ ...frame, value: snapshot(items) });
+        } else if (frame.type === 'environment') {
+          const { environment } = frame;
+          environments?.set(environment.environmentId, environment);
+          if ([...previous.values()].some(w => w.defaultEnvironmentId === environment.environmentId)) push(frame);
+        } else if (frame.type === 'environmentRemoved') {
+          environments?.delete(frame.environmentId);
+          push(frame);
         } else if (frame.type === 'upsert') {
           const index = nativeItems.findIndex((w) => w.workspaceId === frame.workspace.workspaceId);
           nativeItems = [...nativeItems];

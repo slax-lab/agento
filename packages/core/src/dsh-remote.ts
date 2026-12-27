@@ -12,7 +12,44 @@ type Reading = { sessionId: string; completedTurn: number; readTurn: number; man
 const isUnread = (r: Reading) => r.manualUnread || r.completedTurn > r.readTurn;
 type Config = { url: string; name: string };
 type IO = { load(): Promise<Config | null>; save(value: Config | null): Promise<void>; connect(): Promise<StdioRPC>; uuid(): string };
-type State = { records: Map<number, any>; cursor: number; before: number; hasMore: boolean; live?: { id: string; turn: number; text: string; reasoning: string; index: number; blocks: Map<number, { type: string; text: string }> }; publish?: () => void };
+type Attempt = {
+  id: string; turn: number; step?: number; startedAfterSeq?: number;
+  index: number; blocks: Map<number, { type: string; text: string }>;
+};
+type State = { records: Map<number, any>; cursor: number; before: number; hasMore: boolean; live?: Attempt; publish?: () => void };
+
+function streamChunk(live: Attempt, chunk: any) {
+  if (!Number.isSafeInteger(chunk?.index)) return;
+  if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
+    if (typeof chunk.text !== 'string') return;
+    const block = live.blocks.get(chunk.index) || { type: chunk.type === 'text-delta' ? 'text' : 'reasoning', text: '' };
+    block.text += chunk.text;
+    live.blocks.set(chunk.index, block);
+  } else if (chunk.type === 'block-end' && ['text', 'reasoning'].includes(chunk.block?.type)) {
+    live.blocks.set(chunk.index, { type: chunk.block.type, text: chunk.block.text || '' });
+  }
+}
+
+function openAttempt(active: any): Attempt {
+  // Native snapshots pack runs of deltas and wrap non-deltas. The cursor
+  // still counts individual chunks, including tools and other non-text data.
+  const live: Attempt = {
+    id: active.attemptId, turn: active.turn, step: active.step, startedAfterSeq: active.startedAfterSeq,
+    index: (active.nextIndex ?? 0) - 1, blocks: new Map(),
+  };
+  for (const record of active.stream || []) {
+    if (record.type === 'text-chunks' || record.type === 'reasoning-chunks') {
+      if (Array.isArray(record.texts)) streamChunk(live, {
+        type: record.type === 'text-chunks' ? 'text-delta' : 'reasoning-delta',
+        index: record.index, text: record.texts.join(''),
+      });
+    } else {
+      // Older DSH peers can also send raw deltas in the opening snapshot.
+      streamChunk(live, record.type === 'chunk' ? record.chunk : record);
+    }
+  }
+  return live;
+}
 // Only a client of an already running DSH Web service. No CLI/ACP startup and
 // no file-system history reads. All discovery is session/list metadata.
 export class DSHRemoteClient implements ChatAgent {
@@ -110,16 +147,20 @@ export class DSHRemoteClient implements ChatAgent {
     const state = this.readings.get(session);
     return { version: state?.completedTurn ?? 0, unread: !!state && isUnread(state), manual: !!state?.manualUnread };
   }
-  async setRead(device: string, session: string, read: boolean) {
+  async setRead(device: string, session: string, read: boolean, acknowledge = false) {
     if (!this.readings || device !== this.deviceID || session.startsWith('agent-connect-')) return false;
     const state = this.readings.get(session);
-    const action = read ? { type: 'read', throughTurn: state?.completedTurn ?? 0 } : { type: 'unread' };
+    const action = read ? { type: acknowledge ? 'acknowledge' : 'read', throughTurn: state?.completedTurn ?? 0 } : { type: 'unread' };
     await (await this.connect()).rpc('call', { endpoint: 'sessionStatus/mark', args: { sessionId: session, action } });
     return true;
   }
+  private workingDirectory(row: any): string {
+    // The header cwd stays fixed when DSH changes a live session's root.
+    return row?.projections?.values?.workingDirectory ?? row?.cwd ?? '';
+  }
   private session(row: any): Session {
     const state = this.readings?.get(row.sessionId);
-    return { ...(state && { unread: isUnread(state), manualUnread: state.manualUnread }), id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.replace(/^session-/, '').slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
+    return { ...(state && { unread: isUnread(state), manualUnread: state.manualUnread }), id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.replace(/^session-/, '').slice(0, 8), cwd: this.workingDirectory(row), updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
   }
   async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.filter(r => !this.archiveIds.has(r.sessionId)).map(row => this.session(row)), has_more: false }; }
   async archivePage(_device: string) {
@@ -228,17 +269,43 @@ export class DSHRemoteClient implements ChatAgent {
   goal(_device:string,session:string,objective?:string) {
     return this.controlGoal(session,objective ? 'setGoal' : 'clearGoal',objective);
   }
+  // The private desktop bridge and DSH 0.3 take relative paths. DSH 0.4
+  // Web requires an absolute location. Only retry a rejected descriptor,
+  // and never carry a peer's protocol decision across a reconnect.
+  private locationPeers = new WeakSet<StdioRPC>();
+  private async workspaceFile(method: 'list' | 'readBytes', id: string, cwd?: string, path?: string) {
+    const endpoint = 'workspaceFiles/' + method;
+    const args = { workspaceFileScopeId: id, ...(method === 'readBytes' && { options: {} }) };
+    const root = cwd === undefined ? '' : projectPath(cwd);
+    if (root === '/') throw Error('请重新确认会话目录');
+    const target = method === 'list' && path === cwd ? undefined : artifactPath(root, path || '');
+    const rpc = await this.connect();
+    const call = (address: object) => rpc.rpc('call', { endpoint, args: { ...args, ...address } }, 35000);
+    if (!this.locationPeers.has(rpc)) {
+      try {
+        return await call({ path: target ? target.slice(root.length + 1) : '.' });
+      } catch (error) {
+        if (!String(error).includes('missing "location"; unexpected "path"')) throw error;
+        this.locationPeers.add(rpc);
+      }
+    }
+    // Absolute reads in 0.4 are host-authorized. Keep Agento's narrower
+    // project boundary, including after a session changes its working directory.
+    const row = this.rows.find(r => r.sessionId === id) ??
+      (await this.sessionList(rpc)).items?.find((r: any) => r.sessionId === id);
+    const directory = projectPath(this.workingDirectory(row));
+    if (directory === '/' || (root && root !== directory)) throw Error('请重新确认会话目录');
+    return call({ location: { path: target ?? directory } });
+  }
   async directory(device:string,cwd:string,path:string,id?:string) {
     if (!id || device !== this.deviceID || !cwd || cwd==='/') throw Error('请重新确认会话目录');
-    const target = path===cwd ? '.' : artifactPath(cwd,path).slice(cwd.length+1);
-    const result = await this.remote('workspaceFiles/list',{workspaceFileScopeId:id,path:target});
+    const result = await this.workspaceFile('list', id, cwd, path);
     if (!Array.isArray(result?.entries)) throw Error('远端未返回目录');
     return {entries:result.entries,truncated:!!result.truncated};
   }
   async readFile(device:string,id:string,path:string,cwd:string) {
     if (!id || device !== this.deviceID) throw Error('DSH 连接已变化');
-    const target = artifactPath(cwd,path).slice(cwd.length+1);
-    return checkedArtifact(await this.remote('workspaceFiles/readBytes',{workspaceFileScopeId:id,path:target,options:{}}));
+    return checkedArtifact(await this.workspaceFile('readBytes', id, cwd, path));
   }
   async projectFolders(device:string,path?:string){
     if(device!==this.deviceID)throw Error('DSH 连接已变化');
@@ -257,7 +324,7 @@ export class DSHRemoteClient implements ChatAgent {
       this.deviceOptions(),
       id ? this.skills(id).catch(()=>[]) : [],
       id ? this.remote('goals/get',{agentId:id}).then(v=>v==null || !!v.id).catch(()=>false) : false,
-      id ? this.remote('workspaceFiles/list',{workspaceFileScopeId:id,path:'.'}).then(v=>Array.isArray(v?.entries)).catch(()=>false) : false,
+      id ? this.workspaceFile('list', id).then(v=>Array.isArray(v?.entries)).catch(()=>false) : false,
       id ? this.commands(id).catch(()=>({})) : {},
     ]);
     return {...noCapabilities(), ...commands, ...this.attachmentCapabilities, steer:true,skills,goal,goalControl:goal,workspaceFiles,
@@ -287,7 +354,7 @@ export class DSHRemoteClient implements ChatAgent {
     }
     const row = await this.call(action, { sessionId: session, ...(action === 'rename' ? { title: value } : atSeq!==undefined?{atSeq}:{}) });
     const original = this.rows.find(r => r.sessionId === session) || { sessionId: session };
-    return this.session({ ...original, sessionId: row.sessionId || session, projections: action === 'rename' ? { values: { title: value } } : original.projections, updatedAt: Date.now() });
+    return this.session({ ...original, sessionId: row.sessionId || session, projections: action === 'rename' ? { values: { ...original.projections?.values, title: value } } : original.projections, updatedAt: Date.now() });
   }
   private async prompt(mode:'queue'|'steer',session:string,text:string,messageId:string,options?:SendOptions){
     const content:object[]=[];
@@ -315,7 +382,7 @@ export class DSHRemoteClient implements ChatAgent {
   async childHistory(_device:string,session:string,child:string,cursor?:number){
     const entry=[...this.state(session).records.values()].find(e=>e.type==='subagent/catalog' && e.data?.childId===child);
     if(!entry || !['one-shot','continuable','unknown'].includes(entry.data.mode))throw Error('无法核对父会话');
-    const page=dshHistory(await this.call('page',{address:{kind:'subagent',parentSessionId:session,childSessionId:child,mode:entry.data.mode},beforeSeq:cursor,maxMessages:30}));
+    const page=dshHistory(await this.call('events',{address:{kind:'subagent',parentSessionId:session,childSessionId:child,mode:entry.data.mode},beforeSeq:cursor,maxMessages:30}));
     return {turns:page.turns,cursor:page.has_more?page.before:undefined};
   }
   async readAttachment(sessionId:string,attachmentId:string){
@@ -334,16 +401,6 @@ export class DSHRemoteClient implements ChatAgent {
     if(!this.live)throw Error('远程 DSH 未连接');
     return this.live.answer(session,id,body);
   }
-  private streamChunk(s: State, chunk: any) {
-    const live = s.live; if (!live) return;
-    if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
-      const block = live.blocks.get(chunk.index) || { type: chunk.type === 'text-delta' ? 'text' : 'reasoning', text: '' };
-      block.text += chunk.text; live.blocks.set(chunk.index, block);
-    } else if (chunk.type === 'block-end' && ['text', 'reasoning'].includes(chunk.block?.type)) live.blocks.set(chunk.index, { type: chunk.block.type, text: chunk.block.text || '' });
-    const blocks = [...live.blocks].sort(([a], [b]) => a - b).map(([, b]) => b);
-    live.text = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
-    live.reasoning = blocks.filter(b => b.type === 'reasoning').map(b => b.text).join('\n');
-  }
   private state(id: string) { let s = this.states.get(id); if (!s) { s = { records: new Map(), cursor: 0, before: 0, hasMore: false }; this.states.set(id, s); } return s; }
   watch(_device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void) {
     if (!session) return () => {};
@@ -355,8 +412,12 @@ export class DSHRemoteClient implements ChatAgent {
         const live = s.live, turnID = 'dsh-turn:' + live.turn;
         let turn = page.turns.find(t => t.turn_id === turnID);
         if (!turn) { turn = { turn_id: turnID, ordinal: live.turn, items: [], status: 'running' }; page.turns.push(turn); }
-        if (live.reasoning) turn.items.push({ item_id: 'dsh-live-reasoning:' + live.id, type: 'reasoning', text: live.reasoning });
-        if (live.text) turn.items.push({ item_id: 'dsh-live:' + live.id, type: 'assistant_message', text: live.text });
+        turn.status = 'running';
+        const blocks = [...live.blocks].sort(([a], [b]) => a - b).map(([, b]) => b);
+        const reasoning = blocks.filter(b => b.type === 'reasoning').map(b => b.text).join('\n');
+        const text = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
+        if (reasoning) turn.items.push({ item_id: 'dsh-live-reasoning:' + live.id, type: 'reasoning', text: reasoning });
+        if (text) turn.items.push({ item_id: 'dsh-live:' + live.id, type: 'assistant_message', text });
       }
       frame({ type: 'turns', session_id: session, agent_id: 'main', turns: page.turns, has_more: s.hasMore, history_replay: true });
     };
@@ -380,21 +441,27 @@ export class DSHRemoteClient implements ChatAgent {
             for (const r of value.records || []) if (r.type === 'event') s.records.set(r.event.seq, r.event);
             s.cursor = value.cursor; s.before = s.records.size ? Math.min(...s.records.keys()) : 0;
             const active = value.assistantStream?.activeAttempt;
-            if (active) { s.live = { id: active.attemptId, turn: active.turn, text: '', reasoning: '', index: active.nextIndex - 1, blocks: new Map() }; for (const chunk of active.stream || []) this.streamChunk(s, chunk); } s.hasMore = value.hasMore === true;
+            if (active) s.live = openAttempt(active);
+            s.hasMore = value.hasMore === true;
             const row = this.rows.find(r => r.sessionId === session);
             if (row) this.emitUsage([{ ...row, projections: value.projections }]);
             this.live?.snapshot(session, value.projections);
             status('已连接'); publish();
           } else if (value.type === 'event') {
             s.records.set(value.event.seq, value.event); s.cursor = Math.max(s.cursor, value.event.seq);
-            if (value.event.type === 'assistant/message') s.live = undefined;
+            const { type, seq, data } = value.event;
+            const live = s.live;
+            if (live && (type === 'assistant/message' || type === 'assistant/attempt' || type === 'turn/end') &&
+                (live.startedAfterSeq == null || seq > live.startedAfterSeq) &&
+                (data?.turn == null || data.turn === live.turn) &&
+                (data?.step == null || live.step == null || data.step === live.step)) s.live = undefined;
             schedule();
           } else if (value.type === 'assistant-stream') {
             const f = value.frame;
-            if (f.type === 'start') s.live = { id: f.attemptId, turn: f.turn, text: '', reasoning: '', index: -1, blocks: new Map() };
+            if (f.type === 'start') s.live = openAttempt(f);
             else if (f.type === 'chunk' && s.live && s.live.id === f.attemptId && f.index > s.live.index) {
               s.live.index = f.index;
-              this.streamChunk(s, f.chunk);
+              streamChunk(s.live, f.chunk);
             } else if (f.type === 'end' && s.live?.id === f.attemptId && f.outcome?.kind === 'abandoned') s.live = undefined;
             schedule();
           }
@@ -410,7 +477,7 @@ export class DSHRemoteClient implements ChatAgent {
   }
   async older(_device: string, session: string) {
     const s = this.state(session); if (!s.hasMore) return { turns: [], has_more: false };
-    const page = await this.call('page', { address: { kind: 'session', sessionId: session }, throughSeq: s.cursor, beforeSeq: s.before, maxMessages: 30 });
+    const page = await this.call('events', { address: { kind: 'session', sessionId: session }, throughSeq: s.cursor, beforeSeq: s.before, maxMessages: 30 });
     for (const r of page.records || []) if (r.type === 'event') s.records.set(r.event.seq, r.event);
     s.before = Math.min(...s.records.keys()); s.hasMore = page.hasMore === true; s.publish?.();
     return dshHistory({ ...page, records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })) });

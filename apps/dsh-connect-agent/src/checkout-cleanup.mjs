@@ -1,3 +1,5 @@
+import { workspaces } from './workspaces.mjs';
+
 // A direct run keeps its checkout so follow-ups in the same conversation
 // continue there. Release it once nothing points at it, or once that
 // conversation has been idle for a while. Agento removes a tree only when it
@@ -105,9 +107,13 @@ export async function cleanTaskCheckouts(ctx, b, signal, remove) {
         });
         if (!ok) continue;
       } else {
+        const matching = workspaces(ctx).filter((w) => w.path === run.cwd);
+        if (matching.length > 1 || (matching.length && run.workspaceId && matching[0].id !== run.workspaceId))
+          throw Error('其他工作区正在使用此目录');
         await remove(run.roots, [run.cwd, ...(run.additionalDirs || [])]);
-        const ws = ctx.workspaceRegistry.list().find((w) => w.path === run.cwd);
-        if (ws) await ctx.workspaceRegistry.delete(ws.id);
+        const ws = matching[0];
+        if (ws && workspaces(ctx).some((w) => w.id === ws.id && w.path === run.cwd))
+          await ctx.workspaceRegistry.delete(ws.id);
       }
       note = '已清理独立工作树';
     } catch (e) {

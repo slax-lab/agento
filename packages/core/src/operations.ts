@@ -36,6 +36,7 @@ export const writes = new Set([
 const internal = new Set([
   'queue',
   'promote',
+  'resumeQueue',
   'remove',
   'edit',
   'reorder',

@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { workspaceClient } from '../src/workspace-access.mjs';
 import { forgeRegistry } from '../src/registry.mjs';
 import { workspaceCall, terminalOwner, fileResult } from '../src/workspace-files.mjs';
 
@@ -135,4 +139,87 @@ test('workspace list and search return only safe relative children and close the
   const end = changes.next();
   abort.abort();
   assert.equal((await end).done, true);
+});
+
+test('DSH 0.4 imported workspace accepts locations, scoped searches, relative assets and watch cancellation', async () => {
+  const { call, paths, abort } = setup();
+  const location = { path: '/repo/sub/文 件.md' };
+  const list = await call('list', { path: '/repo/sub' });
+  assert.equal(list.path, 'sub');
+  assert.deepEqual(list.entries, [{ name: '文 件.md', type: 'file' }]);
+  const search = { query: '.md', includeHidden: false, respectGitignore: true, excludedPaths: [] };
+  assert.deepEqual((await call('search', { path: '/repo/sub' }, search)).matches,
+    [{ path: '文 件.md', type: 'file' }]);
+  assert.equal(paths.at(-1), '/repo/sub');
+  assert.deepEqual((await call('search', { path: '/repo/sub' }, { ...search, query: 'sub' })).matches, []);
+  const page = await call('read', location, { offset: 2, limit: 1 });
+  assert.equal(page.text, '二');
+  assert.equal((await call('stat', location)).version, page.version);
+  assert.equal((await call('readBytes', location, {})).absolutePath, location.path);
+  const bytes = await call('readBytes', { path: '../img/a.png' }, {
+    baseFile: '/repo/sub/page.html', range: { offset: 4, length: 3 },
+  });
+  assert.equal(Buffer.from(bytes.data).toString(), '二');
+  assert.equal(paths.at(-1), '/repo/img/a.png');
+  const changes = call('changes', location);
+  assert.deepEqual((await changes.next()).value, { kind: 'ready' });
+  const end = changes.next();
+  abort.abort();
+  assert.equal((await end).done, true);
+});
+
+test('DSH 0.4 never lets an imported session select a host or escape by location, search or base file', () => {
+  const { call, paths } = setup();
+  for (const location of [{}, { path: 'relative' }, { hostId: 'other', path: '/repo' }, { path: '/repo/../x' }]) {
+    assert.throws(() => call('search', location, { query: 'x' }));
+    assert.throws(() => call('stat', location));
+    assert.throws(() => call('list', location));
+    assert.throws(() => call('readBytes', location, {}));
+  }
+  assert.throws(() => call('readBytes', { path: '/repo/x' }, { baseFile: '/repo/page.html' }));
+  assert.throws(() => call('readBytes', { path: 'x' }, { baseFile: 'page.html' }));
+  assert.throws(() => call('readBytes', { path: 'x' }, { baseFile: '/other/page.html' }));
+  assert.deepEqual(paths, []);
+});
+
+test('local imports construct the correct native scope for both DSH generations', async t => {
+  const { row, device, source, abort } = setup();
+  row.cwd = await mkdtemp(join(tmpdir(), 'agento-workspace-'));
+  t.after(() => rm(row.cwd, { recursive: true, force: true }));
+  row.provider = device.provider = 'codex-local';
+  device.remoteId = 'localhost';
+  const file = join(row.cwd, 'example.txt');
+  await writeFile(file, 'ok');
+  const collect = (...args: unknown[]) => args;
+  const original = { list: collect, readBytes: collect, search: collect };
+  const call = (method: string, ...args: unknown[]) =>
+    workspaceCall(source, original, method, id, ...args, abort.signal);
+  const scope = { sessionId: id, roots: [{ host: { kind: 'local' }, rootDir: row.cwd }] };
+  assert.deepEqual(await call('list', { path: row.cwd }), [scope, { path: row.cwd }, abort.signal]);
+  const request = { query: 'example' };
+  assert.deepEqual(await call('search', { path: row.cwd }, request), [scope, { path: row.cwd }, request, abort.signal]);
+  assert.deepEqual(await call('readBytes', { path: 'example.txt' }, { baseFile: join(row.cwd, 'page.html') }),
+    [scope, { path: file }, { range: undefined }, abort.signal]);
+  assert.deepEqual(await call('readBytes', 'example.txt', {}),
+    [{ sessionId: id, workspaceRoot: row.cwd }, file, { range: undefined }, abort.signal]);
+});
+
+test('client @ mentions and preview/save adopt the mounted workspaceFiles descriptor', async () => {
+  const signal = new AbortController().signal;
+  const capture = (...args: unknown[]) => args;
+  const files = { list: capture, readBytes: capture };
+  let name = 'path';
+  const ctx = {
+    remote: { workspaceFiles: files },
+    typert: { remotes: { get: () => ({ parameters: [{ name: 'workspaceFileScope' }, { name }] }) } },
+    sessions: { list: { getSnapshot: () => ({ byId: { [id]: { cwd: '/repo' } } }) } },
+  };
+  assert.equal(workspaceClient(ctx), files);
+  name = 'location';
+  const client = workspaceClient(ctx);
+  assert.deepEqual(await client.list(id, '', signal), [id, { path: '/repo' }, signal]);
+  assert.deepEqual(await client.list(id, 'docs/', signal), [id, { path: '/repo/docs/' }, signal]);
+  assert.deepEqual(await client.list(id, '/repo/docs/', signal), [id, { path: '/repo/docs/' }, signal]);
+  assert.deepEqual(await client.readBytes(id, '/repo/a.html', {}, signal), [id, { path: '/repo/a.html' }, {}, signal]);
+  assert.deepEqual(await client.list('missing', '', signal), { ok: true, value: { entries: [] } });
 });

@@ -263,6 +263,13 @@ export class DSHLive {
     if (req.op === 'queue') return { rows };
     const row = rows.find((x) => x.id === req.id);
     if (!row) throw Error('此消息已离开队列');
+    if (req.op === 'resumeQueue') {
+      if (row !== rows[0]) throw Error('队列顺序已变化，请刷新');
+      return this.rpc.rpc('call', {
+        endpoint: 'session/resumeQueue',
+        args: { request: { sessionId: session } },
+      });
+    }
     const action = new Map([
       ['remove', 'remove'],
       ['edit', 'edit'],

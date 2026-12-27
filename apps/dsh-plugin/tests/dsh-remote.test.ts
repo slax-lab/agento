@@ -127,6 +127,52 @@ test('DSH 0.3 adapts only the list argument and separates workspace archives fro
   assert.deepEqual(methods, ['session/list', 'session/list', 'session/list', 'workspace/unarchiveSession']);
 });
 
+test('DSH Web files detect location descriptors per connection without retrying denied reads', async t => {
+  const device = 'https://dsh.example/';
+  const config = { url: device, name: 'dsh' };
+  const calls: any[] = [];
+  let modern = true, denied = false;
+  const client = new DSHRemoteClient({
+    load: async () => config, save: async () => {}, uuid: () => 'id',
+    connect: async () => ({
+      subscribeClose() {}, close() {},
+      async rpc(method: string, p: any) {
+        if (method !== 'call') return;
+        if (p.endpoint === 'session/list') return { items: [{ sessionId: 's', cwd: '/project' }] };
+        if (!p.endpoint.startsWith('workspaceFiles/')) throw Error('Unsupported');
+        calls.push(p);
+        if (denied) throw Error('Access denied');
+        if (modern && p.args.path)
+          throw Error('args fields do not match the descriptor: missing "location"; unexpected "path"');
+        return p.endpoint === 'workspaceFiles/list' ? { entries: [] } : { dataBase64: 'b2s=' };
+      },
+    } as any),
+  });
+  t.after(() => client.suspend());
+  await client.restore();
+  await client.devices();
+  assert.equal((await client.capabilities(device, 's')).workspaceFiles, true);
+  await client.directory(device, '/project/', '/project/docs', 's');
+  assert.deepEqual(await client.readFile(device, 's', '/project/docs/a.txt', '/project/'), { dataBase64: 'b2s=' });
+  assert.deepEqual(calls.map(c => c.args), [
+    { workspaceFileScopeId: 's', path: '.' },
+    { workspaceFileScopeId: 's', location: { path: '/project' } },
+    { workspaceFileScopeId: 's', location: { path: '/project/docs' } },
+    { workspaceFileScopeId: 's', location: { path: '/project/docs/a.txt' }, options: {} },
+  ]);
+  await assert.rejects(client.readFile(device, 's', '/outside', '/project'), /工作目录/);
+  await assert.rejects(client.readFile(device, 's', '/project', '/project'), /工作目录/);
+  assert.equal(calls.length, 4);
+  await client.configure(config);
+  modern = false;
+  denied = true;
+  await assert.rejects(client.readFile(device, 's', 'a.txt', '/project'), /Access denied/);
+  assert.equal(calls.length, 5);
+  denied = false;
+  await client.readFile(device, 's', 'a.txt', '/project');
+  assert.deepEqual(calls.at(-1).args, { workspaceFileScopeId: 's', path: 'a.txt', options: {} });
+});
+
 test('remote DSH shares one metadata socket, forwards native reading changes and marks only the observed turn', async t => {
   const calls:any[] = [];
   const server=createServer(async(req,res)=>{

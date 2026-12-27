@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { clean, taskText } from './store.mjs';
 import { projectName, ranked } from './rank.mjs';
+import { workspaces } from './workspaces.mjs';
 
 export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
   const list = ctx.sessionController.list.bind(ctx.sessionController);
@@ -27,16 +28,7 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
   const projects = new Map(),
     sessions = [];
   const projectKey = (id, cwd) => JSON.stringify([id, cwd]);
-  for (const w of ctx.workspaceRegistry.list()) {
-    if (sharedDirs.has(w.path)) continue;
-    projects.set(projectKey('', w.path), {
-      workspaceId: w.id,
-      deviceId: '',
-      cwd: w.path,
-      label: 'DSH · 本机',
-      at: 0,
-    });
-  }
+  const latest = new Map();
   for (const s of items) {
     const { sessionId, cwd, updatedAt: at } = s;
     const p = s.projections?.values || {},
@@ -59,6 +51,7 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
       projects.set(key, { deviceId, cwd, label, at });
     const project = projects.get(key);
     if (project) project.at = Math.max(project.at, at);
+    if (!deviceId) latest.set(cwd, Math.max(latest.get(cwd) || 0, at));
     const watchOnly = !!(s.running || p.agentConnectPending || followOnly.has(sessionId) || sharedDirs.has(cwd));
     sessions.push({
       sessionId,
@@ -70,7 +63,13 @@ export async function destinations(ctx, b, signal = AbortSignal.timeout(8000)) {
       ...(watchOnly && { watchOnly: true }),
     });
   }
-  return [...sessions, ...projects.values()];
+  // Different DSH environments can have the same primary directory.
+  const local = workspaces(ctx)
+    .filter((w) => !sharedDirs.has(w.path))
+    .map(({ id, path, title }) => ({
+      workspaceId: id, deviceId: '', cwd: path, title, label: 'DSH · 本机', at: latest.get(path) || 0,
+    }));
+  return [...sessions, ...local, ...projects.values()];
 }
 export function resolveTarget(items, target) {
   const match = items.find(

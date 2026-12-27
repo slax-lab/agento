@@ -7,7 +7,7 @@ import { registerNewConversation } from './draft-client.mjs';
 import { AgentAccess } from './agent-access.jsx';
 import { AgentChoice } from './new-conversation.jsx';
 import { rpc } from './requests.jsx';
-import { guideRules } from './workspace-access.mjs';
+import { guideRules, workspaceClient } from './workspace-access.mjs';
 import { registerVisuals } from './visualize.jsx';
 import visualStyles from './visualize.css';
 import { imageNode } from './image-node.mjs';
@@ -39,6 +39,7 @@ export const inject = [
   'remote.session',
   'remote.fileReferences',
   'remote.workspaceFiles',
+  'typert',
   'modelDirectories',
   'fileUpload',
   'commandUi',
@@ -306,7 +307,7 @@ export function apply(ctx) {
     }
     // DSH 0.3 moved model selection to a callback and now expects a
     // subagent address. Imported sessions have no DSH parent address.
-    const addressed = modelDependencies?.includes('remote.subagents');
+    const addressed = modelDependencies?.some(key => key === 'remote.subagents' || key === 'remote:subagents');
     const directory = new ModelDirectory(
       addressed ? value => ctx.remote.session.selectModel({ sessionId: id, ...value }) : ctx.remote.session,
       id,
@@ -479,7 +480,7 @@ export function apply(ctx) {
     const pivot = query.lastIndexOf('/') + 1;
     const parent = query.slice(0, pivot),
       match = query.slice(pivot).toLowerCase();
-    const result = await ctx.remote.workspaceFiles.list(id, parent, signal);
+    const result = await workspaceClient(ctx).list(id, parent, signal);
     if (!result.ok) return result;
     return {
       ok: true,

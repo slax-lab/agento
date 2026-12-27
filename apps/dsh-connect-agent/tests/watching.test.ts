@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { Board } from '../src/store.mjs';
-import { applyState, autoLink, localState } from '../src/watching.mjs';
+import { applyState, autoLink, localState, watchSessions } from '../src/watching.mjs';
 
 function board(t: TestContext) {
   const b = new Board(':memory:');
@@ -60,6 +60,34 @@ test('an answer never syncs the Feishu task or replies until the owner sends the
   const task = b.add('飞书任务', '', { kind: 'task', account: 'a', profile: 'p', guid: 'g', key: 'k' });
   b.sendReply(task.id, b.card(task.id).rev, '已处理');
   assert.ok(b.q("SELECT 1 FROM sends WHERE card=? AND kind='comment' AND stage='reply'", task.id).length);
+});
+
+test('linked conversations keep their baseline across DSH page and events histories', async (t) => {
+  const b = board(t);
+  const c = b.add('跟踪本机对话', '', null, 'todo');
+  link(b, c.id, 'local');
+  const life = new AbortController();
+  t.after(() => life.abort());
+  const ctx = { sessionController: { page: () => ({ records: [] }) } };
+  const tick = watchSessions(ctx, b, life.signal);
+  await tick();
+  assert.equal(b.card(c.id).watch.end, null);
+  const controller = {
+    events(request: unknown, signal: AbortSignal) {
+      assert.equal(this, controller);
+      assert.deepEqual(request, { address: { kind: 'session', sessionId: 'local' }, maxMessages: 4 });
+      signal.throwIfAborted();
+      return {
+        records: [
+          { event: { type: 'user/message' } },
+          { event: { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '结果' }] } } } },
+          { event: { type: 'turn/end', data: { reason: { kind: 'completed' } }, seq: 3 } },
+        ],
+      };
+    },
+  };
+  await watchSessions({ sessionController: controller }, b, life.signal)();
+  assert.equal(b.card(c.id).agentReply.text, '结果');
 });
 
 test('local transcripts report the last request and its answer', () => {

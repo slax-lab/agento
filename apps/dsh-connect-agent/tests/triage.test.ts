@@ -202,6 +202,20 @@ function fixture() {
   };
   return { ctx, remote, sent };
 }
+test('workspaces sharing a DSH environment directory are still distinct destinations', async (t) => {
+  const b = board(t);
+  const { ctx } = fixture();
+  const workspaceRegistry = {
+    list: () => ['a', 'b'].map((id) => ({ id, title: '项目 ' + id, defaultEnvironmentId: 'env-' + id })),
+    environments: { mainDirectory: () => '/same' },
+  };
+  const items = await destinations({ ...ctx, workspaceRegistry }, b);
+  assert.deepEqual(
+    items.filter((x) => x.workspaceId).map((x) => [x.workspaceId, x.title, x.cwd]),
+    [['a', '项目 a', '/same'], ['b', '项目 b', '/same']],
+  );
+});
+
 test('ranking is local, resuming either host preserves context and never creates another chat', async (t) => {
   for (const sessionId of [sid, 'local']) {
     const b = board(t);

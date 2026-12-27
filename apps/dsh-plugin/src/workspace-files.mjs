@@ -124,23 +124,24 @@ async function directory(source, id, row, root, path, signal) {
   return { path: posix.relative(root, path), entries, truncated: !!result.truncated };
 }
 
-async function search(source, id, row, root, request, signal) {
+async function search(source, id, row, root, start, request, signal) {
   const q = request.query.trim().toLowerCase(),
     matches = [];
+  if (!q) throw Error('请输入搜索内容');
   const excluded = new Set(request.excludedPaths ?? []);
-  const dirs = [root];
+  const dirs = [start];
   let incomplete = false;
   for (let i = 0; i < dirs.length && i < 32; i++) {
     const list = await directory(source, id, row, root, dirs[i], signal);
     incomplete ||= list.truncated;
     for (const entry of list.entries) {
-      const path = posix.join(list.path, entry.name);
-      if (excluded.has(path) || (!request.includeHidden && entry.name.startsWith('.'))) continue;
+      const path = posix.join(posix.relative(start, dirs[i]), entry.name);
+      if (excluded.has(path) || excluded.has(entry.name) || (!request.includeHidden && entry.name.startsWith('.'))) continue;
       if (request.respectGitignore && ['.git', 'node_modules', 'vendor', 'dist', 'build'].includes(entry.name))
         continue;
-      if (path.toLowerCase().includes(q)) matches.push({ path, type: entry.type });
+      if ((q.includes('/') ? path : entry.name).toLowerCase().includes(q)) matches.push({ path, type: entry.type });
       if (matches.length >= 200) return { matches, truncated: true, incomplete };
-      if (entry.type === 'directory') dirs.push(posix.join(root, path));
+      if (entry.type === 'directory') dirs.push(posix.join(start, path));
     }
   }
   return { matches, truncated: false, incomplete: incomplete || dirs.length > 32 };
@@ -151,7 +152,19 @@ export function workspaceCall(source, original, method, id, ...args) {
   const { root, row, local } = scopeOf(source, id);
   const signal = args.at(-1);
   signal.throwIfAborted();
-  const external = args[0];
+  // DSH 0.4 uses a location on every method. In 0.3 search instead
+  // receives just a request and always starts at the session root.
+  const modern = method === 'search' ? args.length === 3 : typeof args[0] === 'object';
+  const external = modern ? args[0]?.path : method === 'search' ? root : args[0];
+  if (modern) {
+    // Imported sessions have one origin selected by Agento, never a
+    // caller-selected DSH execution host.
+    const baseFile = method === 'readBytes' ? args[1]?.baseFile : undefined;
+    if (args[0]?.hostId !== undefined || typeof external !== 'string' || !external ||
+        (baseFile === undefined ? !posix.isAbsolute(external) :
+          typeof baseFile !== 'string' || !posix.isAbsolute(baseFile) || /^[\\/]/.test(external)))
+      throw Error('无效的项目文件位置');
+  }
   if (!local && (row.sourceProvider || row.provider) === 'codex' && ['read', 'readBytes', 'stat', 'changes'].includes(method) &&
       !args[1]?.baseFile && source.images?.allows(id, row, external)) {
     // A delivered file is a single resource, never a new workspace or
@@ -173,22 +186,24 @@ export function workspaceCall(source, original, method, id, ...args) {
   const outside = hostScoped(row, local) && ['read', 'readBytes', 'stat', 'changes'].includes(method);
   const base =
     method === 'readBytes' && args[1]?.baseFile ? posix.dirname(locate(root, args[1].baseFile, root, outside)) : root;
-  const path = method === 'search' ? root : locate(root, args[0], base, outside);
-  const scope = { sessionId: id, workspaceRoot: root };
+  const path = locate(root, external, base, outside);
   if (local) {
+    const scope = modern
+      ? { sessionId: id, roots: [{ host: { kind: 'local' }, rootDir: root }] }
+      : { sessionId: id, workspaceRoot: root };
     if (method === 'changes' || method === 'search' || method === 'list')
       return original[method](scope, ...args);
     return localFile(root, path, () =>
       original[method](
         scope,
-        path,
+        modern ? { path } : path,
         ...(method === 'readBytes' ? [{ range: args[1]?.range }, signal] : args.slice(1)),
       ),
     );
   }
   if (!['codex', 'kimi','relay','opencode-web','hermes-web','deepseek'].includes(row.provider)) throw Error('此设备未提供项目文件访问');
   if (method === 'changes') return changes(source,row,path,signal);
-  if (method === 'search') return search(source, id, row, root, args[0], signal);
+  if (method === 'search') return search(source, id, row, root, path, args[modern ? 1 : 0], signal);
   if (method === 'list') return directory(source, id, row, root, path, signal);
   if (!['read', 'readBytes', 'stat'].includes(method)) throw Error('不支持该文件操作');
   return source.call('studio', { action: 'artifact', key: row.id, path }).then((file) => {

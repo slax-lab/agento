@@ -1,18 +1,34 @@
 // Only the local engine produces these requests. Never expose this adapter on
 // the HTTP or phone router, or accept a method name from a paired machine.
 import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import { artifactLimit } from '@agento/core/artifacts';
 const sessionMethods = new Set([
   'updateQueue',
+  'resumeQueue',
   'selectModel',
   'prompt',
   'attachment',
   'cancel',
   'rename',
   'fork',
-  'page',
+  'events',
 ]);
 const available = (source, id) =>
   typeof id === 'string' && !!id && !id.startsWith('agent-connect-') && !source.hidden(id);
+
+// The private desktop bridge always sends paths relative to the session.
+// Only the native DSH scope may choose a 0.4 execution host and its root.
+function workspaceTarget(scope, path) {
+  if (scope.roots === undefined) return path;
+  const binding = Array.isArray(scope.roots) && scope.roots.length === 1 && scope.roots[0];
+  const { host, rootDir } = binding || {};
+  if (typeof rootDir !== 'string' || !rootDir.startsWith('/') || posix.resolve(rootDir) === '/' ||
+      !['local', 'exec-host'].includes(host?.kind) ||
+      (host.kind === 'exec-host' && (typeof host.id !== 'string' || !host.id)))
+    throw Error('会话工作区不可用');
+  return { path: posix.join(rootDir, path), ...(host.kind === 'exec-host' && { hostId: host.id }) };
+}
 
 export async function localDSH(source, { endpoint, args = {}, signal, emit }) {
   if (source.disposed || source.recovering) throw Error('DSH 正在重连');
@@ -117,11 +133,11 @@ export async function localDSH(source, { endpoint, args = {}, signal, emit }) {
     return { groups, default: ctx.get('agentDefaultModel')?.currentSelection() };
   }
   if (endpoint === 'permissionPresets/catalog') return ctx.get('permissionPresets').catalog();
-  if (endpoint === 'session/page' && request?.address?.kind === 'subagent') {
+  if (endpoint === 'session/events' && request?.address?.kind === 'subagent') {
     const a = request.address;
     if (!available(source, a.parentSessionId) || !available(source, a.childSessionId))
       throw Error('会话不可用');
-    return sessions.page(request, signal);
+    return sessions.events(request, signal);
   }
   const id = request?.address?.sessionId ?? request?.sessionId ?? agentId ?? workspaceFileScopeId;
   if (!available(source, id)) throw Error('仅可访问已共享的原生 DSH 会话');
@@ -136,17 +152,40 @@ export async function localDSH(source, { endpoint, args = {}, signal, emit }) {
     return;
   }
   const [namespace, method] = endpoint.split('/');
+  if (endpoint === 'session/resumeQueue' && typeof sessions.resumeQueue !== 'function')
+    throw Error('当前 DSH 版本不支持恢复队列，请在原设备处理');
   if (namespace === 'session' && sessionMethods.has(method)) return sessions[method](request, signal);
   if (endpoint === 'workspace/archiveSession') return ctx.workspaceController.archiveSession(request);
   if (endpoint === 'workspace/unarchiveSession') return ctx.workspaceController.unarchiveSession(request);
   if (endpoint === 'permissionPresets/set') return ctx.get('permissionPresets').setPreset(request);
   if (endpoint === 'skills/list') return ctx.get('sessionSkillCatalog').list(request, signal);
   if (endpoint === 'workspaceFiles/list' || endpoint === 'workspaceFiles/readBytes') {
+    if (workspaceFileScopeId !== id || args.location !== undefined || typeof args.path !== 'string' || !args.path ||
+        /^(?:\/|[a-z][\w+.-]*:)|[\\\0\r\n]/i.test(args.path) || args.path.split('/').includes('..'))
+      throw Error('只能访问当前会话工作区内的文件');
     const scope = await ctx.workspaceFiles.scopeOf(id, signal);
-    if (!scope || scope.sessionId !== id) throw Error('会话工作区不可用');
-    return method === 'list'
-      ? ctx.workspaceFiles.list(scope, args.path, signal)
-      : ctx.workspaceFiles.readBytes(scope, args.path, {}, signal);
+    if (!scope || scope.sessionId !== id || !available(source, id)) throw Error('会话工作区不可用');
+    const target = workspaceTarget(scope, args.path);
+    if (method === 'list') {
+      const listing = await ctx.workspaceFiles.list(scope, target, signal);
+      signal?.throwIfAborted();
+      if (source.disposed || source.recovering || !available(source, id)) throw Error('会话工作区不可用');
+      return listing;
+    }
+    if (args.options?.range || args.options?.baseFile) throw Error('文件读取范围无效');
+    // DSH returns native bytes in-process. Normalize here, before the host
+    // bridge serializes them. Check the actual view even after a size preflight.
+    const stat = await ctx.workspaceFiles.stat?.(scope, target, signal);
+    if (stat?.bytes > artifactLimit) throw Error('工件超过 8 MB 预览上限');
+    const result = await ctx.workspaceFiles.readBytes(scope, target, {}, signal);
+    signal?.throwIfAborted();
+    if (source.disposed || source.recovering || !available(source, id)) throw Error('会话工作区不可用');
+    const data = result?.data;
+    if (!ArrayBuffer.isView(data) || data.BYTES_PER_ELEMENT !== 1) throw Error('DSH 未返回文件字节');
+    if (data.byteLength > artifactLimit || result.bytes > artifactLimit) throw Error('工件超过 8 MB 预览上限');
+    if ((result.offset ?? 0) !== 0 || result.eof === false || (result.bytes != null && result.bytes !== data.byteLength))
+      throw Error('文件读取不完整，请刷新后重试');
+    return { dataBase64: Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64') };
   }
   if (namespace === 'goals') {
     const goals = ctx.get('goals'),

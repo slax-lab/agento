@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { assignmentText } from './task-context.mjs';
 import { clean } from './store.mjs';
 import { modelJSON, destinations, resolveTarget } from './recommend.mjs';
-export const workspaces = (ctx) => ctx.workspaceRegistry.list().map((w) => ({ id: w.id, path: w.path }));
+import { sessionHistory } from './session-history.mjs';
+import { localDirectory, workspacePath, workspaces } from './workspaces.mjs';
 export async function catalog(ctx) {
   const presets = ((await ctx.get('agentPresets')?.list()) || []).filter((x) => !x.broken);
   const providers = ctx.llm.listProviders();
@@ -48,11 +49,11 @@ export async function launch(ctx, b, v, automaticSignal) {
   } else if (!existing) {
     if (projects.additionalDirs && !ctx.get('agentConnect')?.nativeRoots?.supported())
       throw Error('请更新 Agento 连接以使用 DSH 多项目工作区');
-    if (!ctx.workspaceRegistry.get(workspaceId)) throw Error('请选择本机工作区');
     if (model) {
       if (!(await ctx.llm.isModelInCatalog(provider, model))) throw Error('该模型不可用');
       await ctx.llm.resolveCallConfig({ provider, model });
     }
+    cwd = localDirectory(ctx.workspaceRegistry, workspaceId, cwd);
   }
   const key = randomUUID();
   const c = b.tx(() => {
@@ -85,7 +86,7 @@ export async function launch(ctx, b, v, automaticSignal) {
       key,
       ...projects,
       deviceId,
-      cwd: existing || deviceId ? cwd : ctx.workspaceRegistry.get(workspaceId).path,
+      cwd,
       model,
       provider,
       preset,
@@ -127,14 +128,14 @@ export async function launch(ctx, b, v, automaticSignal) {
         if (extra.length) projects.additionalDirs = extra;
         automaticSignal.throwIfAborted();
         const workspace = await ctx.workspaceRegistry.create(cwd);
-        if (workspace?.path !== cwd) throw Error('无法注册新工作树');
+        if (workspacePath(ctx.workspaceRegistry, workspace) !== cwd) throw Error('无法注册新工作树');
         workspaceId = workspace.id;
       }
       automaticSignal.throwIfAborted();
       b.tx(() => {
         const fresh = b.card(c.id);
         if (fresh.run?.key !== key || !fresh.run.live) throw Error('任务已停止');
-        Object.assign(fresh.run, { cwd, ...projects });
+        Object.assign(fresh.run, { cwd, ...(!deviceId && { workspaceId }), ...projects });
         b.save(fresh, '已创建独立工作树');
       });
       c.run.cwd = cwd;
@@ -317,7 +318,7 @@ export async function track(ctx, b, card, signal, live) {
     } else {
       const state = await ctx.sessionController.state({ sessionId: sid }, signal);
       pending = state.pendingInput.length > 0;
-      page = await ctx.sessionController.page(req, signal);
+      page = await sessionHistory(ctx.sessionController, req, signal);
     }
     if (native) ({ownTurn,result} = native);
     if (result?.stage === 'review') result.status = 'Agent 已回复';
@@ -419,7 +420,7 @@ async function dispatchOne(ctx, b, card, signal) {
     if (cfg.deviceId) {
       if (!ctx.get('agentConnect')?.dispatchTask) throw Error('请更新 agento');
       await ctx.get('agentConnect').checkTarget?.(cfg);
-    } else if (ctx.workspaceRegistry.get(cfg.workspaceId)?.path !== cfg.cwd) throw Error('工作区已变更');
+    }
     await launch(ctx, b, { ...cfg, routing: choices.length>1?'语义分派':card.automation.explicit||!cfg.id?'手动指定':'按优先级', chosen: cfg.id, id: card.id, rev: card.rev }, signal);
   } catch (e) {
     if (signal.aborted) return;
@@ -473,7 +474,7 @@ export async function newChat(ctx, b, v) {
     if (!api?.createConversation) throw Error('请将 Agento 更新到 0.4.132 或更高版本');
     ({ sessionId, cwd } = await api.createConversation({ deviceId: project.deviceId, cwd: project.cwd }));
   } else {
-    if (!ctx.workspaceRegistry.get(project.workspaceId)) throw Error('请选择本机工作区');
+    localDirectory(ctx.workspaceRegistry, project.workspaceId, cwd);
     ({ sessionId } = await ctx.sessionController.create({ workspaceId: project.workspaceId }));
   }
   if (!sessionId) throw Error('未能创建对话');
