@@ -44,7 +44,7 @@ function remoteDevice(d: RemovedDevice) {
   return d && ['codex', 'kimi', 'deepseek', ...cloudProviders].includes(d.provider) && typeof d.name === 'string' &&
     typeof d.remoteId === 'string' && !!d.remoteId && d.remoteId !== 'localhost' && d.id === identity(d.provider, d.remoteId);
 }
-export type HubSession = { delegated?:boolean; layout?:Session["layout"]; forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
+export type HubSession = { delegated?:boolean; layout?:Session["layout"]; forwardedRead?: ForwardedRead; sourceProvider?: string; id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; pendingKind?: 'question' | 'approval'; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; lastCompletionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -83,6 +83,15 @@ export function sessionMetadata(device: HubDevice, session: Session): HubSession
       ? { pendingKind: session.pending_interaction } : {}), cached: false };
 }
 
+// Keep the last real turn for deduplication. A reminder after a read may
+// come from a list, an idle transition or a previous host version, with no
+// new turn id. Do not require that old turn to be in the next history page.
+function readingCompletion(row: HubSession | undefined, unread?: boolean, completion?: string) {
+  const previous = row?.lastCompletionId ?? row?.completionId;
+  if (completion && completion !== previous) return { completionId: completion, lastCompletionId: completion };
+  return { completionId: unread && !row?.unread ? undefined : row?.completionId, lastCompletionId: previous };
+}
+
 // A repeated host snapshot must preserve any local acknowledgement, even
 // on a browse-only pairing where the owner cannot be marked read.
 function forwardedState(row: HubSession | undefined, receipt: ForwardedRead) {
@@ -90,10 +99,10 @@ function forwardedState(row: HubSession | undefined, receipt: ForwardedRead) {
   if (prior && receipt.version === prior.version && receipt.completion === prior.completion &&
       receipt.unread === prior.unread && receipt.manual === prior.manual && receipt.failed === prior.failed) {
     return { forwardedRead: prior, unread: row.unread, manualUnread: row.manualUnread,
-      completionId: row.completionId, completionFailed: row.completionFailed };
+      completionId: row.completionId, lastCompletionId: row.lastCompletionId, completionFailed: row.completionFailed };
   }
   return { forwardedRead: receipt, unread: receipt.unread, manualUnread: receipt.unread && receipt.manual || undefined,
-    completionId: receipt.completion ?? row?.completionId, completionFailed: receipt.unread && receipt.failed || undefined };
+    ...readingCompletion(row, receipt.unread, receipt.completion), completionFailed: receipt.unread && receipt.failed || undefined };
 }
 
 export class AgentHub {
@@ -481,7 +490,7 @@ export class AgentHub {
       && !['interrupted', 'cancelled', 'canceled', 'aborted', 'stopped'].includes(session.activity);
     value.unread = session.unread ?? (finished ? true : previous?.unread);
     value.manualUnread = value.unread ? session.manualUnread ?? previous?.manualUnread : undefined;
-    value.completionId = previous?.completionId;
+    Object.assign(value, readingCompletion(previous, value.unread));
     value.completionFailed = value.unread ? previous?.completionFailed : undefined;
     if (device.provider === 'relay') {
       if(!Object.hasOwn(session,'layout') || JSON.stringify(previous?.layout)===JSON.stringify(session.layout))value.layout=previous?.layout;
@@ -718,7 +727,7 @@ export class AgentHub {
   setRead(id: string, read: boolean, manual = false) {
     const row = this.sessions.get(id);
     if (!row || (row.unread === !read && (!manual || row.manualUnread || read))) return;
-    this.sessions.set(id, { ...row, unread: !read, manualUnread: !read && manual ? true : undefined,
+    this.sessions.set(id, { ...row, ...readingCompletion(row, !read), unread: !read, manualUnread: !read && manual ? true : undefined,
       completionFailed: read ? undefined : row.completionFailed, readVersion: (row.readVersion ?? 0) + 1 });
     this.emit();
   }
@@ -745,8 +754,8 @@ export class AgentHub {
     const turn = t.turn_id.startsWith('run:') ? t.turn_id + ':' + t.ordinal : t.turn_id;
     const failed = t.status === 'failed' || t.outcome === 'failed';
     const row = this.sessions.get(id);
-    if (!row || turn === row.completionId) return;
-    this.sessions.set(id, { ...row, unread: true, completionId: turn,
+    if (!row || turn === (row.lastCompletionId ?? row.completionId)) return;
+    this.sessions.set(id, { ...row, unread: true, completionId: turn, lastCompletionId: turn,
       completionFailed: failed || undefined, readVersion: (row.readVersion ?? 0) + 1 });
     this.emit();
   }

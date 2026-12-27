@@ -330,7 +330,7 @@ export class CodexClient {
     for (const id of this.credentials?.pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired');
     return !!this.credentials;
   }
-  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.activeTurns.clear(); this.connectionGeneration++; this.readStates.clear(); this.deferredRead.clear(); for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
+  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.activeTurns.clear(); this.connectionGeneration++; this.readStates.clear(); this.replacedReadRevisions.clear(); this.deferredRead.clear(); for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
   wake() { for (const stream of this.liveStreams) if (stream instanceof CodexRemoteStream) stream.wake(); }
   async logout() { this.generation++; this.suspend(); this.approvals.clear(); this.deviceAccess.clear(); this.usageDetails.clear(); this.consumerUsageCache.clear(); this.credentials = null; await this.io.save(null); }
   private async json(url: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -579,9 +579,12 @@ export class CodexClient {
         if (names.size > 256) names.delete(names.keys().next().value!);
         this.onTitle?.(device, p.threadId, p.threadName.trim());
       }
-      if (message.method === 'thread/deleted') names.delete(p?.threadId);
+      if (message.method === 'thread/deleted') {
+        names.delete(p?.threadId);
+        if (generation === this.connectionGeneration && p?.threadId) this.acceptReadState(device + ':' + p.threadId, undefined);
+      }
       if (generation === this.connectionGeneration && message.method === 'thread/readState/changed' && p?.threadId && p.readState) {
-        this.readStates.set(device + ':' + p.threadId, p.readState);
+        if (!this.acceptReadState(device + ':' + p.threadId, p.readState)) return;
         this.onReading?.(device, { type: 'read_state', session_id: p.threadId, unread: p.readState.firstUnread != null });
       }
       if (generation === this.connectionGeneration && message.method === 'turn/completed' && p?.threadId && p.turn?.id) {
@@ -673,11 +676,7 @@ export class CodexClient {
     const writes: Promise<unknown>[] = [];
     for (const t of threads) {
       const key = device + ':' + t.id;
-      if (this.readStates.get(key) === before.get(key)) {
-        const receipt = page.readStates?.[t.id];
-        if (receipt) this.readStates.set(key, receipt);
-        else this.readStates.delete(key);
-      }
+      if (this.readStates.get(key) === before.get(key)) this.acceptReadState(key, page.readStates?.[t.id]);
       // Offline changes are conditional on the exact receipt the person saw.
       // Never retry a conflict or acknowledge activity that arrived meanwhile.
       const deferred = this.deferredRead.get(key);
@@ -712,6 +711,19 @@ export class CodexClient {
     return codexSession(thread);
   }
   private readStates = new Map<string, any>();
+  // Codex can still return the exact pre-write receipt after confirming a
+  // change. Revisions are opaque. Only that one revision is known to be old.
+  private replacedReadRevisions = new Map<string, string>();
+  private isReplacedRead(key: string, revision: string | undefined) {
+    return revision != null && revision === this.replacedReadRevisions.get(key);
+  }
+  private acceptReadState(key: string, state: any) {
+    if (this.isReplacedRead(key, state?.revision)) return false;
+    if (!state || state.revision !== this.readStates.get(key)?.revision) this.replacedReadRevisions.delete(key);
+    if (state) this.readStates.set(key, state);
+    else this.readStates.delete(key);
+    return true;
+  }
   private deferredRead = new Map<string, { revision: string; read: boolean }>();
   deferRead(device: string, session: string, read: boolean) {
     const key = device + ':' + session, state = this.readStates.get(key);
@@ -855,8 +867,19 @@ export class CodexClient {
     this.deferredRead.delete(key);
     if (!state?.revision) return false;
     if (read && state.firstUnread === null) return true;
+    const generation = this.connectionGeneration;
     const result = await (await this.stream(device)).rpc('thread/readState/update', { threadId: session, expectedRevision: state.revision, operation: { type: read ? 'read' : 'unread' } });
-    if (this.readStates.get(key) === state) this.readStates.set(key, result.readState);
+    const current = this.readStates.get(key), confirmed = result.readState;
+    // The matching notification can precede the RPC response. A different
+    // live revision wins, even when its unread flag matches the previous one.
+    if (generation !== this.connectionGeneration || !current || !confirmed ||
+        (current.revision !== state.revision && current.revision !== confirmed.revision)) return true;
+    if (current.revision === state.revision) this.readStates.set(key, confirmed);
+    if (confirmed.revision != null && confirmed.revision !== state.revision) {
+      this.replacedReadRevisions.delete(key);
+      this.replacedReadRevisions.set(key, state.revision);
+      if (this.replacedReadRevisions.size > 256) this.replacedReadRevisions.delete(this.replacedReadRevisions.keys().next().value!);
+    }
     return true;
   }
   async namedWorkspaces(device: string) {
@@ -1489,6 +1512,7 @@ export class CodexClient {
           // thread. Apply them even during bootstrap so a subsequent read
           // receipt never uses the stale revision from thread/list.
           if (method === 'thread/readState/changed' && p.threadId && p.readState) {
+            if (this.isReplacedRead(device + ':' + p.threadId, p.readState.revision)) return;
             if (!session || session === p.threadId) onFrame({ session_id: p.threadId, agent_id: 'main', type: 'read_state', unread: p.readState.firstUnread != null });
             return;
           }
@@ -1564,8 +1588,8 @@ export class CodexClient {
           const [page, metadata] = await Promise.all([
             fresh ? { data: [], nextCursor: null } : readPage(),
             !fresh && this.subscriptions ? stream.rpc('thread/read', { threadId: session, includeTurns: false }).then(r => {
-              if (!stopped && !stream.isClosed && r.readState && this.readStates.get(receiptKey) === before) {
-                this.readStates.set(receiptKey, r.readState);
+              if (!stopped && !stream.isClosed && r.readState && this.readStates.get(receiptKey) === before
+                  && this.acceptReadState(receiptKey, r.readState)) {
                 this.onReading?.(device, { type: 'read_state', session_id: session, unread: r.readState.firstUnread != null });
               }
               return r.thread;

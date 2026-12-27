@@ -128,6 +128,82 @@ test('Codex reconnect applies only offline marks for the same device and the sam
   assert.equal(writes.length,1);
 });
 
+test('Codex ignores only the revision replaced by a confirmed read or manual reminder', async () => {
+  const old = { revision: 'old', firstUnread: { type: 'turn', turnId: 'first' } };
+  const read = { revision: 'read', firstUnread: null };
+  const manual = { revision: 'manual', firstUnread: { type: 'threadStart' } };
+  let listed: any = old;
+  const writes: string[] = [];
+  const stream: any = {
+    subscribe: () => () => {}, subscribeClose: () => () => {}, close() {},
+    async rpc(method: string, params: any) {
+      if (method === 'thread/list') return { data: [{ id: 's', updatedAt: 10 }], readStates: { s: { ...listed } } };
+      assert.equal(method, 'thread/readState/update');
+      writes.push(params.expectedRevision);
+      return { readState: params.operation.type === 'read' ? read : manual };
+    },
+  };
+  const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  const unread = async (device = 'one') => (await client.sessions(device)).items[0].unread;
+  assert.equal(await unread(), true);
+  await client.setRead('one', 's', true);
+  assert.equal(await unread(), false);
+  assert.equal(await unread('two'), true);
+  listed = read;
+  assert.equal(await unread(), false);
+  listed = old;
+  assert.equal(await unread(), false);
+  await client.setRead('one', 's', false);
+  listed = read;
+  assert.equal(await unread(), true);
+  listed = { revision: 'a-new-read', firstUnread: null };
+  assert.equal(await unread(), false);
+  listed = { ...old, revision: 'a-new-unread' };
+  assert.equal(await unread(), true);
+  assert.deepEqual(writes, ['old', 'read']);
+  await client.setRead('one', 's', true);
+  client.suspend();
+  assert.equal(await unread(), true);
+});
+
+test('Codex keeps newer live receipts when update replies and callbacks arrive out of order', async () => {
+  const old = { revision: 'old', firstUnread: { type: 'turn', turnId: 'one' } };
+  const read = { revision: 'confirmed', firstUnread: null };
+  const next = { revision: 'next', firstUnread: { type: 'turn', turnId: 'two' } };
+  for (const during of [read, next]) {
+    const listeners = new Set<(value: any) => void>();
+    const notify = (readState: any) => listeners.forEach(fn => fn({
+      method: 'thread/readState/changed', params: { threadId: 's', readState },
+    }));
+    const writes: string[] = [];
+    const stream: any = {
+      subscribe(fn: any) { listeners.add(fn); return () => listeners.delete(fn); }, subscribeClose: () => () => {},
+      async rpc(method: string, params: any) {
+        if (method === 'thread/list') return { data: [{ id: 's', updatedAt: 10 }], readStates: { s: { ...old } } };
+        assert.equal(method, 'thread/readState/update');
+        writes.push(params.expectedRevision);
+        if (writes.length === 1) notify({ ...during });
+        return { readState: read };
+      },
+    };
+    const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+    const notices: boolean[] = [];
+    client.onReading = (_device, frame) => notices.push(frame.unread);
+    await client.sessions('one');
+    await client.setRead('one', 's', true);
+    if (during === read) {
+      notify(old);
+      assert.deepEqual(notices, [false]);
+      assert.equal((await client.sessions('one')).items[0].unread, false);
+      listeners.forEach(fn => fn({ method: 'thread/deleted', params: { threadId: 's' } }));
+      assert.equal((await client.sessions('one')).items[0].unread, true);
+      notify(next);
+    }
+    await client.setRead('one', 's', true);
+    assert.deepEqual(writes, ['old', 'next']);
+  }
+});
+
 test('Codex title notices use the device stream without opening the named thread', () => {
   const client = new CodexClient({} as any);
   const titles: string[][] = [];

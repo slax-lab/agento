@@ -655,6 +655,7 @@ export class SessionSource {
                   data.patch.turns?.some(t => t.turn || t.items?.some(i => i.type === 'user_message')))) {
                 this.touch(id, promptChange(before, conversation.turns));
               }
+              const firstReceipt = data.received && !thread.received;
               if (data.received) thread.received = true;
               const wasLive = thread.live;
               thread.linkRevision = (thread.linkRevision || 0) + 1;
@@ -663,7 +664,7 @@ export class SessionSource {
               thread.mirror.update(thread,data);
               if (thread.live) this.recovery?.observe(id,conversation.turns);
               if (data.features) thread.rollback = data.features.rollback === true;
-              if (thread.received && (data.patch?.reset || data.patch?.order || data.patch?.turns?.some(t => t.head || t.turn))) {
+              if (thread.received && (firstReceipt || data.patch?.reset || data.patch?.order || data.patch?.turns?.some(t => t.head || t.turn))) {
                 const row = this.rows.get(id)?.row;
                 if (row?.unread) this.reading.update(id, row, thread.history);
               }

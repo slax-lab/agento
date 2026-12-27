@@ -161,6 +161,22 @@ export class DesktopHost {
   layout?: (keys: string[], native: boolean) => Promise<Session['layout'][]>;
   lead?: (key?: string, device?: string) => Promise<boolean>;
   pending?: (key: string) => Frame[];
+  // Layout can await the desktop while syncTitles already sends a live
+  // receipt. Refresh from the owning hub at delivery, never by comparing
+  // version numbers across host restarts. Native DSH owns its own receipts.
+  private currentSessions(device: string, items: Session[]) {
+    if (device === nativeDevice.id) return items.map(item => {
+      const state = this.native?.api.reading(item.id);
+      return state ? { ...item, unread: state.unread, manualUnread: state.manual, forwardedRead: state } : item;
+    });
+    const d = this.target(device);
+    const current: Session[] = [];
+    for (const item of items) {
+      const row = this.hub.findSession(JSON.stringify([d.provider, d.remoteId, item.id]));
+      if (row?.deviceId === device) current.push({ ...session(row), layout: item.layout });
+    }
+    return current;
+  }
   readonly index = new DesktopIndex((peer, device, items, removed) => {
     const scope = this.relay.scope(peer);
     if (!scope) return;
@@ -168,7 +184,7 @@ export class DesktopHost {
     if (target?.online)
       this.relay.event(
         'desktop.index',
-        { provider: target.provider, targetId: target.targetId, items, removed },
+        { provider: target.provider, targetId: target.targetId, items: this.currentSessions(device, items), removed },
         peer,
       );
   });
@@ -446,9 +462,10 @@ export class DesktopHost {
         }
         return items;
       };
-      const items = await read();
+      const rows = await read();
       if (!activeDevices(this.relay.scope(peer) ?? { deviceIds: [], write: false }).includes(d.id))
         throw Error('共享已撤销');
+      const items = p.index === 1 ? this.currentSessions(d.id, rows) : rows;
       if (p.index === 1) this.index.subscribe(peer, d.id, read, items);
       const more = !native && this.hub.listingIncomplete(d.id);
       return { items, has_more: more, ...(more && { next_page_token: 'more' }) };

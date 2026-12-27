@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentReading } from '../src/read-state.mjs';
-import { sessionId } from '../src/history.mjs';
+import { History, sessionId } from '../src/history.mjs';
 import { SessionSource } from '../src/host.mjs';
 import { AgentHub, type HubAdapter } from '@agento/core/hub';
 import { BackgroundConnections } from '@agento/core/background-connections';
@@ -322,4 +322,88 @@ test('a repeated old history patch cannot roll a forwarded completion back to an
   reading.update(id, row, history);
   await reading.mark(assert.fail, id, { type: 'acknowledge', throughTurn: 13 });
   assert.deepEqual(calls, [{ key: 'remote', read: true, readVersion: 8, acknowledge: true }]);
+});
+
+for (const trigger of ['list', 'read_state', 'manual', 'background', 'relay'] as const) {
+  test('a paginated conversation can clear a ' + trigger + ' reminder after an older completion was read', async () => {
+    const source = new SessionSource({ emit() {} });
+    const provider = trigger === 'relay' ? 'relay' : 'codex';
+    const hub = new AgentHub({ [provider]: adapter }, snap => source.updateIndex(snap));
+    await hub.restore();
+    await hub.refresh();
+    const [row] = hub.snapshot().sessions;
+    const id = sessionId(row.id);
+    const current = () => hub.session(row.id);
+    const forwarded = (version: number, unread: boolean) => hub.observeReading(row.id, {
+      type: 'read_state', unread, forwardedRead: { version, unread, completion: 'prior' },
+    });
+    hub.observeReading(row.id, ended('prior'));
+    if (trigger === 'relay') forwarded(1, false);
+    else hub.setRead(row.id, true);
+    switch (trigger) {
+      case 'list':
+        hub.upsert(hub.device(row.deviceId), { id: row.remoteId, title: 'B', updated_at: row.updatedAt, unread: true });
+        break;
+      case 'background':
+        hub.activity(row.id, true);
+        hub.upsert(hub.device(row.deviceId), { id: row.remoteId, title: 'B', updated_at: row.updatedAt, activity: 'idle' });
+        break;
+      case 'read_state': hub.observeReading(row.id, { type: 'read_state', unread: true }); break;
+      case 'manual': hub.setRead(row.id, false, true); break;
+      case 'relay': forwarded(2, true); break;
+    }
+    const history = new History(current());
+    const turns = Array.from({ length: 6 }, (_, ordinal) => ({
+      turn_id: 'turn-' + ordinal, ordinal, status: 'ended',
+      items: [{ item_id: 'reply-' + ordinal, type: 'assistant_message', text: 'reply' }],
+    }));
+    history.update({ received: true, patch: { reset: { turns, hasMore: true, agentId: 'main', interactions: [] } } });
+    const throughTurn = history.numbers.get('turn-5');
+    assert.equal(throughTurn, 1000005);
+    const reading = source.reading;
+    reading.update(id, current(), history);
+    assert.equal(reading.records.get(id).completedTurn, throughTurn);
+    source.call = async (_: string, p: any) => {
+      assert.equal(p.readVersion, current().readVersion);
+      hub.setRead(p.key, p.read);
+    };
+    await reading.mark(assert.fail, id, { type: trigger === 'manual' ? 'read' : 'acknowledge', throughTurn });
+    assert.equal(current().unread, false);
+    hub.observeReading(row.id, ended('prior'));
+    assert.equal(current().unread, false);
+    hub.observeReading(row.id, ended('new'));
+    reading.update(id, current(), history);
+    await reading.mark(assert.fail, id, { type: 'acknowledge', throughTurn });
+    assert.equal(current().unread, true, 'old transcript must not acknowledge a new completion');
+  });
+}
+
+test('an upgraded manual reminder uses the loaded page even when the body was cached before receipt', async t => {
+  const row = { id: 'legacy', deviceId: 'mac', provider: 'kimi', title: 'Chat', updatedAt: '2026-01-02',
+    unread: true, manualUnread: true, completionId: 'missing-on-this-page', readVersion: 15 };
+  const id = sessionId(row.id);
+  const snapshot = { devices: [{ id: 'mac', access: 'ready', status: 'online', name: 'Mac' }], sessions: [row] };
+  let event!: (name: string, data: any) => void;
+  const calls: unknown[] = [];
+  const source = new SessionSource({ emit() {} }, ((notify: typeof event) => {
+    event = notify;
+    return { call: async (name: string, data: unknown) => {
+      if (name === 'index') return snapshot;
+      if (name === 'readState') calls.push(data);
+    }, close() {} };
+  }) as any);
+  t.after(() => source.close());
+  await source.start();
+  const lease = source.acquire(id);
+  await lease.thread.watch;
+  const turns = [{ turn_id: 'visible', ordinal: 0, status: 'ended',
+    items: [{ item_id: 'reply', type: 'assistant_message', text: 'reply' }] }];
+  event('dshChat', { key: row.id, received: false, patch: { reset: { turns, hasMore: true, interactions: [] } } });
+  event('dshChat', { key: row.id, received: true, live: true });
+  const throughTurn = lease.thread.history.numbers.get('visible');
+  assert.equal(throughTurn, 1000000);
+  assert.equal(source.reading.records.get(id).completedTurn, throughTurn);
+  await source.reading.mark(assert.fail, id, { type: 'read', throughTurn });
+  assert.deepEqual(calls, [{ key: row.id, read: true, readVersion: 15 }]);
+  lease.done();
 });

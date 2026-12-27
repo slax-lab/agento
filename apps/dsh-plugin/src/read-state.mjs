@@ -38,7 +38,9 @@ export class AgentReading {
       if (number) {
         // Reconnects can replay the old tail more than once before the
         // completed turn arrives. Keep the fence through every stale patch.
-        const pending = row.completionId && !row.completionId.startsWith('run:') && !history.numbers.has(row.completionId);
+        // Manual reminders can outlive the referenced turn in legacy caches.
+        // Only a newly announced completion needs its own transcript event.
+        const pending = !row.manualUnread && row.completionId && !row.completionId.startsWith('run:') && !history.numbers.has(row.completionId);
         completedTurn = pending ? Math.max(completedTurn, number + 1) : number;
       } else if (changed) completedTurn++;
       else if (!row.manualUnread) completedTurn ||= 1;
