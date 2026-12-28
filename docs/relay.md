@@ -52,7 +52,7 @@ WebSocket 首帧认证，令牌不放在 URL。服务器只接受空 Origin 或�
 部署在 `ssh txgz`（Debian，x86_64）：
 
 - Docker Compose 目录 `/opt/agent-connect-relay`，容器 `agent-connect-relay`，只监听宿主机 `127.0.0.1:8787`，`restart: unless-stopped`，只读根文件系统、去除全部 capability、内存 512 MB。状态保存在 `agent-connect-relay_relay-data` 卷。
-- 当前镜像为 `agent-connect-relay:20261212T142114Z-92c22aacfbfe`，上一版 `20261201T060924Z-5990a2e91785` 保留用于回滚。
+- 当前镜像为 `agent-connect-relay:20261228T045909Z-099e1735ea28`，上一版 `20261212T142114Z-92c22aacfbfe` 保留用于回滚。
 - 版本目录 `releases/<版本>/` 保存 Linux 静态二进制、`Dockerfile`（即 `apps/relay/Dockerfile.runtime`）、`compose.yaml` 与 `release.json`（SHA-256）。
 - 部署前备份在 `backups/<时间>/`：`.env`、`compose.yaml`、`relay-data.tar`（状态卷）和 `previous-image`。
 - Nginx：`/etc/nginx/sites-available/agent-connect-api.lixapi.cn.conf`，模板 `apps/relay/deploy/nginx.conf`。证书由 `agent-connect-certbot-renew.timer` 续签，部署钩子重载 Nginx。
