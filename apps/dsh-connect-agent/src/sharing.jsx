@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { Plus, Trash2, ShieldCheck, Bot, RefreshCw, ChevronDown } from 'lucide-react';
 import { BotSetup } from './bot.jsx';
-import { ApiSettings } from './api-settings.jsx';
 import { botReplies } from './permissions.mjs';
 const permissions = {
   chat: '与 Agent 对话',
@@ -33,9 +32,9 @@ function Rights({ allow, change, keys = Object.keys(permissions) }) {
 
 // Each capability is a card. Turn one on, then open it for its settings.
 // Only a card with settings to show looks and acts like it can be opened.
-function Capability({ title, summary, on, toggle, disabled = false, open: initial = false, configureOff = false, children }) {
+function Capability({ title, summary, on, toggle, disabled = false, open: initial = false, children }) {
   const [open, setOpen] = useState(initial);
-  const expandable = !!children && (on !== false || !toggle || configureOff);
+  const expandable = !!children && (on !== false || !toggle);
   const shown = open && expandable;
   const heading = (
     <>
@@ -71,49 +70,6 @@ function Capability({ title, summary, on, toggle, disabled = false, open: initia
       </div>
       {shown && <div className="kb-cap-body">{children}</div>}
     </section>
-  );
-}
-
-// One switch covers the whole host. A model on a credential selects the share.
-export function ExternalAccess({ rpc, run, shareId, open = false }) {
-  const [state, set] = useState();
-  useEffect(() => {
-    let active = true;
-    rpc('agentApi', { op: 'list' }).then(
-      (v) => active && set(v),
-      (e) => active && set({ error: e.message || '无法读取外部接入设置' }),
-    );
-    return () => { active = false; };
-  }, [rpc]);
-  const call = (input, done) => run(async () => {
-    const { token, ...next } = await rpc('agentApi', input);
-    set(next);
-    done?.(token);
-  });
-  if (!state) return null;
-  const hint = state.error || (!state.shares
-    ? '请更新 toagent 后重新打开设置。'
-    : !state.available
-      ? '请更新 Agento 并连接中转服务器。'
-      : state.enabled
-        ? '修改模型名称和调用权限 · ' + state.tokens.length + ' 个凭证'
-        : '为所有共享 Agent 开放 MCP 和 OpenAI 兼容接口');
-  return (
-    <Capability
-      title="外部 Agent 接入"
-      open={open}
-      summary={hint}
-      on={!!state.enabled}
-      disabled={(!state.available || !state.shares) && !state.enabled}
-      toggle={(enabled) => call({ op: 'enable', enabled })}
-      configureOff
-    >
-      <div className="kb-line">
-        <small>此处的开关和凭证修改立即生效，适用于本机所有共享 Agent。</small>
-        <button onClick={() => call({ op: 'list' })}><RefreshCw size={14} />刷新</button>
-      </div>
-      {state.shares && <ApiSettings {...{ state, call, shareId }} />}
-    </Capability>
   );
 }
 
@@ -257,7 +213,6 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           </fieldset>
         )}
       </div>
-      {!fresh && <ExternalAccess rpc={rpc} run={run} shareId={entry.id} />}
       {v.enabled ? (
         <>
           <BotSetup

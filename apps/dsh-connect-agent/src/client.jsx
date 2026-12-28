@@ -41,7 +41,9 @@ import {
   ChevronRight,
   ArrowLeft,
 } from 'lucide-react';
-import { ExternalAccess, Sharing } from './sharing.jsx';
+import { Sharing } from './sharing.jsx';
+import { AgentAccess } from './api-settings.jsx';
+import accessCss from './access.css';
 import { BoardView, ChatLinks, Origin } from './board.jsx';
 export const inject = ['slots', 'uiWorkspace', 'sessions', 'sidebarRight', 'sidebarRightTabs'];
 const badStatus = (x) =>
@@ -164,147 +166,103 @@ function GitHubSettings({ data, run, close }) {
     </>
   );
 }
-function Settings(props) {
-  const { data } = props;
-  const [page, choose] = useState(props.initial || '');
+const agentPage = (page) => page === 'agents' || page === 'shares' || page.startsWith('share:');
+
+function Provider({ name, glyph: Glyph, title, hint, enabled, status, inactive = '未启用', onClick, children }) {
+  const warning = enabled && badStatus(status);
+  return (
+    <button className={'kb-provider ' + name} onClick={onClick}>
+      <span><Glyph size={19} /></span>
+      <div>
+        <b>{title}</b>
+        {hint && <small>{hint}</small>}
+        {enabled && status && status !== '已启用' && (
+          <small className={warning ? 'warn' : ''}>{status}</small>
+        )}
+        {children}
+      </div>
+      <small className={'kb-provider-state ' + (enabled ? (warning ? 'warn' : 'enabled') : '')}>
+        <i />{enabled ? (warning ? '需处理' : '已启用') : inactive}
+      </small>
+      <ChevronRight size={16} />
+    </button>
+  );
+}
+
+export function Settings(props) {
+  const { data, initial, run } = props;
+  const [page, choose] = useState(initial);
   const shares = (data.shares || []).filter((x) => x.config.account || x.bot.dm);
-  const entry =
-    page === 'share:new' ? { id: 'new', bot: {}, config: {} } : shares.find((x) => page === 'share:' + x.id);
+  const entry = page === 'share:new' ? { id: 'new', bot: {}, config: {} } : shares.find((x) => page === 'share:' + x.id);
   useEffect(() => {
     document.querySelector('.kb dialog[open]')?.scrollTo(0, 0);
   }, [page]);
-  if (page)
+  if (page === 'agents' || page === 'shares') {
+    return (
+      <AgentAccess rpc={rpc} run={run} initial={page} openShare={() => choose('share:new')}>
+        <div className="kb-api-bar">
+          <b>共享 Agent <span>{shares.length}</span></b>
+          <button className="kb-major" onClick={() => choose('share:new')}>
+            <Plus size={15} />添加共享 Agent
+          </button>
+        </div>
+        {shares.length ? (
+          <div className="kb-source-list">
+            {shares.map(({ id, config, bot }) => {
+              const state = data.botStatus?.[id];
+              return (
+                <Provider key={id} name="sharing" glyph={Bot}
+                  title={config.name || bot.botName || bot.profile || '默认机器人'}
+                  hint={[bot.profile || '默认机器人', config.label, config.model].filter(Boolean).join(' · ')}
+                  status={state?.message} enabled={config.enabled} inactive={bot.dm ? '仅收私信' : '已停用'}
+                  onClick={() => choose('share:' + id)}>
+                  {state?.feedback && <small className="warn">{state.feedback}</small>}
+                  {badStatus(state?.sharing) && <small className="warn">{state.sharing}</small>}
+                </Provider>
+              );
+            })}
+          </div>
+        ) : <p>添加共享 Agent，为飞书机器人选择运行设备、模型和成员权限。</p>}
+      </AgentAccess>
+    );
+  }
+  if (page) {
+    const sharing = page.startsWith('share:');
+    const back = () => choose(sharing ? 'shares' : '');
     return (
       <>
-        <button className="kb-back" onClick={() => choose('')}>
-          <ArrowLeft size={15} />
-          数据源
+        <button className="kb-back" onClick={back}>
+          <ArrowLeft size={15} />{sharing ? '共享 Agent' : '数据源'}
         </button>
         {page === 'github' ? (
           <GitHubSettings {...props} />
         ) : ['inbox', 'replies', 'comments', 'enableSync'].includes(page) ? (
           <PersonalSettings {...props} initial={page} />
-        ) : page === 'models' ? (
-          <>
-            <h2 className="kb-api-page"><Bot size={19} />模型名称与权限</h2>
-            <ExternalAccess rpc={rpc} run={props.run} shareId={shares.find((s) => s.config.enabled)?.id ?? ''} open />
-          </>
-        ) : page.startsWith('share:') ? (
+        ) : sharing ? (
           entry ? (
-            <Sharing
-              {...props}
-              {...{ rpc, Toggle, entry }}
-              close={props.initial?.startsWith('share:') ? props.close : () => choose('')}
-            />
-          ) : (
-            <p>此共享 Agent 已移除。</p>
-          )
+            <Sharing {...props} {...{ rpc, Toggle, entry }} close={initial.startsWith('share:') ? props.close : back} />
+          ) : <p>此共享 Agent 已移除。</p>
         ) : (
           <FeishuSettings {...props} initial={page} />
         )}
       </>
     );
-  const items = [
-    [
-      'feishu',
-      Send,
-      '飞书群监控',
-      '将指定群中命中关键词的消息收进看板',
-      monitoring(data.settings),
-      data.status.message,
-    ],
-    [
-      'inbox',
-      Inbox,
-      '个人收件箱',
-      '飞书任务、群里 @ 我的消息和收到的私聊',
-      data.inbox?.enabled,
-      data.status.inbox,
-    ],
-    [
-      'github',
-      GitPullRequest,
-      'GitHub',
-      '指派给我的 Issue 和待评审的 PR',
-      data.github?.enabled,
-      data.status.github,
-    ],
-  ];
+  }
   return (
     <>
-      <h2>
-        <Database size={19} />
-        数据源
-      </h2>
-
+      <h2 className="kb-sources-title"><Database size={20} />数据源</h2>
       <div className="kb-source-list">
-        {items.map(([id, Glyph, title, hint, enabled, state]) => (
-          <button key={id} className={'kb-provider ' + id} onClick={() => choose(id)}>
-            <span>
-              <Glyph size={21} />
-            </span>
-            <div>
-              <div className="kb-source-heading">
-                <b>{title}</b>
-                <small className={enabled ? (badStatus(state) ? 'warn' : 'enabled') : ''}>
-                  {enabled ? state || '已启用' : '未启用'}
-                </small>
-              </div>
-              <small>{hint}</small>
-            </div>
-            <ChevronRight size={17} />
-          </button>
-        ))}
+        <Provider name="feishu" glyph={Send} title="飞书群监控" hint="收取指定群中命中关键词的消息"
+          enabled={monitoring(data.settings)} status={data.status.message} onClick={() => choose('feishu')} />
+        <Provider name="inbox" glyph={Inbox} title="个人收件箱" hint="同步飞书任务、私聊和群内提及"
+          enabled={data.inbox?.enabled} status={data.status.inbox} onClick={() => choose('inbox')} />
+        <Provider name="github" glyph={GitPullRequest} title="GitHub" hint="同步指派给我的 Issue 和待评审的 PR"
+          enabled={data.github?.enabled} status={data.status.github} onClick={() => choose('github')} />
       </div>
-      <div className="kb-source-heading kb-share-heading">
-        <b>共享 Agent</b>
-        {shares.length > 0 && (
-          <button onClick={() => choose('models')}>模型名称与权限<ChevronRight size={15} /></button>
-        )}
-        <button onClick={() => choose('share:new')} aria-label="添加共享 Agent">
-          <Plus size={15} />
-          添加
-        </button>
-      </div>
-      {shares.length ? (
-        <div className="kb-source-list">
-          {shares.map(({ id, config, bot }) => {
-            const state = data.botStatus?.[id];
-            return (
-              <button key={id} className="kb-provider sharing" onClick={() => choose('share:' + id)}>
-                <span>
-                  <Bot size={21} />
-                </span>
-                <div>
-                  <div className="kb-source-heading">
-                    <b>{config.name || bot.botName || bot.profile || '默认机器人'}</b>
-                    <small className={config.enabled ? (badStatus(state?.message) ? 'warn' : 'enabled') : ''}>
-                      {config.enabled ? state?.message || '已启用' : bot.dm ? '仅收私信' : '已停用'}
-                    </small>
-                  </div>
-                  <small>
-                    {[bot.profile || '默认机器人', config.label, config.model].filter(Boolean).join(' · ')}
-                  </small>
-                  {state?.feedback && <small className="warn">{state.feedback}</small>}
-                  {badStatus(state?.sharing) && <small className="warn">{state.sharing}</small>}
-                </div>
-                <ChevronRight size={17} />
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <small>为不同的飞书机器人分别配置设备、模型和成员权限。</small>
-      )}
-      <h3>插件管理</h3>
-      <Toggle label="在插件页显示批量更新" value={data.batchUpdate !== false}
-        onChange={enabled => props.run(async () => {
-          await rpc('batchUpdate',{enabled});
-          window.dispatchEvent(new Event('toagent-updates'));
-        })}/>
     </>
   );
 }
+
 const defaults = {
   tasks: true,
   readComments: true,
@@ -1618,7 +1576,7 @@ function Panel({ ctx }) {
   }, [view, collapsed, searchCollapsed, data.cards, search, filter]);
   const slide = (sign) =>
     grid.current?.scrollBy({
-      left: sign * ((grid.current.querySelector('.kb-col:not(.mini)')?.offsetWidth || 310) + 16),
+      left: sign * ((grid.current.querySelector('.kb-col:not(.mini)')?.offsetWidth || 232) + 12),
       behavior: 'smooth',
     });
   async function refresh(wait = false, signal) {
@@ -1759,9 +1717,12 @@ function Panel({ ctx }) {
         <button className="kb-connect" onClick={() => open('settings')}>
           <Database size={16} />
           数据源
-          {(data.shares?.some((x) => x.bot.enabled) || data.inbox?.enabled || data.github?.enabled) && (
+          {(monitoring(data.settings) || data.inbox?.enabled || data.github?.enabled) && (
             <i className={Object.values(data.status).some(badStatus) ? 'warn' : 'on'} />
           )}
+        </button>
+        <button className="kb-connect" onClick={() => open('agents')}>
+          <Bot size={16} /> Agent 接入
         </button>
         <button className="kb-major" onClick={() => add('todo')}>
           <Plus size={16} />
@@ -1887,7 +1848,7 @@ function Panel({ ctx }) {
       {detail && (
         <dialog
           ref={dialog}
-          aria-label={detail === 'chats' ? '任务对话' : detail === 'rules' ? '自动处理' : typeof detail === 'string' ? '数据源' : '任务'}
+          aria-label={detail === 'chats' ? '任务对话' : detail === 'rules' ? '自动处理' : typeof detail !== 'string' ? '任务' : agentPage(detail) ? 'Agent 接入' : '数据源'}
           onCancel={(e) => {
             e.preventDefault();
             if (!busy) close();
@@ -1938,7 +1899,7 @@ export function apply(ctx) {
   const updates = registerUpdates(ctx,rpc);
   ctx.effect(() => {
     const el = document.createElement('style');
-    el.textContent = css + updates;
+    el.textContent = css + accessCss + updates;
     document.head.appendChild(el);
     return () => el.remove();
   });

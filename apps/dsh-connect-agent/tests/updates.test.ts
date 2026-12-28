@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { renderClient } from './render-client';
 import assert from 'node:assert/strict';
 import { checkUpdates, installUpdates } from '../src/updates.mjs';
 
@@ -84,4 +85,77 @@ test('restoring an interrupted batch checks the installed versions without retry
     rows.map((r: any) => r.status || 'error'),
     ['已安装', 'error', 'error'],
   );
+});
+
+test('only an update owner receives the toagent detail switch, even with the toolbar hidden', async () => {
+  const { client, render } = await renderClient();
+
+  const slots = new Map<string, { key?: string; render: () => unknown }>();
+  let grant!: () => Generator<() => void>;
+  const scope = {
+    remote: { pluginManager: {} },
+    remoteAccess: {
+      whenAccess(permission: string, register: typeof grant) {
+        assert.equal(permission, 'pluginManager/updateBundle');
+        grant = register;
+      },
+    },
+    slots: {
+      inject: (_name: string, register: () => void) => register(),
+      register({ name, key }: { name: string; key?: string }, render: () => unknown) {
+        slots.set(name, { key, render });
+        return () => slots.delete(name);
+      },
+    },
+  };
+  const ctx = { inject: (_services: string[], init: (s: typeof scope) => void) => init(scope) };
+  client.apply({
+    ...ctx,
+    effect: () => {},
+    slots: { inject: () => {} },
+  });
+  assert.equal(slots.size, 0);
+  const dispose = [...grant()];
+  const settings = slots.get('plugins.bundle.config')!;
+  assert.equal(settings.key, 'dsh-connect-agent');
+  const page = render(settings.render());
+  assert.match(page, /role="switch"/);
+  assert.match(page, /aria-label="显示批量更新"/);
+  assert.equal(render(slots.get('shell.overlay')!.render()), '');
+  for (const release of dispose) release();
+  assert.equal(slots.size, 0);
+});
+
+test('revoking update access during version checks prevents the entire remaining batch', async () => {
+  const controller = new AbortController();
+  const rows = ['first', 'second'].map((name) => ({ name, from: '1', to: '2', selected: true }));
+  let installs = 0;
+  const manager = {
+    async listBundles() {
+      controller.abort();
+      return { ok: true, value: rows.map(({ name }) => ({ name, version: '1', installed: true, update: 'registry' })) };
+    },
+    async updateBundle() { installs++; },
+  };
+  await installUpdates(manager, rows, controller.signal, () => {});
+  assert.equal(installs, 0);
+});
+
+test('board sources, Agent access and the shared Agent directory stay separate even with active plugins', async () => {
+  const { client, element, render } = await renderClient();
+  const data = {
+    settings: {}, status: {}, batchUpdate: true,
+    shares: [{ id: 'alpha', bot: {}, config: { account: 'a', enabled: true, name: '共享助理' } }],
+  };
+  const page = (initial: string) => render(element(client.Settings, { initial, data }));
+  const sources = page('');
+  for (const source of ['飞书群监控', '个人收件箱', 'GitHub']) assert.ok(sources.includes(source));
+  assert.doesNotMatch(sources, /批量更新|插件管理|共享助理|共享 Agent|模型与权限/);
+  const access = page('agents');
+  for (const section of ['模型与权限', '共享 Agent', '接入指南', '调用记录']) assert.ok(access.includes(section));
+  assert.doesNotMatch(access, /数据源|批量更新|插件管理/);
+  const shares = page('shares');
+  assert.match(shares, /共享助理/);
+  assert.match(shares, /添加共享 Agent/);
+  assert.doesNotMatch(shares, /数据源|批量更新|插件管理/);
 });

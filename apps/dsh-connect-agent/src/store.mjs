@@ -442,7 +442,6 @@ export class Board {
   snapshot() {
     return {
       revision: this.revision,
-      batchUpdate: !this.setting('interface').hideBatchUpdate,
       rules: rules(this),concurrency:this.setting('automation').concurrency||1,
       cards: this.list(),
       shares: this.shares(),
