@@ -951,7 +951,7 @@
   z-index: 3;
   background: var(--bg);
 }
-.kb dialog:has(.kb-share-footer) {
+.kb dialog:has(.kb-share-footer, .kb-api-page) {
   width: min(680px, 100vw - 36px);
 }
 .kb .kb-pair {
@@ -1579,6 +1579,7 @@
   text-overflow: ellipsis;
 }
 .kb .kb-share-heading {
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
   padding: 14px 10px 0;
 }
@@ -1604,7 +1605,7 @@
   font-size: 14px;
   margin-top: 4px;
 }
-.kb dialog:has(.kb-share-footer) :is(.kb-pair > label, select, .kb-line > input) {
+.kb dialog:has(.kb-share-footer, .kb-api-page) :is(.kb-pair > label, select, .kb-line > input) {
   min-width: 0;
   max-width: 100%;
 }

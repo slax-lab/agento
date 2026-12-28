@@ -75,7 +75,7 @@ function Capability({ title, summary, on, toggle, disabled = false, open: initia
 }
 
 // One switch covers the whole host. A model on a credential selects the share.
-function ExternalAccess({ rpc, run, shareId }) {
+export function ExternalAccess({ rpc, run, shareId, open = false }) {
   const [state, set] = useState();
   useEffect(() => {
     let active = true;
@@ -96,11 +96,12 @@ function ExternalAccess({ rpc, run, shareId }) {
     : !state.available
       ? '请更新 Agento 并连接中转服务器。'
       : state.enabled
-        ? '所有共享 Agent 共用此开关 · ' + state.tokens.length + ' 个凭证'
+        ? '修改模型名称和调用权限 · ' + state.tokens.length + ' 个凭证'
         : '为所有共享 Agent 开放 MCP 和 OpenAI 兼容接口');
   return (
     <Capability
       title="外部 Agent 接入"
+      open={open}
       summary={hint}
       on={!!state.enabled}
       disabled={(!state.available || !state.shares) && !state.enabled}
@@ -256,6 +257,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           </fieldset>
         )}
       </div>
+      {!fresh && <ExternalAccess rpc={rpc} run={run} shareId={entry.id} />}
       {v.enabled ? (
         <>
           <BotSetup
@@ -318,7 +320,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
           )}
           <div className="kb-pair">
             <label>
-              模型
+              运行模型
               <select
                 value={v.model || ''}
                 disabled={!caps}
@@ -555,7 +557,6 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
       ) : (
         <small>停用将停止此 Agent 的消息监听和回复，保留配置和历史任务。</small>
       )}
-      {!fresh && <ExternalAccess rpc={rpc} run={run} shareId={entry.id} />}
       {removing && <small role="alert">移除此共享 Agent？本地任务、飞书应用和历史会话都会保留。</small>}
       <footer className="kb-share-footer">
         {fresh ? (

@@ -145,11 +145,35 @@ function TokenEditor({ initial, shares, shareId, save, close }) {
   );
 }
 
+function RenameModel({ token, from, call, close }) {
+  const [value, setValue] = useState(from);
+  const model = value.trim();
+  const issue = modelIssue(token.models.map((m) => m.model === from ? { ...m, model } : m));
+  const save = () => call({ op: 'rename', id: token.id, from, model }, close);
+  return (
+    <div className="kb-api-editor">
+      <label>
+        对外模型名
+        <input autoFocus maxLength={100} value={value} onFocus={(e) => e.target.select()}
+          onChange={(e) => setValue(e.target.value)} spellCheck={false} />
+      </label>
+      {issue ? <small role="alert">{issue}</small> :
+        <small>保存后请在调用端使用新名称。原 KEY、共享 Agent 和权限保持不变。</small>}
+      <div className="kb-line">
+        <button onClick={close}>取消</button>
+        <button className="kb-major" disabled={!!issue || from === model} onClick={save}>保存名称</button>
+      </div>
+    </div>
+  );
+}
+
 export function ApiSettings({ state, call, shareId }) {
   const { tokens, shares, enabled } = state;
   const [editing, edit] = useState(null);
   const [revoking, revoke] = useState(null);
   const [issued, show] = useState();
+  const [renaming, rename] = useState(null);
+  const changing = !!editing || !!issued || !!revoking || !!renaming;
   const save = (input) => call(input, (token) => {
     if (token) show({ name: input.name, token });
     edit(null);
@@ -168,7 +192,7 @@ export function ApiSettings({ state, call, shareId }) {
       <small>中转服务器可读取请求内容。请仅向可信调用方发放凭证。</small>
       <div className="kb-line">
         <b>访问凭证 · {tokens.length}</b>
-        <button disabled={!!editing || !!issued || !!revoking || tokens.length >= 32} onClick={() => edit('new')}>
+        <button disabled={changing || tokens.length >= 32} onClick={() => edit('new')}>
           <Plus size={14} />新建凭证
         </button>
       </div>
@@ -190,22 +214,25 @@ export function ApiSettings({ state, call, shareId }) {
               </>
             ) : (
               <>
-                <button disabled={!!editing || !!issued || !!revoking} onClick={() => edit(t.id)}>编辑</button>
-                <button disabled={!!editing || !!issued || !!revoking} onClick={() => revoke(t.id)}>吊销</button>
+                <button disabled={changing} onClick={() => edit(t.id)}>编辑模型和权限</button>
+                <button disabled={changing} onClick={() => revoke(t.id)}>吊销</button>
               </>
             )}
           </div>
           {editing === t.id ? editor(t) : (
             <>
               {t.models.map(({ model, shareId, allow }) => {
+                if (renaming?.id === t.id && renaming.from === model)
+                  return <RenameModel key={model} token={t} from={model} call={call} close={() => rename(null)} />;
                 const share = shares.find((s) => s.id === shareId);
                 return (
                   <div className="kb-line" key={model}>
                     <code>{model}</code>
                     <CopyButton value={model} label="模型名" />
+                    <button disabled={changing} onClick={() => rename({ id: t.id, from: model })}>改名</button>
                     <small role={share?.enabled ? undefined : 'alert'}>
                       → {share ? share.name + (share.enabled ? '' : '（已停用）') : '已移除'} · {allow.includes('execute') ? '对话和执行' : '对话'}
-                      {share?.enabled && share.runtimePermission && ' · ' + share.runtimePermission}
+                      {allow.includes('execute') && share?.enabled && share.runtimePermission && ' · ' + share.runtimePermission}
                     </small>
                   </div>
                 );

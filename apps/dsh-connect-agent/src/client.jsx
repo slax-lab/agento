@@ -41,7 +41,7 @@ import {
   ChevronRight,
   ArrowLeft,
 } from 'lucide-react';
-import { Sharing } from './sharing.jsx';
+import { ExternalAccess, Sharing } from './sharing.jsx';
 import { BoardView, ChatLinks, Origin } from './board.jsx';
 export const inject = ['slots', 'uiWorkspace', 'sessions', 'sidebarRight', 'sidebarRightTabs'];
 const badStatus = (x) =>
@@ -184,6 +184,11 @@ function Settings(props) {
           <GitHubSettings {...props} />
         ) : ['inbox', 'replies', 'comments', 'enableSync'].includes(page) ? (
           <PersonalSettings {...props} initial={page} />
+        ) : page === 'models' ? (
+          <>
+            <h2 className="kb-api-page"><Bot size={19} />模型名称与权限</h2>
+            <ExternalAccess rpc={rpc} run={props.run} shareId={shares.find((s) => s.config.enabled)?.id ?? ''} open />
+          </>
         ) : page.startsWith('share:') ? (
           entry ? (
             <Sharing
@@ -253,6 +258,9 @@ function Settings(props) {
       </div>
       <div className="kb-source-heading kb-share-heading">
         <b>共享 Agent</b>
+        {shares.length > 0 && (
+          <button onClick={() => choose('models')}>模型名称与权限<ChevronRight size={15} /></button>
+        )}
         <button onClick={() => choose('share:new')} aria-label="添加共享 Agent">
           <Plus size={15} />
           添加

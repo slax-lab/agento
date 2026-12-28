@@ -38,7 +38,7 @@
 
 ## 外部 Agent 接入（MCP 与 OpenAI 兼容接口）
 
-在共享 Agent 设置中打开「外部 Agent 接入」，为每个调用方生成凭证。凭证仅显示一次，看板只保存哈希。一个凭证可添加最多 16 个模型名，分别绑定共享 Agent 和调用权限。编辑模型时可以保留原凭证。旧凭证仍通过 `shared-agent` 调用默认 Agent。接入地址和示例可直接复制，请求需携带 `Authorization: Bearer <凭证>`。
+在看板「数据源 → 模型名称与权限」里，点击模型旁的「改名」，保存后在调用端改用新名称。原凭证、共享 Agent 和权限保持不变。首次使用时，打开「外部 Agent 接入」，为每个调用方生成凭证。凭证仅显示一次，看板只保存哈希。一个凭证可添加最多 16 个模型名，分别绑定共享 Agent 和调用权限。编辑模型时可以保留原凭证。旧凭证仍通过 `shared-agent` 调用默认 Agent。接入地址和示例可直接复制，请求需携带 `Authorization: Bearer <凭证>`。
 
 - **OpenAI 兼容接口**。用设置中以 `/openai/v1` 结尾的 Base URL，调用 `GET /models` 查询可用模型。向 `POST /chat/completions` 发送 `model` 和 `messages`。只有一条新消息且不带会话 ID 时会新建对话。要续聊，将响应头 `X-Conversation-Id` 原样传回，或填写请求体 `conversation_id`。未传 ID 时，只有完整历史（含回复）唯一匹配才会复用原对话。切换模型、权限或工作区会另开会话。
 - **MCP**。使用以 `/mcp` 结尾的 Streamable HTTP 地址。默认使用第一个模型，工具参数 `model` 可以选择其他模型。`ask` 传 `conversation` 续聊。超过 40 秒先返回任务号，调用 `get_result` 查询进度和结果。

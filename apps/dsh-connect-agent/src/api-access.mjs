@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { maxApiModels, modelIssue } from './api-models.mjs';
+import { maxApiModels, modelIssue, renamedModels } from './api-models.mjs';
 
 const KEY = 'agentApi';
 const AUDIT = 'agentApi/audit';
@@ -38,7 +38,13 @@ export function listApi(b) {
 export function manageApi(b, input) {
   const cfg = apiSettings(b);
   if (input.op === 'enable') b.set(KEY, { ...cfg, enabled: input.enabled === true });
-  else if (input.op === 'create' || input.op === 'update') {
+  else if (input.op === 'rename') {
+    const token = cfg.tokens.find((t) => t.id === input.id);
+    if (!token) throw Error('凭证已吊销，请刷新');
+    token.models = renamedModels(routes(token), input.from, input.model);
+    delete token.allow;
+    b.set(KEY, cfg);
+  } else if (input.op === 'create' || input.op === 'update') {
     const name = String(input.name || '').trim().slice(0, 60);
     if (!name) throw Error('请填写调用方名称');
     const rows = input.op === 'create' ? routes(input) : input.models;

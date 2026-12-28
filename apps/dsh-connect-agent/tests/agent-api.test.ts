@@ -265,3 +265,24 @@ test('recreating the default Agent cannot inherit the removed share’s keys', a
   assert.ok((await call(api, chat, 'ask', { question: 'not allowed' })).isError);
   assert.equal(calls.length, 1);
 });
+
+test('rename changes the published model ID in place without restoring a stale grant or replacing the key', async (t) => {
+  const { b, api, calls, chat } = setup(t);
+  const { id, hash } = b.setting('agentApi').tokens[0];
+  const rename = (from: string, model: string) =>
+    manageApi(b, { op: 'rename', id, from, model, shareId: 'other', allow: ['execute'] });
+  assert.throws(() => rename('shared-agent', 'bad name'));
+  const result = rename('shared-agent', '团队/问答-01');
+  assert.equal(result.token, undefined);
+  assert.equal(b.setting('agentApi').tokens[0].hash, hash);
+  assert.throws(() => rename('shared-agent', 'stale'), /刷新/);
+  assert.deepEqual(JSON.parse((await request(api, chat, null)).body).data.map((m: any) => m.id), ['团队/问答-01']);
+  assert.equal((await request(api, chat, { model: 'shared-agent', messages: [user('no')] })).status, 404);
+  const current = await complete(api, chat, { model: '团队/问答-01', messages: [user('yes')] });
+  assert.equal(current.body.model, '团队/问答-01');
+  assert.equal(calls[0].config.deviceId, 'd1');
+  assert.deepEqual(calls[0].speaker.permissions, ['chat']);
+  const list = JSON.parse((await mcp(api, chat, { id: 1, method: 'tools/list' })).body);
+  assert.deepEqual(list.result.tools[0].inputSchema.properties.model.enum, ['团队/问答-01']);
+  assert.ok((await call(api, chat, 'review_pr', { model: '团队/问答-01', pr: '1' })).isError);
+});
