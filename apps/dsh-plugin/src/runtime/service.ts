@@ -7,6 +7,8 @@ import { canRewind, checkAttachments } from '@agento/core/session-controls';
 import { artifactRoute, projectOptions, sourceAgent } from '@agento/core/agent-profiles';
 import { DesktopAgent, DesktopHost } from './desktop';
 import { relayServer } from '@agento/transport/protocol';
+import type { IngressRequest } from '@agento/transport/host';
+import { notAvailable, streamAgentApi } from './agent-ingress';
 import { registerProviders } from './providers';
 import { workspaceRoots, workspaceName } from '@agento/core/project-folders';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -254,7 +256,14 @@ const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as P
     save: (key, value) => { if (!pool.get(key)?.loaded) saveTranscript(key, value); },
   }, prepareConversation,phoneSnapshot);
 export const interactionState = relayWorkspace.interactions;
+// The shared Agent's public API. Toagent turns it on and authenticates callers.
+let agentIngress = false;
+const agentApi = (request: IngressRequest, write: (frame: any) => void, signal: AbortSignal) =>
+  phoneBridge.action && agentIngress
+    ? streamAgentApi(phoneBridge.action, request, write, signal)
+    : Promise.resolve(notAvailable(write));
 const relay: RelayHost = new RelayHost({
+  ingress: { enabled: () => agentIngress, request: agentApi },
   random: () => randomBytes(32).toString('base64url'),
   load: () => platformCall('load', { provider: 'relay' }),
   save: value => platformCall('save', { provider: 'relay', value }),
@@ -1029,6 +1038,7 @@ async function command(method: string, p: any, recheck?: () => void) {
       void hub.refresh(true);
       return true;
     case 'relayPair': relay.pair(); return null;
+    case 'agentIngress': agentIngress = p.enabled === true; relay.setIngress(agentIngress); return { hostId: relay.hostId ?? null };
     case 'relayRevoke': await relay.revoke(p.deviceId); return null;
     case 'relayDisable': await relay.disable(); return null;
     case 'cloudProjects': {

@@ -158,6 +158,10 @@ export function managementActions(source) {
 }
 export function bridge(source, method, input, fallback) {
   if (method === 'desktopDisconnect') return disconnectDesktop(source, input.id);
+  if (method === 'agentApi' || method === 'agentApiPoll' || method === 'agentApiCancel') {
+    if (!source.agentApi) return method === 'agentApi' ? { status: 404, headers: { 'Content-Type': 'application/json' }, body: '{"error":"not_available"}' } : { chunks: [], done: true };
+    return source.agentApi[{ agentApi: 'request', agentApiPoll: 'poll', agentApiCancel: 'cancel' }[method]](method === 'agentApi' ? input.request : input);
+  }
   if (method === 'desktopLayout') return sidebarMetadata(source, input);
   if (method === 'desktopDSH') return localDSH(source, input);
   if (method === 'desktopAutomation') return onThisHost(source, input);

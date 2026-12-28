@@ -47,21 +47,27 @@ type relay struct {
 	tickets                map[string]ticket
 	rates                  map[string]rate
 	connections            map[*peer]bool
+	ingress                map[string]*exchange
+	published              map[string]bool
 	closed                 bool
 	trustProxy             bool
 	autoRegistration       bool
 }
 type envelope struct {
-	Type     string          `json:"type"`
-	ID       string          `json:"id,omitempty"`
-	Peer     string          `json:"peer,omitempty"`
-	DeviceID string          `json:"deviceId,omitempty"`
-	Method   string          `json:"method,omitempty"`
-	Params   json.RawMessage `json:"params,omitempty"`
-	Result   json.RawMessage `json:"result,omitempty"`
-	Error    string          `json:"error,omitempty"`
-	Event    string          `json:"event,omitempty"`
-	Data     json.RawMessage `json:"data,omitempty"`
+	Type     string            `json:"type"`
+	ID       string            `json:"id,omitempty"`
+	Peer     string            `json:"peer,omitempty"`
+	DeviceID string            `json:"deviceId,omitempty"`
+	Method   string            `json:"method,omitempty"`
+	Params   json.RawMessage   `json:"params,omitempty"`
+	Result   json.RawMessage   `json:"result,omitempty"`
+	Error    string            `json:"error,omitempty"`
+	Event    string            `json:"event,omitempty"`
+	Data     json.RawMessage   `json:"data,omitempty"`
+	Status   int               `json:"status,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Chunk    string            `json:"chunk,omitempty"`
+	Enabled  bool              `json:"enabled,omitempty"`
 }
 type peer struct {
 	conn             *websocket.Conn
@@ -110,7 +116,7 @@ func (p *peer) write() {
 	}
 }
 func newRelay(file, key string) (*relay, error) {
-	r := &relay{file: file, registrationHash: digest(key), records: map[string]*hostRecord{}, hosts: map[string]*peer{}, mobiles: map[string]map[string]*peer{}, tickets: map[string]ticket{}, rates: map[string]rate{}, connections: map[*peer]bool{}}
+	r := &relay{file: file, registrationHash: digest(key), records: map[string]*hostRecord{}, hosts: map[string]*peer{}, mobiles: map[string]map[string]*peer{}, tickets: map[string]ticket{}, rates: map[string]rate{}, connections: map[*peer]bool{}, ingress: map[string]*exchange{}, published: map[string]bool{}}
 	if file != "" {
 		data, err := os.ReadFile(file)
 		if err == nil {
@@ -180,6 +186,7 @@ func (r *relay) handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/hosts/{host}", r.retire)
 	mux.HandleFunc("POST /v1/pair", r.pair)
 	mux.HandleFunc("GET /v1/socket", r.socket)
+	mux.HandleFunc("/v1/agents/{host}/{rest...}", r.ingressRequest)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		// React Native's iOS WebSocket includes a same-origin header. Accept it
@@ -211,6 +218,8 @@ func (r *relay) handler() http.Handler {
 		limit := 60
 		if req.URL.Path == "/v1/hosts/auto" {
 			ip, limit = "enroll:"+ip, 3
+		} else if strings.HasPrefix(req.URL.Path, "/v1/agents/") {
+			ip, limit = "agents:"+ip, 120
 		}
 		v := r.rates[ip]
 		if v.Until.IsZero() {
@@ -457,6 +466,7 @@ func (r *relay) socket(w http.ResponseWriter, req *http.Request) {
 		if previous := r.hosts[p.host]; previous != nil {
 			previous.close()
 		}
+		r.closeIngress(p.host)
 		r.hosts[p.host] = p
 		p.send(map[string]any{"type": "ready"})
 		r.sendDevices(p.host)
@@ -524,6 +534,7 @@ func (r *relay) detach(p *peer) {
 	delete(r.connections, p)
 	if p.owner && r.hosts[p.host] == p {
 		delete(r.hosts, p.host)
+		r.closeIngress(p.host)
 		for key, t := range r.tickets {
 			if t.Host == p.host {
 				delete(r.tickets, key)
@@ -578,6 +589,14 @@ func (r *relay) route(p *peer, e envelope) {
 				}
 			}
 			r.sendDevices(p.host)
+		case "ingress":
+			if e.Enabled {
+				r.published[p.host] = true
+			} else {
+				r.closeIngress(p.host)
+			}
+		case "http.head", "http.data", "http.end":
+			r.ingressFrame(p, e)
 		case "event", "response":
 			if e.Peer == "" && e.Type == "event" {
 				for _, m := range r.mobiles[p.host] {

@@ -2,6 +2,8 @@
 // with deterministic Agent adapters. Never reads user accounts or runs tools.
 import assert from 'node:assert/strict';
 import { Board } from '../apps/dsh-connect-agent/src/store.mjs';
+import { agentApi as sharedApi, manageApi } from '../apps/dsh-connect-agent/src/agent-api.mjs';
+import { streamAgentApi } from '../apps/dsh-plugin/src/runtime/agent-ingress';
 import { boardAutomation } from '../apps/dsh-connect-agent/src/config.mjs';
 import { configure } from '../apps/dsh-connect-agent/src/automation.mjs';
 import { onThisHost } from '../apps/dsh-plugin/src/management.mjs';
@@ -110,7 +112,8 @@ let saved: any = null, hostState: RelayHostState | undefined, workspace: RelayWo
 if (preview) { saved = JSON.parse(await readFile(previewFile, 'utf8').catch(() => 'null')); if (saved && saved.server !== server) throw new Error('Preview server changed; use the original server to preserve pairing'); }
 const clients = { codex: agent('Codex'), kimi: agent('Kimi') };
 const hub = new AgentHub(clients, snapshot => workspace?.snapshot(snapshot));
-const host: RelayHost = new RelayHost({ random, load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
+let ingressOn = false, ingressAction: ((method: string, input: any) => Promise<any>) | undefined;
+const host: RelayHost = new RelayHost({ ingress: { enabled: () => ingressOn, request: (r, w, signal) => streamAgentApi(ingressAction!, r, w, signal, 50) }, random, load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
   join: peer => {if(!host.scope(peer))workspace.join(peer);},
   leave: peer => {desktopHost.leave(peer);workspace.leave(peer);},
   command: (peer, method, params) => host.scope(peer)?desktopHost.request(peer,method,params):workspace.command(peer, method, params),
@@ -576,6 +579,35 @@ try {
     console.log('PASS: mixed grants across a single connection isolate sends, approvals, restores and Kanban.');
     console.log('PASS: one pairing, independent agents with the same session ID, concurrent sends, read-only and revoke.');
     console.log('PASS: scoped desktop pairing, read-only rejection, create, stream and revocation.');
+  }
+  {
+    // External Agents reach the shared Agent over MCP and the OpenAI-compatible API.
+    const b = new Board(':memory:');
+    b.set('sharing', { enabled: true, deviceId: 'd1', cwd: '/w' });
+    const fake = { isolatedChat: true, async ask(o: any) {
+      o.created({ sessionId: o.previous || 'api-' + random().slice(0, 8), cwd: o.previousCwd || '/w' });
+      o.status('执行中'); await new Promise(r => setTimeout(r, 300)); return '共享 Agent：' + o.text;
+    } };
+    const life = new AbortController();
+    const api = (sharedApi as any)(b, { agent: () => fake, signal: life.signal });
+    manageApi(b, { op: 'enable', enabled: true });
+    const token = (manageApi as any)(b, { op: 'create', name: 'smoke' }).token;
+    ingressAction = async (method, input) => method === 'agentApi' ? api.request(input.request) : method === 'agentApiPoll' ? api.poll(input) : api.cancel(input);
+    const base = server + '/v1/agents/' + saved.hostId;
+    assert.equal((await fetch(base + '/mcp', { method: 'POST', body: '{}' })).status, 404, 'closed until published');
+    ingressOn = true; host.setIngress(true); await new Promise(r => setTimeout(r, 200));
+    const post = (path: string, body: any, auth = token) => fetch(base + path, { method: 'POST', headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'tka_' + 'x'.repeat(43))).status, 401);
+    const tools = await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
+    assert.ok(tools.result.tools.some((x: any) => x.name === 'review_pr'));
+    const asked = await (await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ask', arguments: { question: '你好' } } })).json();
+    assert.match(asked.result.content[0].text, /^共享 Agent：你好/);
+    const sse = await (await post('/openai/v1/chat/completions', { model: 'shared-agent', stream: true, messages: [{ role: 'user', content: '流式' }] })).text();
+    assert.match(sse, /reasoning_content/); assert.match(sse, /共享 Agent：流式/); assert.ok(sse.trim().endsWith('data: [DONE]'));
+    const plain = await (await post('/openai/v1/chat/completions', { model: 'shared-agent', messages: [{ role: 'user', content: '普通' }] })).json();
+    assert.equal(plain.choices[0].message.content, '共享 Agent：普通');
+    ingressOn = false; host.setIngress(false); life.abort(); b.db.close();
+    console.log('PASS: relay ingress, MCP tools and OpenAI-compatible streaming to the shared Agent.');
   }
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);
   await host.configure(''); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');

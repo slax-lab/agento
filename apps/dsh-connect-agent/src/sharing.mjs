@@ -13,7 +13,7 @@ export function isolatedAgent(agent) {
 }
 
 // Keep retired checkouts reserved after a reset or a permission change.
-function reserve(b, config, { sessionId, cwd }, previous, channel) {
+export function reserve(b, config, { sessionId, cwd }, previous, channel) {
   const sessionOnly = !!channel && config.sessionOnly;
   if (!sessionId || !cwd?.startsWith('/') || (cwd === config.cwd) !== !!sessionOnly)
     throw Error('未确认共享会话目录');

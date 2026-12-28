@@ -17,6 +17,7 @@ import { destinations, editWithTarget, analyze } from './recommend.mjs';
 import { followRuns } from './tracking.mjs';
 import { cleanCheckouts, cleanTaskCheckouts } from './checkout-cleanup.mjs';
 import { watchSessions } from './watching.mjs';
+import { agentApi, apiSettings, manageApi } from './agent-api.mjs';
 import { runBoardTool, registerBoardTool, linkedTo, boardTool as boardToolSchema } from './board-tool.mjs';
 import { removeCheckouts } from './checkouts.mjs';
 import { launch, bind, fail, catalog, runAutomation, newChat } from './runner.mjs';
@@ -100,6 +101,35 @@ export function apply(ctx) {
       boardToolSchema,
     }));
   });
+  // External agents reach the shared Agent through the Agento relay.
+  const api = agentApi(b, { agent, signal: life.signal });
+  let apiHandle,
+    apiHost = null;
+  const syncApi = async () => {
+    const connect = ctx.get('agentConnect');
+    if (apiSettings(b).enabled && !apiHandle && connect?.registerAgentApi) {
+      apiHandle = await connect.registerAgentApi(api);
+      apiHost = apiHandle.hostId;
+    } else if (!apiSettings(b).enabled && apiHandle) {
+      apiHandle.dispose();
+      apiHandle = undefined;
+    }
+  };
+  const apiState = (extra = {}) => {
+    const base = apiHost && 'https://agent-connect-api.lixapi.cn/v1/agents/' + apiHost;
+    return {
+      ...extra,
+      available: !!ctx.get('agentConnect')?.registerAgentApi,
+      ...(base && { mcp: base + '/mcp', openai: base + '/openai/v1', model: 'shared-agent' }),
+    };
+  };
+  ctx.inject(['agentConnect'], (scope) => {
+    void syncApi().catch(() => {});
+    scope.effect(() => () => {
+      apiHandle?.dispose();
+      apiHandle = undefined;
+    });
+  });
   async function conversations(signal) {
     // Task numbers are local to a board. Only deduplicate by session identity.
     const chats = new Map();
@@ -160,6 +190,11 @@ export function apply(ctx) {
         return b.sendReply(v.id, v.rev, v.text);
       case 'boardTool':
         return boardTool(v.args, v.caller);
+      case 'agentApi': {
+        const result = manageApi(b, v);
+        await syncApi();
+        return apiState(result);
+      }
       case 'sessionTasks': {
         if (typeof v.sessionId !== 'string' || !v.sessionId) throw Error('请选择对话');
         const cards = b.list();

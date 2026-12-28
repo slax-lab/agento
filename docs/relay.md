@@ -21,6 +21,10 @@
 - 手机只在当前配对的内存中保留最近切出的 8 条对话预览，每条最多 12 轮。解除配对或收到撤销通知会清空预览。手机不把对话正文写入本地文件。
 - 短暂切到后台时尝试保留连接 20 秒。断线时仍可阅读已显示的消息，恢复后自动重新订阅。待审批项以重连后收到的内容为准，已发出的写入不自动重放。没有推送通知。
 
+## 共享 Agent 公开入口
+
+`/v1/agents/<主机 ID>/<路径>` 把公开 HTTP 请求经主机现有的 WebSocket 转给 Mac，用于 toagent 的 MCP 和 OpenAI 兼容接口。默认关闭：主机发送 `{"type":"ingress","enabled":true}` 后才可访问，主机断线或重连都会关闭，需要重新发送。中转只转发 `Authorization`、`Content-Type`、`Accept`、`Mcp-Protocol-Version`、`Last-Event-Id` 请求头和最多 1 MB 的请求体，只回传 `Content-Type`、`Cache-Control`、`WWW-Authenticate`、`Mcp-Protocol-Version`。每台主机最多同时 8 个请求，每个来源 IP 每分钟 120 次。60 秒内没有响应头返回 504，开始响应后 150 秒无数据断开，调用方离开时通知主机取消。调用方凭证由 Mac 上的 toagent 校验，中转不保存。这些请求不经过 ac2 加密，中转能看到内容。Nginx 需为该路径单独设置 1 MB 请求体、1 小时读取超时并关闭缓冲，见 `apps/relay/deploy/nginx.conf`。
+
 ## 同步方式
 
 Mac 为每台手机记录已发送的内容，只推送差异：会话列表发变化的行（`sessions`），对话发变化的轮次、条目和流式追加的文本（`chat.patch`）。手机保留未变化的对象，流式回复时只重绘当前轮次。补丁与手机本地状态不符时，手机发 `sync` 请求完整重发。手机先发 `sync` 声明支持增量。请求完整快照时也使用相同的加密通道。

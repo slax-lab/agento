@@ -1445,6 +1445,20 @@ export function apply(ctx) {
       source.phoneBoard=fn;
       return ()=>{if(source.phoneBoard===fn)source.phoneBoard=undefined};
     },
+    // Toagent's MCP and OpenAI-compatible API, reachable through the relay.
+    async registerAgentApi(api){
+      source.agentApi=api;
+      await source.start();
+      const {hostId}=await source.call('agentIngress',{enabled:true});
+      return {
+        hostId,
+        dispose:()=>{
+          if(source.agentApi!==api)return;
+          source.agentApi=undefined;
+          void source.call('agentIngress',{enabled:false}).catch(()=>{});
+        },
+      };
+    },
     async prepareCheckout({deviceId,cwd,additionalDirs,model}){
       await source.start();
       const out=await source.call('newWorktree',{deviceId,cwd,additionalDirs,model});

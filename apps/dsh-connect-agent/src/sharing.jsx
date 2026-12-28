@@ -73,6 +73,98 @@ function Capability({ title, summary, on, toggle, disabled = false, open: initia
   );
 }
 
+// Other people's Agents call this shared Agent over MCP or as an OpenAI-
+// compatible model, through the Agento relay. Each caller gets its own token.
+function ExternalAccess({ rpc, run }) {
+  const [state, set] = useState();
+  const [name, setName] = useState('');
+  const [execute, setExecute] = useState(false);
+  const [token, setToken] = useState('');
+  const call = (input) => run(async () => set(await rpc('agentApi', input)));
+  useEffect(() => {
+    rpc('agentApi', { op: 'list' }).then(set, () => set({ available: false }));
+  }, [rpc]);
+  if (!state) return null;
+  const copy = (text) => navigator.clipboard?.writeText(text);
+  return (
+    <Capability
+      title="外部 Agent 接入"
+      summary={state.enabled ? '别人的 Agent 可以用 MCP 或 OpenAI 接口调用' : '经 Agento 中转开放 MCP 和 OpenAI 兼容接口'}
+      on={state.enabled}
+      disabled={!state.available}
+      toggle={(enabled) => call({ op: 'enable', enabled })}
+    >
+      {!state.available && <small>请先更新 Agento，并在「设备配对」中连接中转服务器。</small>}
+      {state.mcp && (
+        <div className="kb-api-urls">
+          <label>
+            MCP 地址
+            <input readOnly value={state.mcp} onFocus={(e) => e.target.select()} />
+          </label>
+          <label>
+            OpenAI Base URL（模型 {state.model}）
+            <input readOnly value={state.openai} onFocus={(e) => e.target.select()} />
+          </label>
+        </div>
+      )}
+      {state.enabled && !state.mcp && <small>中转服务器未连接，暂时无法生成地址。</small>}
+      <small>请求经中转明文转发到这台电脑。只把凭证发给信任的人，执行权限会在独立工作树里运行代码。</small>
+      {state.tokens?.map((t) => (
+        <div key={t.id} className="kb-line kb-api-token">
+          <span>
+            {t.name} · {t.allow.includes('execute') ? '可执行' : '仅对话'}
+            {t.lastUsed ? ' · 最近 ' + new Date(t.lastUsed).toLocaleString() : ''}
+          </span>
+          <button onClick={() => call({ op: 'revoke', id: t.id })}>
+            <Trash2 size={14} />
+            吊销
+          </button>
+        </div>
+      ))}
+      {token && (
+        <div className="kb-api-urls">
+          <label>
+            新凭证（只显示这一次）
+            <input readOnly value={token} onFocus={(e) => e.target.select()} />
+          </label>
+          <button onClick={() => copy(token)}>复制</button>
+        </div>
+      )}
+      <div className="kb-line">
+        <input placeholder="调用方名称，例如：前端组" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+        <label>
+          <input type="checkbox" checked={execute} onChange={(e) => setExecute(e.target.checked)} />
+          允许执行
+        </label>
+        <button
+          disabled={!name.trim()}
+          onClick={() =>
+            run(async () => {
+              const next = await rpc('agentApi', { op: 'create', name, allow: execute ? ['execute'] : [] });
+              setToken(next.token);
+              setName('');
+              set(next);
+            })
+          }
+        >
+          <Plus size={14} />
+          新建凭证
+        </button>
+      </div>
+      {!!state.audit?.length && (
+        <details>
+          <summary>最近调用</summary>
+          {state.audit.slice(0, 20).map((a, i) => (
+            <small key={i} className="kb-api-audit">
+              {new Date(a.at).toLocaleString()} · {a.caller} · {a.kind} · {a.status} · {a.seconds}s · {a.text}
+            </small>
+          ))}
+        </details>
+      )}
+    </Capability>
+  );
+}
+
 export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
   const fresh = entry.id === 'new';
   const [busy, pending] = useState(false);
@@ -512,6 +604,7 @@ export function Sharing({ ctx, rpc, run, close, Toggle, entry }) {
       ) : (
         <small>停用将停止此 Agent 的消息监听和回复，保留配置和历史任务。</small>
       )}
+      {!fresh && !entry.id && <ExternalAccess rpc={rpc} run={run} />}
       {removing && <small role="alert">移除此共享 Agent？本地任务、飞书应用和历史会话都会保留。</small>}
       <footer className="kb-share-footer">
         {fresh ? (

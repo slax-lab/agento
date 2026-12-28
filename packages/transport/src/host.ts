@@ -6,6 +6,12 @@ import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevic
 import { grantedDevices, type DesktopGrant as Grant } from './desktop-grant';
 export { grantedDevices };
 type HostCredentials = { pendingRevokes?: string[]; paired?: RelayDevice[]; grants?:Record<string,Grant>; server: string; hostId: string; token: string; enabled: boolean; push?: Record<string, string>; deviceKeys?: Record<string, string> };
+export type IngressRequest = { method: string; path: string; query: string; headers: Record<string, string>; body: string };
+export type IngressFrame = { type: 'http.head' | 'http.data' | 'http.end'; id: string; status?: number; headers?: Record<string, string>; chunk?: string };
+export type Ingress = {
+  enabled(): boolean;
+  request(request: IngressRequest, write: (frame: Omit<IngressFrame, 'id'>) => void, signal: AbortSignal): Promise<void>;
+};
 export type RelayHostState = { desktop?: Grant; server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
@@ -36,7 +42,36 @@ export class RelayHost {
     socket(url: string): RelaySocket; changed(state: RelayHostState): void;
     join(peer: string): void; leave(peer: string): void;
     command(peer: string, method: string, params: any): Promise<any>;
+    ingress?: Ingress;
   }) {}
+  // Public requests for the shared Agent. They are not paired devices and are
+  // not encrypted end to end; the plugin authenticates each caller itself.
+  private exchanges = new Map<string, AbortController>();
+  setIngress(enabled: boolean) {
+    if (this.state.connected) try { this.transport?.send({ type: 'ingress', enabled }); } catch { /* resent on ready */ }
+  }
+  private exchange(m: RelayMessage) {
+    const transport = this.transport, id = m.id;
+    if (!this.io.ingress || !transport || typeof id !== 'string' || id.length > 100 || this.exchanges.has(id)) return;
+    const write = (frame: Omit<IngressFrame, 'id'>) => {
+      if (transport !== this.transport || !this.exchanges.has(id)) return;
+      try { transport.send({ ...frame, id }); } catch { this.exchanges.get(id)?.abort(); }
+    };
+    if (this.exchanges.size >= 16) {
+      const busy = new AbortController(); this.exchanges.set(id, busy);
+      write({ type: 'http.head', status: 429, headers: { 'Content-Type': 'application/json' } });
+      write({ type: 'http.data', chunk: '{"error":"busy"}' });
+      write({ type: 'http.end' }); this.exchanges.delete(id);
+      return;
+    }
+    const abort = new AbortController();
+    this.exchanges.set(id, abort);
+    const p = m.params || {};
+    void this.io.ingress.request({ method: String(m.method || ''), path: String(p.path || ''), query: String(p.query || ''),
+      headers: p.headers && typeof p.headers === 'object' ? p.headers : {}, body: typeof p.body === 'string' ? p.body : '' }, write, abort.signal)
+      .catch(() => write({ type: 'http.head', status: 500, headers: { 'Content-Type': 'application/json' } }))
+      .finally(() => { write({ type: 'http.end' }); this.exchanges.delete(id); });
+  }
   private publish(values: Partial<RelayHostState>) { this.state = { ...this.state, ...values }; this.io.changed(this.state); }
   async restore(connect = true) {
     const saved = (await this.io.load()) || undefined, server = relayServer();
@@ -81,6 +116,8 @@ export class RelayHost {
   }
   private disconnect() { this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
   private clearPeers() {
+    for (const abort of this.exchanges.values()) abort.abort();
+    this.exchanges.clear();
     this.pairing = this.grant = undefined;
     this.ticketKey = undefined;
     for (const peer of this.peers) this.drop(peer);
@@ -148,6 +185,9 @@ export class RelayHost {
     }); transport.start();
   }
   private receive(m: RelayMessage) {
+    if (m.type === 'ready' && this.io.ingress?.enabled()) this.setIngress(true);
+    if (m.type === 'http') { this.exchange(m); return; }
+    if (m.type === 'http.cancel' && typeof m.id === 'string') { this.exchanges.get(m.id)?.abort(); return; }
     if (m.type === 'ticket' && validSecret(m.ticket)) {
       if (!this.pairing) return;
       this.grant = this.pairing.grant;

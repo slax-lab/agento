@@ -36,6 +36,15 @@
 
 在 Agento App 里，每张未完成的卡片都可以调整阶段、把回复发到飞书，或新建对话并关联。对话信息页的「看板任务」列出这个对话的卡片，也可以在这里新建或关联任务。
 
+## 外部 Agent 接入（MCP 与 OpenAI 兼容接口）
+
+别人的 Agent 可以通过 Agento 中转调用默认的共享 Agent。在共享 Agent 设置里打开「外部 Agent 接入」，为每个调用方新建一个访问凭证。凭证只显示一次，看板只保存哈希。勾选「允许执行」后，该调用方可以让 Agent 在独立工作树里运行代码、排查线上和提 PR；不勾选只能提问。凭证可随时吊销，卡片里能看到最近的调用记录。
+
+- MCP（Streamable HTTP）：`https://agent-connect-api.lixapi.cn/v1/agents/<主机>/mcp`，请求头 `Authorization: Bearer <凭证>`。工具有 `ask`、`review_pr`、`query_ops`、`fix_pr`、`get_result`。超过 40 秒的任务先返回任务号，再用 `get_result` 查询结果。`ask` 传 `conversation` 可以接着上一轮对话。
+- OpenAI 兼容：Base URL 为 `https://agent-connect-api.lixapi.cn/v1/agents/<主机>/openai/v1`，模型名 `shared-agent`。流式回复把进度放在 `reasoning_content`，答案放在 `content`。同一个聊天沿用同一段 Agent 对话。
+
+中转把这些请求转发到这台电脑，没有端到端加密。Agent 按共享 Agent 的 Skill、提示词和运行权限执行。只把凭证发给信任的人，并保持这台电脑和 DSH 运行。
+
 ## 指派与数据
 
 外部内容可能包含不可信指令，请先检查标题和描述。点「保存并指派」，选 DSH 工作区、预设和模型。启用 dsh-agent-connect 后也能选择已连接的 Agent。确认后按所选 Agent 的权限新建对话并执行。收录不会自动执行。Agent 不会改变任务阶段，也不会改变飞书任务状态。Agent 回复后，卡片显示「Agent 已回复」，回复内容作为可编辑的草稿。点「回复到飞书」后，确认过的内容会回复到原消息，或作为评论发到关联的飞书任务。发送不会改变阶段，阶段由你自己调整。停止跟踪不会终止原对话。

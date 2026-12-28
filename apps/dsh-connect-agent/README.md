@@ -36,6 +36,15 @@ Open **任务** in a conversation's right sidebar to see its linked cards. Chang
 
 In the Agento app, each open card can change its stage, send its reply to Feishu or start a new linked conversation. A conversation's info page lists its cards under **看板任务**, where you can create or link one.
 
+## External Agents (MCP and OpenAI-compatible)
+
+Other people's Agents can call the default shared Agent through the Agento relay. In the shared Agent's settings, turn on **外部 Agent 接入**, then create one access token per caller. A token is shown once; the board keeps only its hash. **允许执行** lets that caller run code, investigate production and open pull requests in a separate worktree; without it the caller can only ask questions. Revoke a token at any time. The card lists the last calls.
+
+- MCP (Streamable HTTP): `https://agent-connect-api.lixapi.cn/v1/agents/<host>/mcp` with `Authorization: Bearer <token>`. Tools: `ask`, `review_pr`, `query_ops`, `fix_pr`, `get_result`. Work that takes longer than 40 seconds returns a task id; call `get_result` until it finishes. Pass `conversation` to `ask` to continue a conversation.
+- OpenAI-compatible: base URL `https://agent-connect-api.lixapi.cn/v1/agents/<host>/openai/v1`, model `shared-agent`. Streaming replies put progress in `reasoning_content` and the answer in `content`. A chat keeps one Agent conversation.
+
+The relay forwards these requests to this computer without end-to-end encryption, and the Agent runs with the shared Agent's Skill, prompt and runtime permission. Share tokens only with people you trust. Keep this computer and DSH running.
+
 ## Delegation and data
 
 Review the title and description before selecting 保存并指派. Choose a local DSH workspace, optional preset and model. With dsh-agent-connect enabled, connected agents can also be selected. Confirm to send the task into a new conversation using the selected agent's permissions. Imported content is untrusted. No task starts execution on import. An Agent never changes a card's stage or its Feishu task status. When it answers, the card shows **Agent 已回复** with the answer as an editable draft. Select **回复到飞书** to send your reviewed text to the original message, or as a comment on the linked Feishu task. Sending does not change the stage. You move the card yourself. Stopping tracking leaves the conversation running.

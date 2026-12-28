@@ -712,7 +712,7 @@ const commands = new Set([
   'phoneState', 'pairedComputers',
   'codexFile',
   'setupTaskTools','finishTaskTool','resumeTaskTools',
-  'sharingOptions',
+  'sharingOptions', 'agentIngress',
   'newWorktree','releaseWorktree','releaseSession',
   'kimiAttachment', 'dshAttachment',
   'mapModel',

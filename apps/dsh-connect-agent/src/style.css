@@ -2034,3 +2034,25 @@
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+.kb .kb-api-urls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kb .kb-api-urls label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kb .kb-api-urls input {
+  font: 12px ui-monospace, monospace;
+}
+.kb .kb-api-token span {
+  overflow-wrap: anywhere;
+}
+.kb .kb-api-audit {
+  display: block;
+  overflow-wrap: anywhere;
+}
