@@ -12,6 +12,17 @@ export type Ingress = {
   enabled(): boolean;
   request(request: IngressRequest, write: (frame: Omit<IngressFrame, 'id'>) => void, signal: AbortSignal): Promise<void>;
 };
+// A relay data frame holds at most 1 MiB of UTF-8. Keep pairs of UTF-16
+// surrogates together so JSON serialization cannot corrupt non-BMP text.
+function* ingressChunks(text: string) {
+  for (let i = 0; i < text.length;) {
+    let end = Math.min(i + 256 * 1024, text.length);
+    if (end < text.length && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end--;
+    yield text.slice(i, end);
+    i = end;
+  }
+}
+
 export type RelayHostState = { desktop?: Grant; server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
@@ -47,30 +58,49 @@ export class RelayHost {
   // Public requests for the shared Agent. They are not paired devices and are
   // not encrypted end to end; the plugin authenticates each caller itself.
   private exchanges = new Map<string, AbortController>();
+  private abortExchanges() {
+    for (const abort of this.exchanges.values()) abort.abort();
+    this.exchanges.clear();
+  }
   setIngress(enabled: boolean) {
+    if (!enabled) this.abortExchanges();
     if (this.state.connected) try { this.transport?.send({ type: 'ingress', enabled }); } catch { /* resent on ready */ }
   }
-  private exchange(m: RelayMessage) {
-    const transport = this.transport, id = m.id;
-    if (!this.io.ingress || !transport || typeof id !== 'string' || id.length > 100 || this.exchanges.has(id)) return;
-    const write = (frame: Omit<IngressFrame, 'id'>) => {
-      if (transport !== this.transport || !this.exchanges.has(id)) return;
-      try { transport.send({ ...frame, id }); } catch { this.exchanges.get(id)?.abort(); }
-    };
-    if (this.exchanges.size >= 16) {
-      const busy = new AbortController(); this.exchanges.set(id, busy);
-      write({ type: 'http.head', status: 429, headers: { 'Content-Type': 'application/json' } });
-      write({ type: 'http.data', chunk: '{"error":"busy"}' });
-      write({ type: 'http.end' }); this.exchanges.delete(id);
-      return;
-    }
+  private async exchange(m: RelayMessage) {
+    const transport = this.transport, id = m.id, ingress = this.io.ingress;
+    if (!ingress || !transport || typeof id !== 'string' || id.length > 100 || this.exchanges.has(id)) return;
     const abort = new AbortController();
+    let started = false, failed = false;
+    const write = (frame: Omit<IngressFrame, 'id'>) => {
+      if (abort.signal.aborted || this.exchanges.get(id) !== abort) return;
+      try {
+        if (frame.type === 'http.head') started = true;
+        if (frame.type === 'http.data' && frame.chunk) {
+          for (const chunk of ingressChunks(frame.chunk)) transport.send({ type: frame.type, id, chunk });
+        } else transport.send({ ...frame, id });
+      } catch { abort.abort(); }
+    };
     this.exchanges.set(id, abort);
-    const p = m.params || {};
-    void this.io.ingress.request({ method: String(m.method || ''), path: String(p.path || ''), query: String(p.query || ''),
-      headers: p.headers && typeof p.headers === 'object' ? p.headers : {}, body: typeof p.body === 'string' ? p.body : '' }, write, abort.signal)
-      .catch(() => write({ type: 'http.head', status: 500, headers: { 'Content-Type': 'application/json' } }))
-      .finally(() => { write({ type: 'http.end' }); this.exchanges.delete(id); });
+    try {
+      const busy = this.exchanges.size > 16;
+      if (busy || !ingress.enabled()) {
+        write({ type: 'http.head', status: busy ? 429 : 404, headers: { 'Content-Type': 'application/json' } });
+        write({ type: 'http.data', chunk: busy ? '{"error":"busy"}' : '{"error":"not_available"}' });
+        return;
+      }
+      const p = m.params || {};
+      await ingress.request({ method: String(m.method || ''), path: String(p.path || ''), query: String(p.query || ''),
+        headers: p.headers && typeof p.headers === 'object' ? p.headers : {}, body: typeof p.body === 'string' ? p.body : '' }, write, abort.signal);
+    } catch {
+      if (started) failed = true;
+      else {
+        write({ type: 'http.head', status: 500, headers: { 'Content-Type': 'application/json' } });
+        write({ type: 'http.data', chunk: '{"error":"agent_unavailable"}' });
+      }
+    } finally {
+      write({ type: 'http.end', ...(failed && { error: 'stream_interrupted' }) });
+      if (this.exchanges.get(id) === abort) this.exchanges.delete(id);
+    }
   }
   private publish(values: Partial<RelayHostState>) { this.state = { ...this.state, ...values }; this.io.changed(this.state); }
   async restore(connect = true) {
@@ -116,8 +146,7 @@ export class RelayHost {
   }
   private disconnect() { this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
   private clearPeers() {
-    for (const abort of this.exchanges.values()) abort.abort();
-    this.exchanges.clear();
+    this.abortExchanges();
     this.pairing = this.grant = undefined;
     this.ticketKey = undefined;
     for (const peer of this.peers) this.drop(peer);
@@ -186,8 +215,12 @@ export class RelayHost {
   }
   private receive(m: RelayMessage) {
     if (m.type === 'ready' && this.io.ingress?.enabled()) this.setIngress(true);
-    if (m.type === 'http') { this.exchange(m); return; }
-    if (m.type === 'http.cancel' && typeof m.id === 'string') { this.exchanges.get(m.id)?.abort(); return; }
+    if (m.type === 'http') { void this.exchange(m); return; }
+    if (m.type === 'http.cancel' && typeof m.id === 'string') {
+      this.exchanges.get(m.id)?.abort();
+      this.exchanges.delete(m.id);
+      return;
+    }
     if (m.type === 'ticket' && validSecret(m.ticket)) {
       if (!this.pairing) return;
       this.grant = this.pairing.grant;

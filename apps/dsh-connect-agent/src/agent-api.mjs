@@ -1,74 +1,20 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { isolatedAgent, reserve } from './sharing.mjs';
+import { audit, callerOf, hash, markUsed, routes } from './api-access.mjs';
+import { chatInput, conversationFor, scopeFor, withHistory } from './api-conversations.mjs';
+export { apiSettings, listApi, manageApi } from './api-access.mjs';
 
-// The shared Agent as an MCP server and an OpenAI-compatible model, reached
-// through the Agento relay. Each access token is one caller with its own
-// permissions; the share's Skill and prompt still decide what the Agent does.
-const KEY = 'agentApi';
-const AUDIT = 'agentApi/audit';
-const MODEL = 'shared-agent';
 const WAIT = 40000;
 const json = (status, value, headers = {}) => ({
   status,
   headers: { 'Content-Type': 'application/json', ...headers },
   body: JSON.stringify(value),
 });
-const hash = (token) => createHash('sha256').update(token).digest('hex');
-const grantsOf = (allow) => (Array.isArray(allow) && allow.includes('execute') ? ['chat', 'execute'] : ['chat']);
-const channelOf = (token, conversation) =>
-  'shared/api/' + JSON.stringify([token.id, conversation, token.allow.includes('execute')]);
-
-export const apiSettings = (b) => {
-  const v = b.setting(KEY);
-  return { enabled: v.enabled === true, tokens: Array.isArray(v.tokens) ? v.tokens : [] };
-};
-
-export function listApi(b) {
-  const cfg = apiSettings(b);
-  return {
-    enabled: cfg.enabled,
-    tokens: cfg.tokens.map(({ id, name, allow, createdAt, lastUsed }) => ({ id, name, allow, createdAt, lastUsed })),
-    audit: (b.setting(AUDIT).rows || []).slice(-50).reverse(),
-  };
-}
-
-export function manageApi(b, input) {
-  const cfg = apiSettings(b);
-  if (input.op === 'enable') b.set(KEY, { ...cfg, enabled: input.enabled === true });
-  else if (input.op === 'create') {
-    const name = String(input.name || '').trim().slice(0, 60);
-    if (!name) throw Error('请填写调用方名称');
-    if (cfg.tokens.length >= 32) throw Error('最多 32 个访问凭证');
-    const token = 'tka_' + randomBytes(32).toString('base64url');
-    const entry = { id: randomUUID().slice(0, 8), name, hash: hash(token), allow: grantsOf(input.allow), createdAt: Date.now() };
-    b.set(KEY, { ...cfg, tokens: [...cfg.tokens, entry] });
-    return { ...listApi(b), token };
-  } else if (input.op === 'revoke') b.set(KEY, { ...cfg, tokens: cfg.tokens.filter((t) => t.id !== input.id) });
-  else if (input.op !== 'list') throw Error('未知操作');
-  return listApi(b);
-}
-
-function callerOf(b, headers) {
-  const cfg = apiSettings(b);
-  const m = /^Bearer\s+(tka_[\w-]{43})$/.exec(headers.authorization || '');
-  if (!cfg.enabled || !m) return;
-  const want = Buffer.from(hash(m[1]), 'hex');
-  return cfg.tokens.find((t) => {
-    const have = Buffer.from(t.hash, 'hex');
-    return have.length === want.length && timingSafeEqual(have, want);
-  });
-}
-
-function audit(b, row) {
-  b.set(AUDIT, { rows: [...(b.setting(AUDIT).rows || []), row].slice(-200) });
-}
-
 export const tools = [
   {
     name: 'ask',
     description:
-      'Ask the shared Agent a question about Slax Reader. Pass conversation from an earlier answer to continue it.',
+      'Ask the shared Agent a question in its configured workspace. Pass conversation from an earlier answer to continue it.',
     inputSchema: {
       type: 'object',
       required: ['question'],
@@ -78,7 +24,7 @@ export const tools = [
   {
     name: 'review_pr',
     description:
-      'Review a slax-lab/slax-reader pull request with the owner’s review rules. Needs execute access. Returns a task id when not done within 40 seconds.',
+      'Review a pull request with the owner’s review rules. Needs execute access. Returns a task id when not done within 40 seconds.',
     inputSchema: {
       type: 'object',
       required: ['pr'],
@@ -87,12 +33,12 @@ export const tools = [
   },
   {
     name: 'query_ops',
-    description: 'Read-only investigation of Slax Reader production data, logs and alerts. Needs execute access.',
+    description: 'Read-only investigation of production data, logs and alerts. Needs execute access.',
     inputSchema: { type: 'object', required: ['question'], properties: { question: { type: 'string' } } },
   },
   {
     name: 'fix_pr',
-    description: 'Fix a Slax Reader problem on a new branch and open a pull request. Needs execute access.',
+    description: 'Fix a problem on a new branch and open a pull request. Needs execute access.',
     inputSchema: { type: 'object', required: ['problem'], properties: { problem: { type: 'string' } } },
   },
   {
@@ -109,6 +55,32 @@ const prompts = {
 };
 const fieldOf = { ask: 'question', review_pr: 'pr', query_ops: 'question', fix_pr: 'problem' };
 
+const toolLine = (tool) => '· ' + tool.name + ' · ' + ({ started: '开始', completed: '完成', failed: '失败' })[tool.status] + '\n';
+
+function publicFailure(error, signal) {
+  if (signal.aborted) return '任务超时或已停止，请核对原对话';
+  if (/^(共享会话尚未就绪|共享会话已断开|会话权限不可用|请启用支持共享的 Agento 插件|任务未成功结束|没有可转发的最终回复|设备不支持所选权限或模型)$/.test(error?.message))
+    return error.message;
+  return '请联系负责人核对设备与共享会话，或开启新对话';
+}
+
+function available(b, route) {
+  const share = b.sharing(route.shareId);
+  return share.enabled && share.deviceId;
+}
+
+function visibleTools(models, first) {
+  return tools.flatMap((tool) => {
+    if (tool.name === 'get_result') return [tool];
+    const allowed = models.filter((r) => tool.name === 'ask' || r.allow.includes('execute')).map((r) => r.model);
+    if (!allowed.length) return [];
+    const model = { type: 'string', enum: allowed, description: 'Shared Agent model name' };
+    const schema = tool.inputSchema;
+    const required = allowed.includes(first) ? schema.required : [...schema.required, 'model'];
+    return [{ ...tool, inputSchema: { ...schema, required, properties: { ...schema.properties, model } } }];
+  });
+}
+
 export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
   const jobs = new Map();
   const streams = new Map();
@@ -118,27 +90,28 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     for (const [id, s] of streams) if (s.done && s.at < Date.now() - 600000) streams.delete(id);
   };
 
-  function start(token, kind, text, conversation, keep) {
+  function start(token, route, kind, text, id, history) {
     prune();
-    const share = b.sharing('');
+    const share = b.sharing(route.shareId);
     if (!share.enabled || !share.deviceId) throw Error('共享 Agent 未启用');
     const running = [...jobs.values()].filter((j) => !j.end);
     if (running.filter((j) => j.token === token.id).length >= 2 || running.length >= 4)
       throw Error('正在处理的任务过多，请稍后再试');
-    const run = token.allow.includes('execute');
-    const conv = /^[\w-]{1,64}$/.test(conversation || '') ? conversation : randomUUID();
-    const channel = channelOf(token, conv);
-    const prior = b.setting(channel);
+    const run = route.allow.includes('execute');
+    const scope = scopeFor(token, route, share);
+    const { channel, conversation, prior } = conversationFor(b, scope, share, run, id, history);
     if (running.some((j) => j.channel === channel)) throw Error('这个对话还在处理上一条消息');
     const job = {
-      id: 'T-' + randomUUID().slice(0, 8),
+      id: 'T-' + randomUUID(),
       token: token.id,
-      conversation: keep || conv,
+      conversation,
+      scope,
+      model: route.model,
+      tools: [],
       channel,
       kind,
       status: '排队中',
       reply: '',
-      partial: '',
       start: Date.now(),
       waiters: new Set(),
       abort: new AbortController(),
@@ -149,11 +122,16 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     };
     const finish = (patch) => {
       Object.assign(job, patch, { end: Date.now() });
-      // A new chat keeps its Agent conversation under the chat's stable key.
-      if (keep && !job.error) b.set(channelOf(token, keep), b.setting(channel));
+      if (life.aborted) return notify();
+      if (history && !job.error) {
+        const saved = b.setting(channel);
+        const transcript = [...history, ['user', text], ['assistant', job.reply.trim()]];
+        if (saved.sessionId) b.set(channel, { ...saved, history: hash(JSON.stringify([scope, transcript])) });
+      }
       audit(b, {
         at: job.start,
         caller: token.name,
+        model: route.model,
         kind,
         text: Array.from(text).slice(0, 120).join(''),
         status: job.error ? '失败' : '完成',
@@ -161,43 +139,53 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
       });
       notify();
     };
-    const cfg = apiSettings(b);
-    b.set(KEY, { ...cfg, tokens: cfg.tokens.map((t) => (t.id === token.id ? { ...t, lastUsed: Date.now() } : t)) });
+    markUsed(b, token);
+    const signal = AbortSignal.any([life, job.abort.signal, AbortSignal.timeout(run ? 3600000 : 600000)]);
+    let created = false;
+    const ask = (previous) => {
+      signal.throwIfAborted();
+      return isolatedAgent(agent()).ask({
+        // Use the provider's chat mode for question-only credentials. A
+        // permissive execution share must not silently elevate those callers.
+        config: { ...share, sessionOnly: true, ...(!run && { runtimePermission: undefined }) },
+        previous: previous.sessionId,
+        previousCwd: previous.cwd,
+        previousAdditionalDirs: previous.additionalDirs,
+        execute: false,
+        worktree: run,
+        speaker: { openId: 'api:' + token.id, name: token.name, chat: 'api', permissions: route.allow },
+        text: previous.sessionId ? text : withHistory(history, text),
+        onTool: ({ name, status, index }) => {
+          job.tools.push({ name, status, index });
+          notify();
+        },
+        status: (s) => {
+          // Older hosts include commands and tool arguments in phase descriptions.
+          job.status = ['等待负责人处理', '思考中', '执行中'].includes(s) ? s : '执行中';
+          notify();
+        },
+        signal,
+        created: ({ sessionId, cwd, additionalDirs }) =>
+          b.tx(() => {
+            signal.throwIfAborted();
+            created = true;
+            reserve(b, { ...share, sessionOnly: !run }, { sessionId, cwd },
+              previous.sessionId ? previous : undefined, run ? undefined : channel);
+            b.set(channel, { sessionId, cwd, additionalDirs, conversation,
+              ...(run && { roots: [share.cwd, ...(share.additionalDirs || [])] }) });
+          }),
+      });
+    };
     Promise.resolve()
-      .then(() =>
-        isolatedAgent(agent()).ask({
-          config: { ...share, sessionOnly: true },
-          previous: prior.sessionId,
-          previousCwd: prior.cwd,
-          previousAdditionalDirs: prior.additionalDirs,
-          execute: false,
-          worktree: run,
-          speaker: { openId: 'api:' + token.id, name: token.name, chat: 'api', permissions: token.allow },
-          text,
-          partial: (t) => {
-            job.partial = t;
-            notify();
-          },
-          status: (s) => {
-            job.status = s;
-            notify();
-          },
-          signal: AbortSignal.any([life, job.abort.signal, AbortSignal.timeout(run ? 3600000 : 600000)]),
-          created: ({ sessionId, cwd, additionalDirs }) =>
-            b.tx(() => {
-              reserve(
-                b,
-                { ...share, sessionOnly: !run },
-                { sessionId, cwd },
-                prior.sessionId ? prior : undefined,
-                run ? undefined : channel,
-              );
-              b.set(channel, { sessionId, cwd, additionalDirs });
-            }),
-        }),
-      )
+      .then(() => ask(prior))
+      .catch((error) => {
+        // Never repeat a submitted task. Only recover a checkout lost before send.
+        if (!created && run && prior.sessionId &&
+            /^(附加|原共享) worktree 已变化，请开启新对话$/.test(error.message)) return ask({});
+        throw error;
+      })
       .then((reply) => finish({ reply: String(reply || ''), status: '已完成' }))
-      .catch((e) => finish({ error: job.abort.signal.aborted ? '已取消' : e?.message || '处理失败', status: '失败' }));
+      .catch((e) => finish({ error: job.abort.signal.aborted ? '已取消' : publicFailure(e, signal), status: '失败' }));
     return job;
   }
 
@@ -219,12 +207,12 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
         });
 
   const result = (job) => {
-    if (job.error) return { content: [{ type: 'text', text: '失败：' + job.error }], isError: true };
-    if (job.end) return { content: [{ type: 'text', text: job.reply + '\n\n（会话：' + job.conversation + '）' }] };
-    const progress = job.partial ? '\n\n当前进度：\n' + Array.from(job.partial).slice(-1500).join('') : '';
-    return {
-      content: [{ type: 'text', text: '任务 ' + job.id + ' 仍在进行（' + job.status + '）。稍后用 get_result 查询。' + progress }],
-    };
+    const info = { task: job.id, conversation: job.conversation, model: job.model, status: job.status, tools: job.tools.slice(-50) };
+    const progress = info.tools.slice(-5).map(toolLine).join('');
+    const text = job.error ? '失败：' + job.error : job.end
+      ? job.reply + '\n\n（会话：' + job.conversation + '）'
+      : '任务 ' + job.id + ' 仍在进行（' + job.status + '）。稍后用 get_result 查询。\n' + progress;
+    return { content: [{ type: 'text', text }], structuredContent: info, ...(job.error && { isError: true }) };
   };
 
   async function mcp(token, req) {
@@ -234,7 +222,7 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     } catch {
       return json(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg))
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.params === null)
       return json(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } });
     const { id, method, params = {} } = msg;
     if (id === undefined) return { status: 202, headers: {}, body: '' };
@@ -249,24 +237,29 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
       });
     }
     if (method === 'ping') return ok({});
-    if (method === 'tools/list') return ok({ tools });
+    const models = routes(token).filter((r) => available(b, r));
+    if (method === 'tools/list') return ok({ tools: visibleTools(models, routes(token)[0]?.model) });
     if (method !== 'tools/call')
       return json(200, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
     const name = params.name,
       args = params.arguments || {};
+    if (typeof args !== 'object' || Array.isArray(args)) return fail('参数无效');
     if (name === 'get_result') {
       const job = jobs.get(String(args.task || ''));
-      if (!job || job.token !== token.id) return fail('未找到这个任务');
+      if (!job || job.token !== token.id || !models.some((r) => scopeFor(token, r, b.sharing(r.shareId)) === job.scope)) return fail('未找到这个任务');
       await wait(job, limit);
       return ok(result(job));
     }
-    if (!prompts[name]) return json(200, { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool' } });
+    if (typeof name !== 'string' || !Object.hasOwn(prompts, name)) return json(200, { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool' } });
     const field = args[fieldOf[name]];
-    if (typeof field !== 'string' || !field.trim() || field.length > 6000) return fail('参数无效');
-    if (name !== 'ask' && !token.allow.includes('execute')) return fail('这个访问凭证没有执行权限，只能使用 ask。');
+    if (typeof field !== 'string' || !field.trim() || field.length > 6000 ||
+      (args.focus != null && (typeof args.focus !== 'string' || args.focus.length > 6000))) return fail('参数无效');
+    const route = args.model === undefined ? routes(token)[0] : models.find((r) => r.model === args.model);
+    if (!route || !available(b, route)) return fail('模型不可用，请检查 model 或联系负责人');
+    if (name !== 'ask' && !route.allow.includes('execute')) return fail('这个访问凭证没有执行权限，只能使用 ask。');
     let job;
     try {
-      job = start(token, name, prompts[name](args), name === 'ask' ? args.conversation : undefined);
+      job = start(token, route, name, prompts[name](args), name === 'ask' ? args.conversation : undefined);
     } catch (e) {
       return fail(e.message);
     }
@@ -274,12 +267,12 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     return ok(result(job));
   }
 
-  // The last user message is the prompt. Earlier turns live in the Agent's own
-  // conversation, keyed by the first user message of the chat.
   function openai(token, req, path) {
-    if (path.endsWith('/models'))
-      return json(200, { object: 'list', data: [{ id: MODEL, object: 'model', created: 0, owned_by: 'toagent' }] });
-    if (!path.endsWith('/chat/completions') || req.method !== 'POST')
+    const models = routes(token).filter((r) => available(b, r));
+    const url = path.replace(/^\/openai/, '');
+    if (url === '/v1/models' && req.method === 'GET')
+      return json(200, { object: 'list', data: models.map(({ model }) => ({ id: model, object: 'model', created: 0, owned_by: 'toagent' })) });
+    if (url !== '/v1/chat/completions' || req.method !== 'POST')
       return json(404, { error: { message: 'Not found' } });
     let body;
     try {
@@ -287,38 +280,33 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     } catch {
       return json(400, { error: { message: 'Invalid JSON' } });
     }
-    const text = (m) =>
-      typeof m?.content === 'string'
-        ? m.content
-        : Array.isArray(m?.content)
-          ? m.content
-              .filter((p) => p?.type === 'text')
-              .map((p) => p.text)
-              .join('\n')
-          : '';
-    const users = (Array.isArray(body.messages) ? body.messages : []).filter((m) => m?.role === 'user');
-    const prompt = text(users.at(-1)).trim();
-    if (!prompt || prompt.length > 12000) return json(400, { error: { message: '请提供用户消息' } });
-    const key = createHash('sha256').update(token.id + '\n' + text(users[0])).digest('hex').slice(0, 32);
+    const route = body?.model === undefined && routes(token).length === 1 ? models[0] : models.find((r) => r.model === body?.model);
+    if (!route) return json(404, { error: { code: 'model_not_found', message: '模型不可用，请从 /models 选择有权访问的模型' } });
     let job;
     try {
-      job = users.length > 1 ? start(token, 'chat', prompt, key) : start(token, 'chat', prompt, undefined, key);
+      const { id, history, prompt } = chatInput(body, req.headers);
+      job = start(token, route, 'chat', prompt, id, history);
     } catch (e) {
-      return json(429, { error: { message: e.message } });
+      const status = e.message.includes('任务过多') ? 429 : e.message.includes('上一条') ? 409 : 400;
+      return json(status, { error: { message: e.message } });
     }
     const id = 'chatcmpl-' + job.id.slice(2);
     const created = Math.floor(Date.now() / 1000);
     const sse = body.stream === true;
-    const stream = { id: randomUUID(), job, chunks: [], done: false, at: Date.now(), status: '' };
+    const stream = { id: randomUUID(), job, chunks: [], done: false, at: Date.now(), status: '', tools: 0 };
     streams.set(stream.id, stream);
     const chunk = (delta, finish = null) =>
       'data: ' +
-      JSON.stringify({ id, object: 'chat.completion.chunk', created, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }] }) +
+      JSON.stringify({ id, object: 'chat.completion.chunk', created, model: route.model, choices: [{ index: 0, delta, finish_reason: finish }] }) +
       '\n\n';
     const update = () => {
       if (stream.done) return;
       if (sse) {
         if (!stream.chunks.length) stream.chunks.push(chunk({ role: 'assistant', content: '' }));
+        while (stream.tools < job.tools.length) {
+          const tool = job.tools[stream.tools++];
+          stream.chunks.push(chunk({ reasoning_content: toolLine(tool), agent_tool: tool }));
+        }
         if (job.status !== stream.status) {
           stream.status = job.status;
           stream.chunks.push(chunk({ reasoning_content: '· ' + job.status + '\n' }));
@@ -332,8 +320,9 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
           JSON.stringify({
             id,
             object: 'chat.completion',
+            agent_tools: job.tools,
             created,
-            model: MODEL,
+            model: route.model,
             choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }],
           }),
         );
@@ -345,7 +334,10 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     update();
     return {
       status: 200,
-      headers: sse ? { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } : { 'Content-Type': 'application/json' },
+      headers: {
+        'X-Conversation-Id': job.conversation,
+        ...(sse ? { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } : { 'Content-Type': 'application/json' }),
+      },
       stream: stream.id,
       keepalive: sse ? ': keepalive\n\n' : ' ',
     };
@@ -363,7 +355,7 @@ export function agentApi(b, { agent, signal: life, wait: limit = WAIT }) {
     },
     poll({ stream, cursor }) {
       const s = streams.get(stream);
-      if (!s) return { chunks: [], cursor, done: true };
+      if (!s) throw Error('共享 Agent 响应已过期');
       const at = Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0;
       return { chunks: s.chunks.slice(at), cursor: s.chunks.length, done: s.done };
     },

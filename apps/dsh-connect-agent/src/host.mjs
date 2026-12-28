@@ -107,12 +107,13 @@ export function apply(ctx) {
     apiHost = null;
   const syncApi = async () => {
     const connect = ctx.get('agentConnect');
-    if (apiSettings(b).enabled && !apiHandle && connect?.registerAgentApi) {
+    if (apiSettings(b).enabled && !apiHandle?.hostId && connect?.registerAgentApi) {
       apiHandle = await connect.registerAgentApi(api);
       apiHost = apiHandle.hostId;
     } else if (!apiSettings(b).enabled && apiHandle) {
       apiHandle.dispose();
       apiHandle = undefined;
+      apiHost = null;
     }
   };
   const apiState = (extra = {}) => {
@@ -120,7 +121,7 @@ export function apply(ctx) {
     return {
       ...extra,
       available: !!ctx.get('agentConnect')?.registerAgentApi,
-      ...(base && { mcp: base + '/mcp', openai: base + '/openai/v1', model: 'shared-agent' }),
+      ...(base && { mcp: base + '/mcp', openai: base + '/openai/v1' }),
     };
   };
   ctx.inject(['agentConnect'], (scope) => {
@@ -128,6 +129,7 @@ export function apply(ctx) {
     scope.effect(() => () => {
       apiHandle?.dispose();
       apiHandle = undefined;
+      apiHost = null;
     });
   });
   async function conversations(signal) {
@@ -192,7 +194,7 @@ export function apply(ctx) {
         return boardTool(v.args, v.caller);
       case 'agentApi': {
         const result = manageApi(b, v);
-        await syncApi();
+        if (v.op === 'enable' || v.op === 'list') await syncApi();
         return apiState(result);
       }
       case 'sessionTasks': {

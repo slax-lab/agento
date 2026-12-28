@@ -20,10 +20,11 @@ const (
 	ingressPerHost   = 8
 	ingressFirstByte = 60 * time.Second
 	ingressIdle      = 150 * time.Second
+	ingressWrite     = 15 * time.Second
 )
 
-var forwardedHeaders = []string{"Authorization", "Content-Type", "Accept", "Mcp-Protocol-Version", "Last-Event-Id"}
-var returnedHeaders = map[string]bool{"content-type": true, "cache-control": true, "www-authenticate": true, "mcp-protocol-version": true}
+var forwardedHeaders = []string{"Authorization", "Content-Type", "Accept", "Mcp-Protocol-Version", "Last-Event-Id", "X-Conversation-Id", "X-Session-Id"}
+var returnedHeaders = map[string]bool{"content-type": true, "cache-control": true, "www-authenticate": true, "mcp-protocol-version": true, "x-conversation-id": true}
 
 func (r *relay) ingressRequest(w http.ResponseWriter, req *http.Request) {
 	host, rest := req.PathValue("host"), req.PathValue("rest")
@@ -76,24 +77,33 @@ func (r *relay) ingressRequest(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	}()
-	flusher, _ := w.(http.Flusher)
+	// Server.WriteTimeout is an absolute deadline set at the start of the
+	// request. Agent runs can last much longer. Bound each actual write, but
+	// let the first-byte and idle timers govern how long we wait for frames.
+	response := http.NewResponseController(w)
+	wait := ingressFirstByte
 	started := false
-	timer := time.NewTimer(ingressFirstByte)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
+		_ = response.SetWriteDeadline(time.Now().Add(wait + ingressWrite))
 		select {
 		case <-req.Context().Done():
 			return
 		case <-timer.C:
-			if !started {
-				fail(w, 504, "Agent 没有及时响应")
+			if started {
+				// A clean EOF could pass a truncated stream off as successful.
+				panic(http.ErrAbortHandler)
 			}
+			fail(w, 504, "Agent 没有及时响应")
 			return
 		case e, ok := <-x.ch:
-			if !ok {
-				if !started {
-					fail(w, 502, "Agent 连接已断开")
+			_ = response.SetWriteDeadline(time.Now().Add(ingressWrite))
+			if !ok || e.Error != "" {
+				if started {
+					panic(http.ErrAbortHandler)
 				}
+				fail(w, 502, "Agent 连接已断开")
 				return
 			}
 			switch e.Type {
@@ -122,10 +132,11 @@ func (r *relay) ingressRequest(w http.ResponseWriter, req *http.Request) {
 				}
 				return
 			}
-			if flusher != nil {
-				flusher.Flush()
+			if response.Flush() != nil {
+				return
 			}
-			timer.Reset(ingressIdle)
+			wait = ingressIdle
+			timer.Reset(wait)
 		}
 	}
 }
@@ -133,20 +144,24 @@ func (r *relay) ingressRequest(w http.ResponseWriter, req *http.Request) {
 // Called while holding mu.
 func (r *relay) ingressFrame(p *peer, e envelope) {
 	x := r.ingress[e.ID]
-	if x == nil || x.host != p.host || len(e.Chunk) > 1<<20 {
+	if x == nil || x.host != p.host {
 		return
 	}
-	select {
-	case x.ch <- e:
-	default:
-		delete(r.ingress, e.ID)
-		close(x.ch)
-		return
+	if len(e.Chunk) <= 1<<20 {
+		select {
+		case x.ch <- e:
+			if e.Type == "http.end" {
+				delete(r.ingress, e.ID)
+				close(x.ch)
+			}
+			return
+		default:
+		}
 	}
-	if e.Type == "http.end" {
-		delete(r.ingress, e.ID)
-		close(x.ch)
-	}
+	// A slow client or oversized frame must not silently lose response data.
+	delete(r.ingress, e.ID)
+	close(x.ch)
+	p.send(envelope{Type: "http.cancel", ID: e.ID})
 }
 
 // Called while holding mu.

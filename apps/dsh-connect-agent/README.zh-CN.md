@@ -38,12 +38,13 @@
 
 ## 外部 Agent 接入（MCP 与 OpenAI 兼容接口）
 
-别人的 Agent 可以通过 Agento 中转调用默认的共享 Agent。在共享 Agent 设置里打开「外部 Agent 接入」，为每个调用方新建一个访问凭证。凭证只显示一次，看板只保存哈希。勾选「允许执行」后，该调用方可以让 Agent 在独立工作树里运行代码、排查线上和提 PR；不勾选只能提问。凭证可随时吊销，卡片里能看到最近的调用记录。
+在共享 Agent 设置中打开「外部 Agent 接入」，为每个调用方生成凭证。凭证仅显示一次，看板只保存哈希。一个凭证可添加最多 16 个模型名，分别绑定共享 Agent 和调用权限。编辑模型时可以保留原凭证。旧凭证仍通过 `shared-agent` 调用默认 Agent。接入地址和示例可直接复制，请求需携带 `Authorization: Bearer <凭证>`。
 
-- MCP（Streamable HTTP）：`https://agent-connect-api.lixapi.cn/v1/agents/<主机>/mcp`，请求头 `Authorization: Bearer <凭证>`。工具有 `ask`、`review_pr`、`query_ops`、`fix_pr`、`get_result`。超过 40 秒的任务先返回任务号，再用 `get_result` 查询结果。`ask` 传 `conversation` 可以接着上一轮对话。
-- OpenAI 兼容：Base URL 为 `https://agent-connect-api.lixapi.cn/v1/agents/<主机>/openai/v1`，模型名 `shared-agent`。流式回复把进度放在 `reasoning_content`，答案放在 `content`。同一个聊天沿用同一段 Agent 对话。
+- **OpenAI 兼容接口**。用设置中以 `/openai/v1` 结尾的 Base URL，调用 `GET /models` 查询可用模型。向 `POST /chat/completions` 发送 `model` 和 `messages`。只有一条新消息且不带会话 ID 时会新建对话。要续聊，将响应头 `X-Conversation-Id` 原样传回，或填写请求体 `conversation_id`。未传 ID 时，只有完整历史（含回复）唯一匹配才会复用原对话。切换模型、权限或工作区会另开会话。
+- **MCP**。使用以 `/mcp` 结尾的 Streamable HTTP 地址。默认使用第一个模型，工具参数 `model` 可以选择其他模型。`ask` 传 `conversation` 续聊。超过 40 秒先返回任务号，调用 `get_result` 查询进度和结果。
+- **权限和进度**。对话模式只提供 `ask` 和 `get_result`，使用设备的只读、计划或手动审批模式。执行模式还提供 `review_pr`、`query_ops`、`fix_pr`，沿用共享 Agent 的运行权限，可在独立工作树执行命令。空闲满 30 分钟且确认可安全清理后，工作树才会释放。OpenAI 流式回复通过 `delta.agent_tool` 和 `reasoning_content` 报告工具进度，正文在 `content`。非流式结果见 `agent_tools`，MCP 见 `structuredContent.tools`。工具由本机执行，上游无需再次调用。
 
-中转把这些请求转发到这台电脑，没有端到端加密。Agent 按共享 Agent 的 Skill、提示词和运行权限执行。只把凭证发给信任的人，并保持这台电脑和 DSH 运行。
+中转可读取请求和响应。只向可信调用方授权，并保持 DSH 和中转连接在线。停用共享 Agent 或吊销凭证可阻止后续调用。已提交给设备的任务可能继续运行。
 
 ## 指派与数据
 

@@ -8,10 +8,13 @@ import { workspaces } from './workspaces.mjs';
 export const idleMs = 30 * 60000;
 export const retryMs = 6 * 3600000;
 
-function channels(b) {
-  return b
-    .q("SELECT key, body FROM settings WHERE key GLOB 'shared/v2/*'")
-    .map((r) => ({ key: r.key, value: JSON.parse(r.body || '{}') }));
+// Feishu topics and API conversations (including aliases for the same chat)
+// all reserve a checkout until the session is idle.
+function channels(b, session) {
+  return b.q(
+    "SELECT key, body FROM settings WHERE key GLOB 'shared/*' AND json_extract(body,'$.sessionId')=? ORDER BY key",
+    session,
+  );
 }
 // Several shares can use one device. Kimi checks each tree's repository, so a
 // wrong guess is refused rather than removing the wrong tree.
@@ -33,15 +36,21 @@ export async function cleanCheckouts(b, agent, signal, now = Date.now()) {
     signal.throwIfAborted();
     const note = notes[row.session];
     if (note && now - note.at < retryMs) continue;
-    const users = channels(b).filter((c) => c.value.sessionId === row.session);
-    const additionalDirs = users.find((c) => c.value.cwd === row.cwd)?.value.additionalDirs || [];
-    const target = { deviceId: row.device, sessionId: row.session, cwd: row.cwd, additionalDirs };
-    const candidates = rootsFor(b, row.device).filter(
+    const users = channels(b, row.session);
+    const saved = users.map((c) => JSON.parse(c.body)).find((v) => v.cwd === row.cwd);
+    const additionalDirs = saved?.additionalDirs || [];
+    const target = {
+      deviceId: row.device, sessionId: row.session, cwd: row.cwd, additionalDirs,
+      idleMs: users.length ? idleMs : 0,
+    };
+    // A device can host multiple shares. New API conversations record the
+    // original projects, so changes to the current settings cannot redirect cleanup.
+    const candidates = (saved?.roots ? [saved.roots] : rootsFor(b, row.device)).filter(
       (r) => !additionalDirs.length || r.length === additionalDirs.length + 1,
     );
     if (!candidates.length) continue;
     try {
-      if (users.length && !(await agent.releaseCheckout({ ...target, roots: candidates[0], idleMs, check: true })))
+      if (users.length && !(await agent.releaseCheckout({ ...target, roots: candidates[0], check: true })))
         continue;
     } catch (e) {
       notes[row.session] = { at: now, error: String(e.message).slice(0, 200) };
@@ -50,10 +59,14 @@ export async function cleanCheckouts(b, agent, signal, now = Date.now()) {
     signal.throwIfAborted();
     // Detach first. A message arriving now starts a new conversation instead
     // of resuming in a directory that is about to be removed.
-    b.tx(() => {
+    const detached = b.tx(() => {
+      // A follow-up may have replaced the binding while the device checked idle time.
+      if (users.length && JSON.stringify(channels(b, row.session)) !== JSON.stringify(users)) return false;
       b.run('DELETE FROM shared_checkouts WHERE session=?', row.session);
-      for (const c of users) b.set(c.key, {});
+      for (const c of users) b.run('DELETE FROM settings WHERE key=?', c.key);
+      return true;
     });
+    if (!detached) continue;
     let error = '';
     for (const roots of candidates) {
       try {
@@ -75,8 +88,7 @@ export async function cleanCheckouts(b, agent, signal, now = Date.now()) {
     b.tx(() => {
       if (!b.q('SELECT 1 FROM shared_checkouts WHERE device=? AND cwd=?', row.device, row.cwd).length)
         b.run('INSERT OR IGNORE INTO shared_checkouts(device,cwd,session) VALUES(?,?,?)', row.device, row.cwd, row.session);
-      for (const c of users)
-        if (!b.setting(c.key).sessionId) b.set(c.key, c.value);
+      for (const c of users) b.run('INSERT OR IGNORE INTO settings(key,body) VALUES(?,?)', c.key, c.body);
     });
     notes[row.session] = { at: now, error };
   }

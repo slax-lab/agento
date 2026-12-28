@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { Board } from '../src/store.mjs';
-import { cleanCheckouts, cleanTaskCheckouts, retryMs } from '../src/checkout-cleanup.mjs';
+import { cleanCheckouts, cleanTaskCheckouts, idleMs, retryMs } from '../src/checkout-cleanup.mjs';
 
 function board(t: TestContext) {
   const b = new Board(':memory:');
@@ -48,6 +48,72 @@ test('idle or orphaned direct-run checkouts are released, busy and dirty ones ar
   assert.equal(calls.length, 0);
   await cleanCheckouts(b, agent, signal, 1000 + retryMs);
   assert.ok(calls.some((c) => c.sessionId === 'sid-b'));
+});
+
+test('API worktrees and their extra projects are not orphans between turns', async (t) => {
+  const b = board(t);
+  const key = 'shared/api/["caller","chat",true]';
+  b.set(key, { sessionId: 'sid-c', cwd: '/wt/c', additionalDirs: ['/wt/mc'] });
+  let idle = false;
+  const calls: any[] = [];
+  const agent = {
+    releaseCheckout: async (p: any) => {
+      if (p.sessionId !== 'sid-c') return false;
+      calls.push(p);
+      return p.check ? idle : true;
+    },
+  };
+  const signal = new AbortController().signal;
+  assert.deepEqual(await cleanCheckouts(b, agent, signal), []);
+  assert.deepEqual(calls.map((c) => c.check), [true]);
+  assert.equal(b.setting(key).sessionId, 'sid-c');
+  idle = true;
+  assert.deepEqual(await cleanCheckouts(b, agent, signal), ['/wt/c']);
+  assert.deepEqual(calls.map((c) => c.check), [true, true, undefined]);
+  assert.ok(calls.every((c) => c.idleMs === idleMs));
+  assert.deepEqual(calls.at(-1).additionalDirs, ['/wt/mc']);
+  assert.equal(b.setting(key).sessionId, undefined);
+});
+
+test('API cleanup uses the original share and detaches all aliases without losing a new conversation', async (t) => {
+  const b = board(t);
+  const key = 'shared/api/["caller","chat",true]';
+  const alias = 'shared/api/["caller","alias",true]';
+  b.set('sharing:other', { deviceId: 'dev', cwd: '/other', additionalDirs: ['/other-extra'] });
+  const saved = { sessionId: 'sid-c', cwd: '/wt/c', roots: ['/other', '/other-extra'], additionalDirs: ['/wt/mc'] };
+  b.set(key, saved);
+  b.set(alias, saved);
+  const released: any[] = [];
+  const agent = {
+    releaseCheckout: async (p: any) => {
+      if (p.sessionId !== 'sid-c') return false;
+      if (p.check) return true;
+      released.push(p.roots);
+      b.set(key, { sessionId: 'sid-new' });
+      return false;
+    },
+  };
+  assert.deepEqual(await cleanCheckouts(b, agent, new AbortController().signal), []);
+  assert.deepEqual(released, [saved.roots]);
+  assert.equal(b.setting(key).sessionId, 'sid-new');
+  assert.deepEqual(b.setting(alias), saved);
+  assert.equal(b.q("SELECT 1 FROM shared_checkouts WHERE session='sid-c'").length, 1);
+});
+
+test('a conversation that changes during an idle check is left alone', async (t) => {
+  const b = board(t);
+  const key = 'shared/api/["caller","chat",true]';
+  b.set(key, { sessionId: 'sid-c', cwd: '/wt/c' });
+  const agent = {
+    releaseCheckout: async (p: any) => {
+      if (p.sessionId !== 'sid-c') return false;
+      if (p.check) b.set(key, { sessionId: 'sid-new' });
+      return true;
+    },
+  };
+  assert.deepEqual(await cleanCheckouts(b, agent, new AbortController().signal), []);
+  assert.equal(b.setting(key).sessionId, 'sid-new');
+  assert.equal(b.q("SELECT 1 FROM shared_checkouts WHERE session='sid-c'").length, 1);
 });
 
 test('a recent conversation keeps its checkout', async (t) => {

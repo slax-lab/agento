@@ -739,3 +739,58 @@ test('the requester sees what the Agent says it is doing, then the running tool'
     '静态扫描完成',
   );
 });
+
+test('a shared checkout needs a verified idle period before removal', async () => {
+  const { source } = setup();
+  const release = sharedAgent(source).releaseCheckout;
+  const p = { sessionId: 's', deviceId: 'd', cwd: '/wt', roots: ['/repo'], idleMs: 1800000 };
+  const old = new Date(Date.now() - p.idleMs * 2).toISOString();
+  const recent = new Date().toISOString();
+  const row = { id: 'row', deviceId: 'd', cwd: '/wt', updatedAt: old };
+  const released: string[] = [];
+  source.call = async (op: string) => released.push(op);
+  for (const change of [
+    { updatedAt: '' }, { cached: true }, { updatedAt: recent }, { userMessageAt: recent },
+    { isRunning: true }, { needsAttention: true },
+  ]) {
+    source.rows.set('s', { row: { ...row, ...change } });
+    assert.equal(await release(p), false);
+  }
+  source.rows.set('s', { row });
+  assert.equal(await release({ ...p, check: true }), true);
+  assert.deepEqual(released, []);
+  assert.equal(await release(p), true);
+  assert.deepEqual(released, ['releaseSession']);
+});
+
+test('external Agent tool progress reports a safe lifecycle for the delegated turn only', async () => {
+  const { source, ask, sent, conversation } = setup();
+  const invoke = source.call;
+  source.call = async (m, p) => {
+    const result = await invoke(m, p);
+    if (m === 'send') {
+      const turn = conversation.turns[0];
+      turn.status = 'running';
+      const tool = { item_id: 'private-id', type: 'tool_call', name: 'Bash', input_text: 'secret', status: 'running' };
+      turn.items.push(tool);
+      setTimeout(() => {
+        tool.status = 'ended';
+        turn.items.push({ item_id: 'private-id2', type: 'tool_call', name: 'private-tool', status: 'failed', output: 'secret' });
+        turn.status = 'ended';
+      }, 30);
+    }
+    return result;
+  };
+  const events: any[] = [], phases: string[] = [];
+  const reply = await ask({ speaker: { chat: 'api', permissions: ['chat'] },
+    onTool: (event: any) => events.push(event), status: (phase: string) => phases.push(phase) });
+  assert.equal(reply, 'answer');
+  assert.match(sent[0].text, /当前外部调用方/);
+  assert.deepEqual(events, [
+    { index: 0, name: 'Bash', status: 'started' },
+    { index: 0, name: 'Bash', status: 'completed' },
+    { index: 1, name: '工具', status: 'started' },
+    { index: 1, name: '工具', status: 'failed' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(phases), /secret|private/);
+});

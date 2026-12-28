@@ -23,7 +23,7 @@
 
 ## 共享 Agent 公开入口
 
-`/v1/agents/<主机 ID>/<路径>` 把公开 HTTP 请求经主机现有的 WebSocket 转给 Mac，用于 toagent 的 MCP 和 OpenAI 兼容接口。默认关闭：主机发送 `{"type":"ingress","enabled":true}` 后才可访问，主机断线或重连都会关闭，需要重新发送。中转只转发 `Authorization`、`Content-Type`、`Accept`、`Mcp-Protocol-Version`、`Last-Event-Id` 请求头和最多 1 MB 的请求体，只回传 `Content-Type`、`Cache-Control`、`WWW-Authenticate`、`Mcp-Protocol-Version`。每台主机最多同时 8 个请求，每个来源 IP 每分钟 120 次。60 秒内没有响应头返回 504，开始响应后 150 秒无数据断开，调用方离开时通知主机取消。调用方凭证由 Mac 上的 toagent 校验，中转不保存。这些请求不经过 ac2 加密，中转能看到内容。Nginx 需为该路径单独设置 1 MB 请求体、1 小时读取超时并关闭缓冲，见 `apps/relay/deploy/nginx.conf`。
+`/v1/agents/<主机 ID>/<路径>` 把公开 HTTP 请求经主机现有的 WebSocket 转给 Mac，用于 toagent 的 MCP 和 OpenAI 兼容接口。默认关闭：主机发送 `{"type":"ingress","enabled":true}` 后才可访问，主机断线或重连都会关闭，需要重新发送。中转只转发 `Authorization`、`Content-Type`、`Accept`、`Mcp-Protocol-Version`、`Last-Event-Id`、`X-Conversation-Id`、`X-Session-Id` 请求头和最多 1 MB 的请求体，只回传 `Content-Type`、`Cache-Control`、`WWW-Authenticate`、`Mcp-Protocol-Version`、`X-Conversation-Id`。每台主机最多同时 8 个请求，每个来源 IP 每分钟 120 次。60 秒内没有响应头返回 504，开始响应后 150 秒无数据断开，每次写入单独限时 15 秒。调用方离开时通知主机取消，主机在流式响应中途断开时调用方会收到传输错误。调用方凭证由 Mac 上的 toagent 校验，中转不保存。这些请求不经过 ac2 加密，中转能看到内容。Nginx 需为该路径单独设置 1 MB 请求体、1 小时读取超时并关闭缓冲，见 `apps/relay/deploy/nginx.conf`。
 
 ## 同步方式
 
@@ -52,7 +52,7 @@ WebSocket 首帧认证，令牌不放在 URL。服务器只接受空 Origin 或�
 部署在 `ssh txgz`（Debian，x86_64）：
 
 - Docker Compose 目录 `/opt/agent-connect-relay`，容器 `agent-connect-relay`，只监听宿主机 `127.0.0.1:8787`，`restart: unless-stopped`，只读根文件系统、去除全部 capability、内存 512 MB。状态保存在 `agent-connect-relay_relay-data` 卷。
-- 当前镜像为 `agent-connect-relay:20261228T045909Z-099e1735ea28`，上一版 `20261212T142114Z-92c22aacfbfe` 保留用于回滚。
+- 当前镜像为 `agent-connect-relay:20261228T061034Z-f320b4d8c637`，上一版 `20261228T045909Z-099e1735ea28` 保留用于回滚。
 - 版本目录 `releases/<版本>/` 保存 Linux 静态二进制、`Dockerfile`（即 `apps/relay/Dockerfile.runtime`）、`compose.yaml` 与 `release.json`（SHA-256）。
 - 部署前备份在 `backups/<时间>/`：`.env`、`compose.yaml`、`relay-data.tar`（状态卷）和 `previous-image`。
 - Nginx：`/etc/nginx/sites-available/agent-connect-api.lixapi.cn.conf`，模板 `apps/relay/deploy/nginx.conf`。证书由 `agent-connect-certbot-renew.timer` 续签，部署钩子重载 Nginx。

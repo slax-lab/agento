@@ -22,7 +22,7 @@ function streamTurn(turns, start) {
     status: ended ? 'ended' : 'running',
     outcome: ended ? last.outcome : undefined,
     error: last.error,
-    items: [...opener.items.filter(user), ...final],
+    items: [...opener.items.filter(user), ...messages.flatMap((t) => t.items.filter((i) => i.type === 'tool_call')), ...final],
   };
 }
 
@@ -74,6 +74,37 @@ export function delegatedTurn(device, turns, matches, tasks = undefined) {
   if (profile.messageTurns) return streamTurn(turns, start);
   if (profile.protocol === 'kimi') return kimiChain(turns, start, tasks);
   return turns[start];
+}
+
+// External clients get category and lifecycle only. Tool names from custom
+// servers can contain private project names, and arguments may hold secrets.
+const publicTools = new Set([
+  'Read', 'Write', 'Edit', 'Grep', 'Glob', 'Bash', 'WebSearch', 'WebFetch', 'FetchURL',
+  'Search', 'Agent', 'AgentSwarm', 'Task', 'Skill', 'TodoList', 'SetTodoList', 'NotifyUser',
+  'read', 'write', 'edit', 'grep', 'glob', 'bash', 'apply_patch', 'exec_command', 'update_plan', '终端',
+]);
+
+export function toolProgress(emit) {
+  const seen = new Map();
+  return (turn) => {
+    if (!turn) return;
+    for (const [position, item] of turn.items.entries()) {
+      if (item.type !== 'tool_call') continue;
+      const id = item.item_id ?? item.call_id ?? position;
+      let call = seen.get(id);
+      if (!call) {
+        call = { index: seen.size, name: publicTools.has(item.name) ? item.name : '工具' };
+        seen.set(id, call);
+        emit({ index: call.index, name: call.name, status: 'started' });
+      }
+      if (call.done) continue;
+      const failed = item.error || item.is_error || item.outcome === 'failed' ||
+        ['failed', 'error', 'cancelled', 'interrupted'].includes(item.status);
+      if (!failed && !['ended', 'completed', 'success', 'done'].includes(item.status)) continue;
+      emit({ index: call.index, name: call.name, status: failed ? 'failed' : 'completed' });
+      call.done = true;
+    }
+  };
 }
 
 // One short line for the requester while the Agent works. Prefer what the

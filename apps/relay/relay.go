@@ -335,6 +335,7 @@ func (r *relay) retire(w http.ResponseWriter, req *http.Request) {
 	}
 	if p := r.hosts[id]; p != nil {
 		delete(r.hosts, id)
+		r.closeIngress(id)
 		p.close()
 	}
 	for _, p := range r.mobiles[id] {

@@ -38,12 +38,13 @@ In the Agento app, each open card can change its stage, send its reply to Feishu
 
 ## External Agents (MCP and OpenAI-compatible)
 
-Other people's Agents can call the default shared Agent through the Agento relay. In the shared Agent's settings, turn on **外部 Agent 接入**, then create one access token per caller. A token is shown once; the board keeps only its hash. **允许执行** lets that caller run code, investigate production and open pull requests in a separate worktree; without it the caller can only ask questions. Revoke a token at any time. The card lists the last calls.
+In shared Agent settings, turn on **外部 Agent 接入** and issue a credential to each caller. Save it when it appears. The board stores its hash. Configure up to 16 model names per credential, each pointing to a shared Agent with its own access level. Edit the mapping without rotating the key. Old keys still use `shared-agent`. Copy the URL and example in settings and send `Authorization: Bearer <token>`.
 
-- MCP (Streamable HTTP): `https://agent-connect-api.lixapi.cn/v1/agents/<host>/mcp` with `Authorization: Bearer <token>`. Tools: `ask`, `review_pr`, `query_ops`, `fix_pr`, `get_result`. Work that takes longer than 40 seconds returns a task id; call `get_result` until it finishes. Pass `conversation` to `ask` to continue a conversation.
-- OpenAI-compatible: base URL `https://agent-connect-api.lixapi.cn/v1/agents/<host>/openai/v1`, model `shared-agent`. Streaming replies put progress in `reasoning_content` and the answer in `content`. A chat keeps one Agent conversation.
+- **OpenAI compatibility**. Use the Base URL ending in `/openai/v1`. List available models with `GET /models`. Send `model` and `messages` to `POST /chat/completions`. A first message without a conversation ID opens a fresh chat. Return the `X-Conversation-Id` response header or set `conversation_id` in the body to continue. Without an ID, only a unique match for the full history including the assistant reply resumes a chat. Changing model, access or workspace starts a separate session.
+- **MCP**. Connect via Streamable HTTP at the URL ending in `/mcp`. The first model is the default. Pass `model` to select another. Use `conversation` to continue an `ask` call. Requests lasting over 40 seconds return a task ID for `get_result`.
+- **Access and progress**. Chat grants expose `ask` and `get_result` using the device’s read-only, plan or manual approval mode. Execution grants also expose `review_pr`, `query_ops` and `fix_pr`, and can run commands with the shared Agent’s permissions in a separate worktree. Linked trees are eligible for safe cleanup after 30 idle minutes. Tool events appear in OpenAI streams as `delta.agent_tool` and `reasoning_content`, with the answer in `content`. For other responses see `agent_tools` or MCP `structuredContent.tools`. The host runs the tools. Clients should never replay them.
 
-The relay forwards these requests to this computer without end-to-end encryption, and the Agent runs with the shared Agent's Skill, prompt and runtime permission. Share tokens only with people you trust. Keep this computer and DSH running.
+The relay can read requests and responses. Share keys only with trusted callers. Keep DSH and the relay connection online. Disabling the Agent or revoking a key blocks new requests. Work already submitted to a device may continue.
 
 ## Delegation and data
 

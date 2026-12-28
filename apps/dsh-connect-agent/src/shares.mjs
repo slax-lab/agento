@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { apiSettings, routes } from './api-access.mjs';
 import { botSettings, identity } from './feishu.mjs';
 import { configure } from './sharing.mjs';
 import { monitoring } from './permissions.mjs';
@@ -85,6 +86,13 @@ export function removeShare(b, { shareId: id, revision }) {
     invalidateBotReplies(b, id);
     if (id) b.run('DELETE FROM settings WHERE key IN (?,?)', 'sharing:' + id, 'feishu:' + id);
     else {
+      // The default slot can be reused. Its old credentials must not grant
+      // access to a different Agent later created in that slot.
+      const cfg = apiSettings(b);
+      const removed = randomUUID();
+      for (const token of cfg.tokens)
+        token.models = routes(token).map((m) => m.shareId === '' ? { ...m, shareId: removed } : m);
+      b.set('agentApi', cfg);
       b.set('sharing', { revision: randomUUID(), instance: randomUUID() });
       b.set(
         'feishu',

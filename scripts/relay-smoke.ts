@@ -584,9 +584,22 @@ try {
     // External Agents reach the shared Agent over MCP and the OpenAI-compatible API.
     const b = new Board(':memory:');
     b.set('sharing', { enabled: true, deviceId: 'd1', cwd: '/w' });
+    const calls: { sessionId: string; previous?: string }[] = [];
+    const answer = Promise.withResolvers<void>();
+    let cancelled = false;
     const fake = { isolatedChat: true, async ask(o: any) {
-      o.created({ sessionId: o.previous || 'api-' + random().slice(0, 8), cwd: o.previousCwd || '/w' });
-      o.status('执行中'); await new Promise(r => setTimeout(r, 300)); return '共享 Agent：' + o.text;
+      const sessionId = o.previous || 'api-' + random().slice(0, 8);
+      calls.push({ sessionId, previous: o.previous });
+      o.created({ sessionId, cwd: o.previousCwd || '/w' });
+      o.status('执行中');
+      o.onTool({ index: 0, name: 'Read', status: 'started', input: 'private-tool-data' });
+      if (o.text === '流式') await answer.promise;
+      o.onTool({ index: 0, name: 'Read', status: 'completed', output: 'private-tool-data' });
+      if (o.text === '取消') {
+        await new Promise<void>(resolve => o.signal.addEventListener('abort', () => { cancelled = true; resolve(); }, { once: true }));
+        o.signal.throwIfAborted();
+      }
+      return '共享 Agent：' + o.text;
     } };
     const life = new AbortController();
     const api = (sharedApi as any)(b, { agent: () => fake, signal: life.signal });
@@ -596,18 +609,63 @@ try {
     const base = server + '/v1/agents/' + saved.hostId;
     assert.equal((await fetch(base + '/mcp', { method: 'POST', body: '{}' })).status, 404, 'closed until published');
     ingressOn = true; host.setIngress(true); await new Promise(r => setTimeout(r, 200));
-    const post = (path: string, body: any, auth = token) => fetch(base + path, { method: 'POST', headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const post = (path: string, body: any, auth = token, headers = {}) => fetch(base + path, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+    });
     assert.equal((await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'tka_' + 'x'.repeat(43))).status, 401);
     const tools = await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
-    assert.ok(tools.result.tools.some((x: any) => x.name === 'review_pr'));
+    assert.deepEqual(tools.result.tools.map((x: any) => x.name), ['ask', 'get_result']);
     const asked = await (await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ask', arguments: { question: '你好' } } })).json();
     assert.match(asked.result.content[0].text, /^共享 Agent：你好/);
-    const sse = await (await post('/openai/v1/chat/completions', { model: 'shared-agent', stream: true, messages: [{ role: 'user', content: '流式' }] })).text();
-    assert.match(sse, /reasoning_content/); assert.match(sse, /共享 Agent：流式/); assert.ok(sse.trim().endsWith('data: [DONE]'));
-    const plain = await (await post('/openai/v1/chat/completions', { model: 'shared-agent', messages: [{ role: 'user', content: '普通' }] })).json();
+    assert.deepEqual(asked.result.structuredContent.tools.map((x: any) => x.status), ['started', 'completed']);
+    assert.doesNotMatch(JSON.stringify(asked), /private-tool-data/);
+    const chat = (content: string, stream: boolean, headers = {}) =>
+      post('/openai/v1/chat/completions', { model: 'shared-agent', stream, messages: [{ role: 'user', content }] }, token, headers);
+    const response = await chat('流式', true, { 'X-Conversation-Id': 'smoke-thread' });
+    assert.equal(response.status, 200);
+    const conversation = response.headers.get('X-Conversation-Id');
+    assert.ok(conversation);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let sse = '';
+    // The fake Agent cannot finish until progress reaches the caller.
+    while (!sse.includes('"agent_tool"')) {
+      const part = await reader.read();
+      assert.ok(!part.done, 'ended without streaming progress');
+      sse += part.value;
+    }
+    assert.match(sse, /reasoning_content/);
+    assert.ok(!sse.includes('[DONE]'));
+    answer.resolve();
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      sse += part.value;
+    }
+    assert.match(sse, /共享 Agent：流式/);
+    assert.doesNotMatch(sse, /private-tool-data/);
+    assert.match(sse, /"status":"completed"/);
+    assert.ok(sse.trim().endsWith('data: [DONE]'));
+    const session = calls.at(-1)!.sessionId;
+    const plain = await (await chat('普通', false, { 'X-Session-Id': conversation })).json();
     assert.equal(plain.choices[0].message.content, '共享 Agent：普通');
+    assert.deepEqual(plain.agent_tools.map((x: any) => x.status), ['started', 'completed']);
+    assert.doesNotMatch(JSON.stringify(plain), /private-tool-data/);
+    assert.equal(calls.at(-1)!.previous, session);
+    await (await chat('普通', false)).json();
+    assert.equal(calls.at(-1)!.previous, undefined, 'new chat must start a fresh session');
+    const abandoned = await chat('取消', true);
+    await abandoned.body!.cancel();
+    await waitFor(() => cancelled, 'caller disconnect reaches the running Agent');
+    if (!external) {
+      // A single plugin result can exceed the Go relay's per-frame limit.
+      const large = '文'.repeat(262143) + '🧪' + '本'.repeat(100000);
+      ingressAction = async () => ({ status: 200, headers: { 'Content-Type': 'text/plain' }, body: large });
+      const returned = await (await post('/mcp', {})).text();
+      assert.ok(returned === large, 'large UTF-8 reply must survive frame boundaries');
+    }
     ingressOn = false; host.setIngress(false); life.abort(); b.db.close();
-    console.log('PASS: relay ingress, MCP tools and OpenAI-compatible streaming to the shared Agent.');
+    console.log('PASS: shared Agent relay, MCP permissions, streamed tool progress, conversation separation and cancellation.');
   }
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);
   await host.configure(''); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');

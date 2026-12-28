@@ -2034,23 +2034,89 @@
   overflow-wrap: anywhere;
   color: var(--muted);
 }
-.kb .kb-api-urls {
+.kb .kb-api-address,
+.kb .kb-api-mapping {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: flex-end;
+  gap: 8px;
 }
-.kb .kb-api-urls label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-  color: var(--muted);
+.kb .kb-api-address label,
+.kb .kb-api-mapping label,
+.kb .kb-api-token .kb-line > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.kb .kb-api-urls input {
+.kb .kb-api-address input {
   font: 12px ui-monospace, monospace;
 }
-.kb .kb-api-token span {
+.kb .kb-api-editor,
+.kb .kb-api-token {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.kb .kb-api-editor {
+  background: var(--low);
+}
+.kb .kb-api-editor .kb-line,
+.kb .kb-api-token .kb-line {
+  flex-wrap: wrap;
+}
+.kb .kb-api-editor .kb-line > button:first-child {
+  flex: none;
+  margin-right: auto;
+}
+.kb .kb-api-mapping label:first-child {
+  flex: 0 1 150px;
+}
+.kb .kb-api-mapping label:last-of-type {
+  flex: 0 1 124px;
+}
+.kb .kb-api-token .kb-line > code:first-child {
+  flex: 0 1 auto;
+}
+.kb .kb-api-token .kb-line > code ~ small {
+  flex: 1;
+  min-width: 120px;
   overflow-wrap: anywhere;
+}
+.kb .kb-api-examples {
+  border-bottom: 0;
+  padding: 8px 0 0;
+}
+.kb .kb-api-examples > :not(summary) {
+  display: flex;
+  margin: 8px 0;
+}
+.kb .kb-api-examples > .kb-pair {
+  display: grid;
+}
+.kb .kb-api-examples .kb-pair label {
+  margin: 0;
+}
+.kb .kb-api-examples pre {
+  margin: 0;
+  padding: 10px;
+  background: var(--low);
+  font: 12px/1.5 ui-monospace, monospace;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .kb .kb-api-mapping {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-top: 1px solid var(--line);
+    padding-top: 6px;
+  }
+  .kb .kb-api-mapping label:not(:last-of-type) {
+    grid-column: 1 / -1;
+  }
 }
 .kb .kb-api-audit {
   display: block;
