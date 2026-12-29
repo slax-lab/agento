@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat, writeFile, readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { signAndroid } from '../../scripts/android-release.mjs';
@@ -66,23 +66,30 @@ test('release verification accepts matching Android build tools 36 and 37 signer
   }
 });
 
-test('an Android init script is copied into the build’s own Gradle home only', async (t) => {
+test('an Android seed and init script are copied into the build’s own Gradle home only', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'mobile-test-'));
   t.after(() => rm(home, { recursive: true }));
   const script = join(home, 'mirror.gradle');
   await writeFile(script, '// mirror');
-  const saved = process.env.AGENTO_GRADLE_INIT;
+  const seed = join(home, 'seed');
+  await mkdir(join(seed, 'wrapper', 'dists'), { recursive: true });
+  await writeFile(join(seed, 'wrapper', 'dists', 'ok'), 'dist');
+  const saved = [process.env.AGENTO_GRADLE_INIT, process.env.AGENTO_GRADLE_SEED];
   process.env.AGENTO_GRADLE_INIT = script;
+  process.env.AGENTO_GRADLE_SEED = seed;
   t.after(() => {
-    if (saved === undefined) delete process.env.AGENTO_GRADLE_INIT;
-    else process.env.AGENTO_GRADLE_INIT = saved;
+    for (const [i, k] of ['AGENTO_GRADLE_INIT', 'AGENTO_GRADLE_SEED'].entries())
+      if (saved[i] === undefined) delete process.env[k];
+      else process.env[k] = saved[i];
   });
   const seen: string[] = [];
   const invoke = async (program: string, args: string[], env: any) => {
     if (program !== 'npx') return;
+    seen.push(await readFile(join(env.GRADLE_USER_HOME, 'wrapper', 'dists', 'ok'), 'utf8'));
     seen.push(await readFile(join(env.GRADLE_USER_HOME, 'init.d', 'agento.gradle'), 'utf8'));
     await writeFile(args.at(-1)!, 'fixture');
   };
   await buildLocal(['android', '--', 'deliver', '{artifact}'], invoke, home, async () => {});
-  assert.deepEqual(seen, ['// mirror']);
+  assert.deepEqual(seen, ['dist', '// mirror']);
+  await readFile(join(seed, 'wrapper', 'dists', 'ok'));
 });
