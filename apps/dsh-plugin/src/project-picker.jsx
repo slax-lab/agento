@@ -8,7 +8,7 @@ const child = (path, name) => (path === '/' ? '' : path) + '/' + name;
 
 // This is a remote directory, not a file upload. Only commit a directory
 // confirmed by the selected device, never the unverified contents of the input.
-export function ProjectPicker({ device, initial, browse, cancel, choose }) {
+export function ProjectPicker({ device, initial, browse, cancel, choose, chooseMany, chosen = [] }) {
   const dialog = useRef(null), list = useRef(null);
   const [target, navigate] = useState({ path: initial || undefined });
   const [input, setInput] = useState(initial || '');
@@ -16,6 +16,8 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
   const [error, fail] = useState('');
   const [hidden, showHidden] = useState(false);
   const [filter, search] = useState('');
+  // Folders checked across directories. Only paths the device listed are kept.
+  const [picked, pick] = useState([]);
   const pending = !page && !error;
   const path = page?.path || target.path || '';
   const request = useRef();
@@ -59,8 +61,10 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
   function move(e) {
     if (e.nativeEvent.isComposing) return;
     const current = e.target;
-    if (e.key === 'ArrowDown') (current.nextElementSibling || current).focus();
-    else if (e.key === 'ArrowUp') (current.previousElementSibling || current).focus();
+    if (current.tagName !== 'BUTTON') return;
+    const items = [...list.current.querySelectorAll('.ac-folder-list > button, .ac-folder-row > button')], i = items.indexOf(current);
+    if (e.key === 'ArrowDown') (items[i + 1] || current).focus();
+    else if (e.key === 'ArrowUp') (items[i - 1] || current).focus();
     else if (e.key === 'ArrowRight') current.click();
     else if (e.key === 'ArrowLeft' && up) go(page?.parent || parent(path));
     else return;
@@ -87,17 +91,27 @@ export function ProjectPicker({ device, initial, browse, cancel, choose }) {
         <div className="ac-folder-list" aria-busy={pending} ref={list} onKeyDown={move}>
           {pending ? <p role="status">{device.local ? '正在读取目录…' : '正在读取远程目录…'}</p> : error ? (
             <p role="alert">{error} <button onClick={() => go(target.path)}>重试</button></p>
-          ) : folders.length ? folders.map(name => (
-            <button key={name} title={name} onClick={() => go(page?.paths?.get(name) || child(path, name))}>
+          ) : folders.length ? folders.map(name => {
+            const full = page?.paths?.get(name) || child(path, name);
+            const added = chosen.includes(full), checked = added || picked.includes(full);
+            const open = <button key={name} title={name} onClick={() => go(full)}>
               <IconFolderCloseRegular size={17} /><span>{name}</span><span aria-hidden="true">›</span>
-            </button>
-          )) : <p>{filter ? '没有匹配的文件夹' : '没有可见的子文件夹'}</p>}
+            </button>;
+            if (!chooseMany) return open;
+            return <div key={name} className="ac-folder-row">
+              <input type="checkbox" aria-label={'勾选 ' + name} checked={checked} disabled={added}
+                onChange={e => pick(v => e.target.checked ? [...v, full] : v.filter(p => p !== full))} />
+              {open}
+            </div>;
+          }) : <p>{filter ? '没有匹配的文件夹' : '没有可见的子文件夹'}</p>}
           {page?.truncated && <p>目录较多，可输入完整路径前往。</p>}
         </div>
         <footer>
           <label><input type="checkbox" checked={hidden} onChange={e => showHidden(e.target.checked)} />显示隐藏目录</label>
           <button onClick={cancel}>取消</button>
-          <button className="ac-folder-confirm" disabled={!page || input !== page.path || path === '/'}
+          {chooseMany && <button className="ac-folder-confirm" disabled={!picked.length}
+            onClick={() => chooseMany(picked)}>{picked.length ? '添加已勾选的 ' + picked.length + ' 个' : '勾选文件夹'}</button>}
+          <button className={chooseMany ? '' : 'ac-folder-confirm'} disabled={!page || input !== page.path || path === '/'}
             onClick={() => choose(page.path)}>选择此目录</button>
         </footer>
       </div>

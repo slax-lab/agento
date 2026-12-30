@@ -839,6 +839,11 @@
 .ac-folder-list p { text-align:center; padding:24px; overflow-wrap:anywhere }
 .ac-folder-list p button { display:inline-flex; text-decoration:underline }
 .ac-folder-list > button { width:100%; text-align:left }
+.ac-folder-row { display:flex; align-items:center; gap:2px; padding-left:8px }
+.ac-folder-row > input { flex:none; width:16px; height:16px; margin:0; cursor:pointer }
+.ac-folder-row > button { flex:1; min-width:0; text-align:left }
+.ac-folder-row > button span:first-of-type { flex:1 }
+.ac-folder-row > button span:last-of-type { opacity:.55; font-size:16px }
 .ac-folder-list > button span:first-of-type { flex:1 }
 .ac-folder-list > button span:last-of-type { opacity:.55; font-size:16px }
 .ac-folders footer { justify-content:flex-end }

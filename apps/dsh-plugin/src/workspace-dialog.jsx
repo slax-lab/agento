@@ -98,13 +98,19 @@ export function WorkspaceDialog({ device, names = projectOptions(device).named, 
     if (native && path === roots[0]) return;
     edit(roots.includes(path) ? roots.filter((p) => p !== path) : [...roots, path]);
   }
-  function add(path) {
-    if (!path) return;
-    const p = path.replace(/\/+$/, '');
-    if (!p.startsWith('/') || p.split('/').some((k) => k === '..' || k === '.'))
-      return fail('请选择有效的项目绝对路径');
-    visit((v) => [p, ...v.filter((k) => k !== p)]);
-    if (!roots.includes(p)) edit([...roots, p]);
+  function add(...paths) {
+    const valid = [];
+    for (const path of paths) {
+      const p = path?.replace(/\/+$/, '');
+      if (!p) continue;
+      if (!p.startsWith('/') || p.split('/').some((k) => k === '..' || k === '.'))
+        return fail('请选择有效的项目绝对路径');
+      if (!valid.includes(p)) valid.push(p);
+    }
+    if (!valid.length) return;
+    visit((v) => [...valid, ...v.filter((k) => !valid.includes(k))]);
+    const next = [...roots, ...valid.filter((p) => !roots.includes(p))];
+    if (next.length !== roots.length) edit(next);
     filter('');
   }
   async function choose() {
@@ -319,6 +325,11 @@ export function WorkspaceDialog({ device, names = projectOptions(device).named, 
           choose={(p) => {
             open(null);
             add(p);
+          }}
+          chosen={roots}
+          chooseMany={(paths) => {
+            open(null);
+            add(...paths);
           }}
         />
       )}
