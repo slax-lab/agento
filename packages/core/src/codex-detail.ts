@@ -1,4 +1,4 @@
-import type { AppStream } from './stdio';
+import { shrinking, tooLarge, type AppStream } from './stdio';
 
 // All tabs on a Codex host share the same outbound queue. Yield after each
 // item page so lists, live events and other tabs can get through.
@@ -20,9 +20,9 @@ export class CodexDetails {
   constructor(private threadId: string) {}
 
   async recent(stream: AppStream) {
-    return stream.rpc('thread/turns/list', {
-      threadId: this.threadId, limit: 6, sortDirection: 'desc', itemsView: this.legacy ? 'full' : 'summary',
-    });
+    return shrinking(limit => stream.rpc('thread/turns/list', {
+      threadId: this.threadId, limit, sortDirection: 'desc', itemsView: this.legacy ? 'full' : 'summary',
+    }), 6);
   }
 
   // Display the native summaries first. Fill in the transcript independently
@@ -56,8 +56,10 @@ export class CodexDetails {
       const result = await page(stream, async () => {
         if (stale() || this.legacy) return;
         try {
-          return await stream.rpc('thread/items/list', { threadId, turnId, limit: 12, sortDirection: 'desc', ...(cursor && { cursor }) });
+          return await shrinking(limit => stream.rpc('thread/items/list', { threadId, turnId, limit, sortDirection: 'desc', ...(cursor && { cursor }) }), 12);
         } catch (error) {
+          // One item alone exceeds the pipe limit: keep the summary for this turn.
+          if (tooLarge(error)) return;
           if ((error as {code?: number})?.code !== -32601 || stale()) throw error;
           this.legacy = true;
           const full = await this.recent(stream);

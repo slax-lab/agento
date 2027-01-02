@@ -142,8 +142,7 @@ export class Local {
     if (!isAbsolute(cwd) || this.active.size >= 18) throw Error('项目路径无效或已达到连接上限');
     const { path, args, env } = this.launch(id, session);
     const cp = spawn(path, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
-    let ended = false,
-      buffer = '';
+    let ended = false;
     const finish = (message) => {
       if (ended) return;
       ended = true;
@@ -167,22 +166,8 @@ export class Local {
     cp.stdin.on('error', (e) => finish(e.message));
     cp.once('close', (code) => finish('本机 Agent 已退出（' + code + '）'));
     cp.stdout.setEncoding('utf8');
-    cp.stdout.on('data', (chunk) => {
-      buffer += chunk;
-      if (buffer.length > 32 * 1024 * 1024) return finish('Agent 响应过大');
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      for (const line of lines)
-        if (line.trim() && !ended) {
-          let v;
-          try {
-            v = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          t.onMessage?.(v);
-        }
-    });
+    // One oversized line fails only its own request; the Agent keeps running.
+    cp.stdout.on('data', lineReader((v) => { if (!ended) t.onMessage?.(v); }));
     return t;
   }
   close() {
@@ -205,6 +190,40 @@ async function bounded(path, limit, tail = false, strict = false) {
   } finally {
     await file.close();
   }
+}
+const lineLimit = 32 * 1024 * 1024;
+// JSON-RPC responses start with their id; a notification has none and is dropped.
+export function responseId(line) {
+  const m = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d{1,15}|"[^"\\]{1,200}")/.exec(line.slice(0, 512));
+  return m ? JSON.parse(m[1]) : undefined;
+}
+const tooLarge = (id) => ({ jsonrpc: '2.0', id, error: { code: -32099, message: 'Agent 返回的单条内容超过 32 MB，已跳过', data: { details: 'response_too_large' } } });
+export function lineReader(onMessage, limit = lineLimit) {
+  let buffer = '', skipping;
+  return (chunk) => {
+    if (skipping) {
+      const end = chunk.indexOf('\n');
+      if (end < 0) return;
+      chunk = chunk.slice(end + 1);
+      if (skipping.id != null) onMessage(tooLarge(skipping.id));
+      skipping = undefined;
+    }
+    buffer += chunk;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      if (line.length > limit) {
+        const id = responseId(line);
+        if (id != null) onMessage(tooLarge(id));
+        continue;
+      }
+      let v;
+      try { v = JSON.parse(line); } catch { continue; }
+      onMessage(v);
+    }
+    if (buffer.length > limit) { skipping = { id: responseId(buffer) }; buffer = ''; }
+  };
 }
 export async function artifact(path, cwd) {
   const dir = await realpath(cwd),

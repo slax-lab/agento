@@ -24,7 +24,7 @@ export class StdioRPC implements AppStream {
         if (message.error) {
           const { code, data } = message.error;
           const busy = typeof data?.details === 'string' && data.details.includes('session is in use by another Kimi Code');
-          pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code, ...(busy && { sessionInUse: true }), ...(data?.details === 'storage_unavailable' && { storageUnavailable: true }) }));
+          pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code, ...(busy && { sessionInUse: true }), ...(data?.details === 'storage_unavailable' && { storageUnavailable: true }), ...(data?.details === 'response_too_large' && { tooLarge: true }) }));
         } else pending.resolve(message.result);
       } else for (const listener of this.listeners) listener(message);
     };
@@ -47,4 +47,12 @@ export class StdioRPC implements AppStream {
   subscribeClose(fn: (error: Error) => void) { this.closedListeners.add(fn); return () => { this.closedListeners.delete(fn); }; }
   close() { if (this.isClosed) return; this.transport.close(); this.finish(new Error('本机 Agent 连接已关闭')); }
   private finish(error: Error) { if (this.isClosed) return; this.isClosed = true; for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(error); }; this.pending.clear(); for (const listener of this.closedListeners) listener(error); this.listeners.clear(); this.closedListeners.clear(); }
+}
+export const tooLarge = (error: unknown) => !!(error as { tooLarge?: boolean } | undefined)?.tooLarge;
+// Retry a paged read with fewer entries when one reply exceeds the pipe's line limit.
+export async function shrinking<T>(read: (limit: number) => Promise<T>, limit: number): Promise<T> {
+  for (;;) {
+    try { return await read(limit); }
+    catch (error) { if (!tooLarge(error) || limit <= 1) throw error; limit = Math.max(1, Math.floor(limit / 2)); }
+  }
 }

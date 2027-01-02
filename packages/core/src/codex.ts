@@ -16,7 +16,7 @@ import { CodexRemoteStream, base64, type CodexSocketIO, type Enrollment, type Ke
 import { classifyFailure, HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
 import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
-import type { AppStream } from './stdio';
+import { shrinking, tooLarge, type AppStream } from './stdio';
 import { CodexHistoryReader, CodexSubscriptions, codexWriterConflict } from './codex-subscriptions';
 import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget, type ModelOption } from './agent';
 export { codexPermission, codexFullAccess } from './codex-permissions';
@@ -1438,9 +1438,10 @@ export class CodexClient {
     while (pages && anchor - ordinal <= 32) {
       const cursor = pages.get(anchor);
       if (!cursor) break;
-      const page = await (await this.stream(device)).rpc('thread/turns/list', {
-        threadId: session, cursor, limit: 8 + anchor - ordinal, sortDirection: 'desc', itemsView: 'full',
-      });
+      const stream = await this.stream(device);
+      const page = await shrinking(limit => stream.rpc('thread/turns/list', {
+        threadId: session, cursor, limit, sortDirection: 'desc', itemsView: 'full',
+      }), 8 + anchor - ordinal);
       if (this.historyPages.get(key) !== pages || !page.data.length) break;
       const skip = anchor - ordinal;
       anchor -= page.data.length;
@@ -1583,7 +1584,8 @@ export class CodexClient {
           }
           // Recent turns can contain large image/tool payloads. Keep bootstrap
           // bounded; older turns remain available through the native cursor.
-          const readPage = () => details?.recent(stream) ?? stream.rpc('thread/turns/list', { threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'full' });
+          const readPage = () => details?.recent(stream) ?? shrinking(limit => stream.rpc('thread/turns/list', { threadId: session, limit, sortDirection: 'desc', itemsView: 'full' }), 6)
+            .catch(error => tooLarge(error) ? stream.rpc('thread/turns/list', { threadId: session, limit: 1, sortDirection: 'desc', itemsView: 'summary' }) : Promise.reject(error));
           const receiptKey = device + ':' + session, before = this.readStates.get(receiptKey);
           const [page, metadata] = await Promise.all([
             fresh ? { data: [], nextCursor: null } : readPage(),
