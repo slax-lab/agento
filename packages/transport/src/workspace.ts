@@ -9,6 +9,7 @@ import { InteractionState, checkedAsyncReply, questionsFor } from '@agento/core/
 import { codexWindow } from '@agento/core/codex-history';
 import { ChatSync, SnapshotSync } from './sync';
 import { previewTurns } from './preview';
+import { floorBefore, windowed } from './window';
 import { leadingThrottle } from '@agento/core/throttle';
 
 type Shared = { capabilities?: Frame; lock?: Frame; provider?: string; device: string; conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
@@ -104,7 +105,7 @@ export type WorkspaceMethod = 'sessionTools' | 'schedules' | 'workspaceDiff' | '
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
-type Reader = { thin?: boolean; ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
+type Reader = { floor?: number; thin?: boolean; ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
 type ReplyCache = {
   read(key: string): Promise<Pick<Conversation, 'turns' | 'model' | 'effort'> | undefined>;
   save(key: string, value: { conversation: Conversation; capabilities: AgentCapabilities }): void;
@@ -133,7 +134,7 @@ export class RelayWorkspace {
           r.generation++; r.stop(); r.stop = undefined;
           clearTimeout(r.timer); r.timer = undefined; r.uploads.clear();
           r.status = d.status === 'offline' ? '设备离线，等待恢复连接' : '正在核实设备状态'; r.ready = false;
-          r.preview = { ...(r.preview ?? r.conversation), interactions: [] }; r.chat.reset(); this.publish(peer, r);
+          r.preview = { ...(r.preview ?? r.conversation), interactions: [] }; r.chat.reset(); r.floor = undefined; this.publish(peer, r);
         }
       }
     }
@@ -148,7 +149,9 @@ export class RelayWorkspace {
     const preview = !!r.key && !r.ready;
     const status = preview && r.status === '已连接' ? '正在同步' : r.status;
     const state = { key: r.key, status, selection: r.selection, preview, capabilities: preview ? noCapabilities() : r.capabilities };
-    let conversation = preview ? r.preview ?? emptyConversation() : r.conversation;
+    // The phone starts from the newest turns that fit one relay budget; `older` moves the floor back.
+    if (!preview && r.floor === undefined) r.floor = floorBefore(r.conversation.turns);
+    let conversation = preview ? r.preview ?? emptyConversation() : windowed(r.conversation, r.floor);
     if (preview && r.conversation.error) conversation = { ...conversation, error: r.conversation.error };
     if (r.codex && !preview && status === '已连接') {
       const prompts = this.interactions.pending(r.key, conversation.turns.at(-1));
@@ -195,7 +198,7 @@ export class RelayWorkspace {
     r.key = key; r.selection = selection; r.codex = false; r.ready = false; r.last = 0;
     r.uploads.clear(); r.capabilities = noCapabilities(); r.conversation = emptyConversation();
     r.preview = previous?.turns.length ? { ...previous, interactions: [] } : undefined;
-    r.status = '正在连接'; r.chat.reset();
+    r.status = '正在连接'; r.chat.reset(); r.floor = undefined;
     if (!key) { this.publish(peer, r); return; }
     const s = this.hub.session(key), d = this.hub.device(s.deviceId);
     r.codex = agentProfile(s).protocol === 'codex';
@@ -315,7 +318,7 @@ export class RelayWorkspace {
           r.chat = new ChatSync(p.itemDelta === true);
         }
         r.delta = true; r.list.reset(); const list = r.list.next(this.project(this.hub.snapshot()));
-        if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
+        if (r.key) { r.chat.reset(); r.floor = undefined; r.sent = ''; this.publish(peer, r); }
         return joined ? null : list;
       }
       case 'projectFolders': {
@@ -580,9 +583,17 @@ export class RelayWorkspace {
         // All phones viewing this conversation immediately lose the resolved prompt.
         for (const [other, value] of this.readers) if (value.key === key) { value.conversation = { ...value.conversation, interactions: value.conversation.interactions.filter(i => i.interaction_id !== id) }; this.publish(other, value); }
       }
-      if (method === 'older' && r.conversation.hasMore && r.conversation.agentId && r.conversation.turns.length) {
-        const page = await client.older(d.remoteId, s.remoteId, r.conversation.agentId, r.conversation.turns[0].ordinal);
-        if (r.generation === generation) { r.conversation = { ...r.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...r.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) }; this.publish(peer, r); }
+      const first = r.conversation.turns[0];
+      // Turns the Mac already holds come first; only then ask the Agent for more.
+      if (method === 'older' && first && r.floor !== undefined && first.ordinal < r.floor) {
+        r.floor = floorBefore(r.conversation.turns, r.floor); this.publish(peer, r);
+      } else if (method === 'older' && r.conversation.hasMore && r.conversation.agentId && first) {
+        const page = await client.older(d.remoteId, s.remoteId, r.conversation.agentId, first.ordinal);
+        if (r.generation === generation) {
+          r.conversation = { ...r.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...r.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) };
+          if (r.floor !== undefined) r.floor = floorBefore(r.conversation.turns, r.floor);
+          this.publish(peer, r);
+        }
       }
       return null;
     } finally { r.busy.delete(operation); }

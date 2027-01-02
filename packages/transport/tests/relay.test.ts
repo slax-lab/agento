@@ -540,3 +540,35 @@ test('forwarded steering can distinguish a rejected turn from a lost acknowledge
     await assert.rejects(pending, (e: any) => e.code === (method === 'steer' && code === 'turn-inactive' ? code : undefined));
   }
 });
+
+test('a huge conversation reaches the phone in relay-sized windows and older turns page from the Mac first', async () => {
+  const f = fixture('kimi');
+  await f.hub.restore(); await f.hub.refresh();
+  const key = f.hub.snapshot().sessions[0].id;
+  const big = 'x'.repeat(190_000);
+  const turns = Array.from({ length: 80 }, (_, n) => ({ turn_id: 't' + n, ordinal: n, status: 'ended', items: [
+    { item_id: 'u' + n, type: 'user_message', text: 'q' + n },
+    { item_id: 'o' + n, type: 'tool_call', status: 'ended', output: big },
+  ] }));
+  turns.push({ turn_id: 'huge', ordinal: 80, status: 'ended', items: [{ item_id: 'h', type: 'tool_call', status: 'ended', output: 'y'.repeat(3_000_000) }] });
+  f.agent.watch = (_d, session, frame, status) => { status('已连接'); frame({ type: 'turns', session_id: session, agent_id: 'main', turns, has_more: false }); return () => {}; };
+  f.workspace.join('phone');
+  await f.workspace.command('phone', 'sync', { initial: true });
+  await f.workspace.command('phone', 'select', { key });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const reset = f.events.filter(e => e.event === 'chat.patch' && e.data.patch?.reset && !e.data.preview).at(-1)!.data.patch.reset;
+  assert.ok(JSON.stringify(reset).length < 5 * 1024 * 1024, 'first window fits one relay message');
+  assert.equal(reset.hasMore, true);
+  assert.ok(reset.turns.length > 1 && reset.turns.length < turns.length);
+  const last = reset.turns.at(-1).items[0].output;
+  assert.ok(last.length < 250_000 && last.endsWith('完整内容请在电脑上查看）'), 'one oversized output is clipped');
+  const firstShown = reset.turns[0].ordinal;
+  let pages = 0;
+  f.agent.older = async () => { pages++; return { turns: [], has_more: false }; };
+  await f.workspace.command('phone', 'older', { key });
+  const patches = f.events.filter(e => e.event === 'chat.patch').map(e => e.data.patch);
+  const order = patches.at(-1).order as string[];
+  assert.ok(order[0] !== 't' + firstShown && order.length > reset.turns.length, 'older adds turns held by the Mac');
+  assert.equal(pages, 0, 'no provider request while the Mac still holds older turns');
+  f.workspace.leave('phone');
+});
